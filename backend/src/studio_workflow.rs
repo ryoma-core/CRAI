@@ -2557,17 +2557,12 @@ pub async fn get_dag_scheduler_status(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Agent repository is required"))?
-        .agent;
     let row = sqlx::query(
         "SELECT enabled,max_parallelism,worker_id,updated_at_unix
-         FROM agent.project_dag_schedulers WHERE project_id=$1",
+         FROM agent_project_dag_schedulers WHERE project_id=?",
     )
-    .bind(&project_id)
-    .fetch_optional(pool)
+    .bind(project_id.clone())
+    .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let now_unix = SystemTime::now()
@@ -2575,41 +2570,41 @@ pub async fn get_dag_scheduler_status(
         .unwrap_or_default()
         .as_secs() as i64;
     let active_dispatches: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent.agent_task_dispatches
-         WHERE project_id=$1 AND status IN ('claimed','running')
-           AND lease_expires_at_unix >= $2",
+        "SELECT COUNT(*) FROM agent_task_dispatches
+         WHERE project_id=? AND status IN ('claimed','running')
+           AND lease_expires_at_unix>=? AND lease_expires_at_unix<9223372036854775807",
     )
-    .bind(&project_id)
+    .bind(project_id.clone())
     .bind(now_unix)
-    .fetch_one(pool)
+    .fetch_one(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let global_active_dispatches: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent.agent_task_dispatches
-         WHERE status IN ('claimed','running') AND lease_expires_at_unix >= $1",
+        "SELECT COUNT(*) FROM agent_task_dispatches
+         WHERE status IN ('claimed','running')
+           AND lease_expires_at_unix>=? AND lease_expires_at_unix<9223372036854775807",
     )
     .bind(now_unix)
-    .fetch_one(pool)
+    .fetch_one(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let planned_tasks: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent.project_tasks WHERE project_id=$1 AND status='planned'",
+        "SELECT COUNT(*) FROM project_tasks WHERE project_id=? AND status='planned'",
     )
-    .bind(&project_id)
-    .fetch_one(pool)
+    .bind(project_id.clone())
+    .fetch_one(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
         "project_id":project_id,
-        "enabled":row.as_ref().is_some_and(|row|row.get::<bool,_>("enabled")),
+        "enabled":row.as_ref().is_some_and(|row|row.get::<i64,_>("enabled")==1),
         "max_parallelism":GLOBAL_MAX_PARALLEL_AGENT_TASKS,
         "configured_max_parallelism":row.as_ref().map(|row|row.get::<i64,_>("max_parallelism")).unwrap_or(1),
         "worker_id":row.as_ref().map(|row|row.get::<String,_>("worker_id")).unwrap_or_default(),
         "updated_at_unix":row.as_ref().map(|row|row.get::<i64,_>("updated_at_unix")),
         "active_dispatches":active_dispatches,
         "global_active_dispatches":global_active_dispatches,
-        "planned_tasks":planned_tasks,
-        "storage":"postgresql"
+        "planned_tasks":planned_tasks
     })))
 }
 
@@ -2618,66 +2613,39 @@ pub async fn stop_dag_scheduler(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Agent repository is required"))?
-        .agent;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    let mut tx = pool.begin().await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let updated = sqlx::query(
-        "UPDATE agent.project_dag_schedulers
-         SET enabled=FALSE,updated_at_unix=$1
-         WHERE project_id=$2",
-    )
-    .bind(now)
-    .bind(&project_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let active_dispatches: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent.agent_task_dispatches
-         WHERE project_id=$1 AND status IN ('claimed','running')",
-    )
-    .bind(&project_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if updated.rows_affected() > 0 {
-        let event_id = format!("{project_id}:dag-scheduler-stopped:{now}");
-        let payload = json!({
-            "project_id": project_id,
-            "enabled": false,
-            "active_dispatches_continue": active_dispatches,
-            "updated_at_unix": now
-        });
-        crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,
-            &event_id,
-            "agent",
-            "project_dag_scheduler",
-            &project_id,
-            "agent.dag_scheduler.stopped",
-            &payload,
-            &event_id,
-            now,
+    let updated = state
+        .agent_writer
+        .execute(
+            "studio_workflow.stop_dag_scheduler",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
+                 WHERE project_id=?",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                    crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                ],
+            )],
         )
         .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    }
-    tx.commit().await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let active_dispatches: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_task_dispatches
+         WHERE project_id=? AND status IN ('claimed','running')",
+    )
+    .bind(project_id.clone())
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
         "project_id":project_id,
         "enabled":false,
-        "stopped":updated.rows_affected() > 0,
+        "stopped":updated.rows_affected > 0,
         "active_dispatches_continue":active_dispatches,
-        "message":"No new tasks will be dispatched. Already running Agent Runs are not cancelled.",
-        "storage":"postgresql"
+        "message":"No new tasks will be dispatched. Already running Agent Runs are not cancelled."
     })))
 }
 
