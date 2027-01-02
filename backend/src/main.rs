@@ -3765,42 +3765,39 @@ async fn get_knowledge_artifact(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(artifact_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let row = sqlx::query(
-        "SELECT a.id, a.source_version_id, a.artifact_type, a.format,
-                a.content, a.content_sha256, a.created_at_unix,
-                v.source_id, v.content_sha256 AS source_sha256,
-                s.canonical_url, s.title, s.publisher
-         FROM knowledge_artifacts a
-         JOIN knowledge_source_versions v ON v.id = a.source_version_id
-         JOIN knowledge_sources s ON s.id = v.source_id
-         WHERE a.id = ?",
-    )
-    .bind(&artifact_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| (
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"}))
+    ))?.knowledge;
+    let row=sqlx::query(
+        "SELECT a.id,a.source_version_id,a.artifact_type,a.format,a.content,
+                a.content_sha256,a.created_at_unix,v.source_id,
+                v.content_sha256 AS source_sha256,s.canonical_url,s.title,s.publisher
+         FROM knowledge.artifacts a
+         JOIN knowledge.source_versions v ON v.id=a.source_version_id
+         JOIN knowledge.sources s ON s.id=v.source_id
+         WHERE a.id=$1"
+    ).bind(&artifact_id).fetch_optional(pool).await.map_err(|error|(
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Knowledge artifact lookup failed", "details": error.to_string() })),
-    ))?
-    .ok_or_else(|| (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "error": "Knowledge artifact was not found" })),
+        Json(json!({"error":"Knowledge artifact lookup failed","details":error.to_string()}))
+    ))?.ok_or_else(||(
+        StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge artifact was not found"}))
     ))?;
-    let content: String = sqlx::Row::get(&row, "content");
-    let parsed_content: Value = serde_json::from_str(&content).unwrap_or(Value::String(content));
+    let content:String=sqlx::Row::get(&row,"content");
+    let parsed_content:Value=serde_json::from_str(&content).unwrap_or(Value::String(content));
     Ok(Json(json!({
-        "artifact_id": sqlx::Row::get::<String, _>(&row, "id"),
-        "source_version_id": sqlx::Row::get::<String, _>(&row, "source_version_id"),
-        "source_id": sqlx::Row::get::<String, _>(&row, "source_id"),
-        "artifact_type": sqlx::Row::get::<String, _>(&row, "artifact_type"),
-        "format": sqlx::Row::get::<String, _>(&row, "format"),
-        "content": parsed_content,
-        "content_sha256": sqlx::Row::get::<String, _>(&row, "content_sha256"),
-        "source_sha256": sqlx::Row::get::<String, _>(&row, "source_sha256"),
-        "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
-        "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
-        "publisher": sqlx::Row::get::<Option<String>, _>(&row, "publisher"),
-        "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix")
+        "artifact_id":sqlx::Row::get::<String,_>(&row,"id"),
+        "source_version_id":sqlx::Row::get::<String,_>(&row,"source_version_id"),
+        "source_id":sqlx::Row::get::<String,_>(&row,"source_id"),
+        "artifact_type":sqlx::Row::get::<String,_>(&row,"artifact_type"),
+        "format":sqlx::Row::get::<String,_>(&row,"format"),
+        "content":parsed_content,
+        "content_sha256":sqlx::Row::get::<String,_>(&row,"content_sha256"),
+        "source_sha256":sqlx::Row::get::<String,_>(&row,"source_sha256"),
+        "canonical_url":sqlx::Row::get::<String,_>(&row,"canonical_url"),
+        "title":sqlx::Row::get::<Option<String>,_>(&row,"title"),
+        "publisher":sqlx::Row::get::<Option<String>,_>(&row,"publisher"),
+        "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
     })))
 }
 
@@ -3994,15 +3991,17 @@ async fn review_knowledge_claim(
 }
 
 async fn list_knowledge_claim_reviews(
-    State(state):State<Arc<AppState>>,
-    axum::extract::Path(claim_id):axum::extract::Path<String>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(claim_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool=&state.postgres.as_ref().ok_or_else(||(
-        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"}))
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"}))
     ))?.knowledge;
     let rows=sqlx::query(
         "SELECT id,reviewer,assessment,rationale,evidence_quote,created_at_unix
-         FROM knowledge.claim_reviews WHERE claim_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 100"
+         FROM knowledge.claim_reviews WHERE claim_id=$1
+         ORDER BY created_at_unix DESC,id DESC LIMIT 100"
     ).bind(&claim_id).fetch_all(pool).await.map_err(|error|(
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({"error":"Claim review history could not be loaded","details":error.to_string()}))
@@ -4015,8 +4014,7 @@ async fn list_knowledge_claim_reviews(
         "evidence_quote":sqlx::Row::get::<Option<String>,_>(&row,"evidence_quote"),
         "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
     })).collect();
-    Ok(Json(json!({"claim_id":claim_id,"claim_validation_status":"unverified",
-        "reviews":reviews,"storage":"postgresql"})))
+    Ok(Json(json!({"claim_id":claim_id,"claim_validation_status":"unverified","reviews":reviews,"storage":"postgresql"})))
 }
 
 async fn create_knowledge_claim(
@@ -4103,112 +4101,81 @@ async fn search_acquired_knowledge(
     State(state): State<Arc<AppState>>,
     Json(request): Json<AcquiredKnowledgeSearchRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let mut terms = tokenize_acquisition_query(&request.query);
-    if terms.is_empty() || request.query.len() > 2048 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "Search query must contain searchable terms and be at most 2048 bytes"
-            })),
-        ));
+    let mut terms=tokenize_acquisition_query(&request.query);
+    if terms.is_empty()||request.query.len()>2048 {
+        return Err((StatusCode::BAD_REQUEST,Json(json!({
+            "error":"Search query must contain searchable terms and be at most 2048 bytes"
+        }))));
     }
     terms.truncate(128);
-    let limit = request.limit.clamp(1, 50);
-    let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT t.artifact_id, SUM(t.term_frequency) AS lexical_score,
+    let limit=request.limit.clamp(1,50);
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge search repository is unavailable"}))
+    ))?.knowledge;
+    let mut builder=sqlx::QueryBuilder::<sqlx::Postgres>::new(
+        "SELECT t.artifact_id,SUM(t.term_frequency) AS lexical_score,
                 COUNT(DISTINCT t.term) AS matched_terms,
-                group_concat(DISTINCT t.section_index) AS matching_sections,
-                a.content AS artifact_content, a.artifact_type,
-                a.source_version_id, v.source_id, v.content_sha256,
-                s.canonical_url, s.title, s.publisher
-         FROM knowledge_artifact_terms t
-         JOIN knowledge_artifacts a ON a.id = t.artifact_id
-         JOIN knowledge_source_versions v ON v.id = a.source_version_id
-         JOIN knowledge_sources s ON s.id = v.source_id
-         WHERE t.term IN (",
+                string_agg(DISTINCT t.section_index::text, ',') AS matching_sections,
+                a.content AS artifact_content,a.artifact_type,a.source_version_id,
+                v.source_id,v.content_sha256,s.canonical_url,s.title,s.publisher
+         FROM knowledge.artifact_terms t
+         JOIN knowledge.artifacts a ON a.id=t.artifact_id
+         JOIN knowledge.source_versions v ON v.id=a.source_version_id
+         JOIN knowledge.sources s ON s.id=v.source_id
+         WHERE t.term IN ("
     );
     {
-        let mut separated = builder.separated(", ");
-        for term in &terms {
-            separated.push_bind(term.clone());
-        }
+        let mut separated=builder.separated(", ");
+        for term in &terms { separated.push_bind(term); }
     }
     builder.push(
-        ") GROUP BY t.artifact_id
-          ORDER BY matched_terms DESC, lexical_score DESC
-          LIMIT ",
+        ") GROUP BY t.artifact_id,a.content,a.artifact_type,a.source_version_id,
+                   v.source_id,v.content_sha256,s.canonical_url,s.title,s.publisher
+          ORDER BY matched_terms DESC,lexical_score DESC LIMIT "
     );
     builder.push_bind(limit as i64);
-    let rows = builder.build().fetch_all(&state.agent_db).await.map_err(|error| (
+    let rows=builder.build().fetch_all(pool).await.map_err(|error|(
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Acquired knowledge search failed", "details": error.to_string() })),
+        Json(json!({"error":"Acquired Knowledge search failed","details":error.to_string()}))
     ))?;
-
-    let results: Vec<Value> =
-        rows.into_iter()
-            .map(|row| {
-                let artifact_content: String = sqlx::Row::get(&row, "artifact_content");
-                let section_indexes: String = sqlx::Row::get(&row, "matching_sections");
-                let artifact: Value =
-                    serde_json::from_str(&artifact_content).unwrap_or(Value::Null);
-                let matching_sections: Vec<Value> =
-                    if let Some(sections) = artifact.get("sections").and_then(Value::as_array) {
-                        section_indexes
-                .split(',')
-                .filter_map(|value| value.parse::<usize>().ok())
-                .filter_map(|index| sections.get(index))
-                .map(|section| json!({
-                    "heading": section.get("heading").cloned().unwrap_or(Value::Null),
-                    "anchor": section.get("anchor").cloned().unwrap_or(Value::Null),
-                    "snippet": section.get("text")
-                        .and_then(Value::as_str)
-                        .map(|text| text.chars().take(600).collect::<String>())
-                        .unwrap_or_default()
-                }))
-                .collect()
-                    } else {
-                        artifact.get("knowledge").map(|knowledge| vec![json!({
-                "heading": "Structured knowledge",
-                "anchor": Value::Null,
-                "snippet": knowledge.to_string().chars().take(600).collect::<String>()
+    let results:Vec<Value>=rows.into_iter().map(|row|{
+        let artifact_content:String=sqlx::Row::get(&row,"artifact_content");
+        let section_indexes:String=sqlx::Row::get(&row,"matching_sections");
+        let artifact:Value=serde_json::from_str(&artifact_content).unwrap_or(Value::Null);
+        let matching_sections:Vec<Value>=if let Some(sections)=artifact.get("sections").and_then(Value::as_array){
+            section_indexes.split(',')
+                .filter_map(|value|value.parse::<usize>().ok())
+                .filter_map(|index|sections.get(index))
+                .map(|section|json!({
+                    "heading":section.get("heading").cloned().unwrap_or(Value::Null),
+                    "anchor":section.get("anchor").cloned().unwrap_or(Value::Null),
+                    "snippet":section.get("text").and_then(Value::as_str)
+                        .map(|text|text.chars().take(600).collect::<String>()).unwrap_or_default()
+                })).collect()
+        } else {
+            artifact.get("knowledge").map(|knowledge|vec![json!({
+                "heading":"Structured knowledge","anchor":Value::Null,
+                "snippet":knowledge.to_string().chars().take(600).collect::<String>()
             })]).unwrap_or_default()
-                    };
-                json!({
-                    "artifact_id": sqlx::Row::get::<String, _>(&row, "artifact_id"),
-                    "source_version_id": sqlx::Row::get::<String, _>(&row, "source_version_id"),
-                    "source_id": sqlx::Row::get::<String, _>(&row, "source_id"),
-                    "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
-                    "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
-                    "publisher": sqlx::Row::get::<Option<String>, _>(&row, "publisher"),
-                    "source_sha256": sqlx::Row::get::<String, _>(&row, "content_sha256"),
-                    "lexical_score": sqlx::Row::get::<i64, _>(&row, "lexical_score"),
-                    "matched_terms": sqlx::Row::get::<i64, _>(&row, "matched_terms"),
-                    "matching_sections": matching_sections
-                })
-            })
-            .collect();
+        };
+        json!({
+            "artifact_id":sqlx::Row::get::<String,_>(&row,"artifact_id"),
+            "source_version_id":sqlx::Row::get::<String,_>(&row,"source_version_id"),
+            "source_id":sqlx::Row::get::<String,_>(&row,"source_id"),
+            "canonical_url":sqlx::Row::get::<String,_>(&row,"canonical_url"),
+            "title":sqlx::Row::get::<Option<String>,_>(&row,"title"),
+            "publisher":sqlx::Row::get::<Option<String>,_>(&row,"publisher"),
+            "source_sha256":sqlx::Row::get::<String,_>(&row,"content_sha256"),
+            "lexical_score":sqlx::Row::get::<i64,_>(&row,"lexical_score"),
+            "matched_terms":sqlx::Row::get::<i64,_>(&row,"matched_terms"),
+            "matching_sections":matching_sections
+        })
+    }).collect();
     Ok(Json(json!({
-        "query": request.query,
-        "retrieval": "acquisition_incremental_lexical_v1",
-        "results": results
+        "query":request.query,"retrieval":"acquisition_incremental_lexical_v1",
+        "results":results,"storage":"postgresql"
     })))
-}
-
-#[derive(Deserialize)]
-struct KnowledgeAcquisitionEvaluationRequest {
-    cases: Vec<knowledge_acquisition_eval::EvidenceCase>,
-}
-
-#[derive(Deserialize)]
-struct KnowledgeAcquisitionDatasetCreateRequest {
-    name: String,
-    version: String,
-    cases: Vec<knowledge_acquisition_eval::EvidenceCase>,
-}
-
-#[derive(Deserialize)]
-struct KnowledgeAcquisitionDatasetRunRequest {
-    artifact_id: String,
 }
 
 async fn create_knowledge_acquisition_dataset(
