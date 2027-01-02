@@ -253,15 +253,20 @@ pub async fn create_patch_proposal(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.write", &payload.path)
         .await?;
-    let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-        .bind(&project_id)
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
-    let root: Option<String> = row.get("root_path");
-    let root =
-        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let root: Option<String> = if let Some(pools) = state.postgres.as_ref() {
+        sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
+            .bind(&project_id).fetch_optional(&pools.agent).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?
+    } else {
+        let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
+            .bind(&project_id).fetch_optional(&state.agent_db).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+        row.get("root_path")
+    };
+    let root = root
+        .ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let file = project_patch_file(&root, &payload.path).await?;
     let current = tokio::fs::read(&file)
         .await
@@ -279,16 +284,47 @@ pub async fn create_patch_proposal(
         proposed_content: proposal.proposed_content,
         unified_diff: proposal.unified_diff,
     };
+    if let Some(pools) = state.postgres.as_ref() {
+        let mut tx = pools.agent.begin().await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        sqlx::query(
+            "INSERT INTO agent.project_patch_proposals
+             (id,project_id,path,expected_sha256,proposed_sha256,original_content,
+              proposed_content,unified_diff,status)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'proposed')"
+        ).bind(&command.id).bind(&command.project_id).bind(&command.path)
+         .bind(&command.expected_sha256).bind(&command.proposed_sha256)
+         .bind(&command.original_content).bind(&command.proposed_content)
+         .bind(&command.unified_diff).execute(&mut *tx).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        sqlx::query(
+            "INSERT INTO agent.project_patch_events
+             (id,proposal_id,project_id,event_type,from_status,to_status,actor)
+             VALUES($1,$2,$3,'created',NULL,'proposed','api_client')"
+        ).bind(Uuid::new_v4().to_string()).bind(&command.id).bind(&command.project_id)
+         .execute(&mut *tx).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,&command.project_id,"patch.proposed",Some(&command.id),"local_user",
+            json!({"path":command.path,"expected_sha256":command.expected_sha256,
+                   "proposed_sha256":command.proposed_sha256}),
+            chrono::Utc::now().timestamp()
+        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        tx.commit().await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        return Ok(Json(json!({
+            "id":command.id,"project_id":command.project_id,"path":command.path,
+            "status":"proposed","expected_sha256":command.expected_sha256,
+            "proposed_sha256":command.proposed_sha256,"unified_diff":command.unified_diff,
+            "applied":false,"audit_recorded":true
+        })));
+    }
     let task = workspace_writer_task("workspace.patch_proposal.create");
-    let ticket = state
-        .agent_writer
-        .submit_patch_proposal_create_task(&task, command)
-        .await
+    let ticket = state.agent_writer.submit_patch_proposal_create_task(&task, command)
+        .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = ticket.wait().await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket
-        .wait()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     Ok(Json(workspace_writer_result(result)?))
 }
 
