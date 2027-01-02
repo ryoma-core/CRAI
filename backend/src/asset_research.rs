@@ -540,6 +540,20 @@ pub async fn resolve_claim(
         sqlx::query("INSERT INTO agent.asset_research_claim_reviews(id,claim_id,reviewer,disposition,rationale,evidence_sha256,created_at_unix) VALUES($1,$2,'operator',$3,$4,$5,$6)")
             .bind(&review_id).bind(&claim_id).bind(disposition).bind(rationale).bind(&evidence_sha256).bind(timestamp)
             .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let event_id = format!("{research_job_id}:claim-review:{review_id}");
+        let event_payload = json!({
+            "asset_project_id": asset_project_id,
+            "research_job_id": research_job_id,
+            "claim_id": claim_id,
+            "review_id": review_id,
+            "disposition": disposition,
+            "evidence_sha256": evidence_sha256,
+            "status": "claim_reviewed"
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"asset","asset_research_claim",&claim_id,
+            "asset.research.claim_reviewed",&event_payload,&event_id,timestamp,
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"claim_id":claim_id,"validation_status":disposition,"evidence_sha256":evidence_sha256,"review_id":review_id,"storage":"postgresql","note":"A human disposition is recorded with rationale. It does not modify the immutable source evidence."})));
     }
