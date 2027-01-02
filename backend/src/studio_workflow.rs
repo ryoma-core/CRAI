@@ -1095,22 +1095,19 @@ async fn load_task_records_postgres(
     .bind(project_id)
     .fetch_all(pool)
     .await?;
-    Ok(rows
+    rows
         .into_iter()
         .map(|row| {
-            let details: Option<Value> = row.try_get("details_json").ok().flatten();
-            let (details, details_parse_error) = details
-                .map(|value| (value, false))
-                .unwrap_or_else(|| (json!({}), false));
-            TaskRecord {
-                id: row.get("id"),
-                title: row.get("title"),
-                status: row.get("status"),
-                details,
-                details_parse_error,
-            }
+            let details: Option<Value> = row.try_get("details_json")?;
+            Ok(TaskRecord {
+                id: row.try_get("id")?,
+                title: row.try_get("title")?,
+                status: row.try_get("status")?,
+                details: details.unwrap_or_else(|| json!({})),
+                details_parse_error: false,
+            })
         })
-        .collect())
+        .collect()
 }
 
 async fn load_latest_scan_postgres(
@@ -2632,32 +2629,31 @@ pub async fn next_step(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-
-    let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
-        .bind(project_id.clone())
-        .fetch_optional(&state.agent_db)
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Agent repository is required"))?
+        .agent;
+    let project = sqlx::query("SELECT name,root_path FROM agent.projects WHERE id=$1")
+        .bind(&project_id)
+        .fetch_optional(pool)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
-
-    let name: String = project.get("name");
-    let root_path: Option<String> = project.get("root_path");
-
-    // Both Studio and project Chat use the same DB parsing and scan schema helpers.
-    let tasks = load_task_records(state.agent_db.clone(), project_id.clone())
+    let name: String = project.try_get("name")
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let root_path: Option<String> = project.try_get("root_path")
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let tasks = load_task_records_postgres(pool, &project_id)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let task_analysis = analyze_tasks(&tasks);
-    let scan_summary = load_latest_scan(state.agent_db.clone(), project_id.clone())
+    let scan_summary = load_latest_scan_postgres(pool, &project_id)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
     let next = recommend_next(root_path.as_deref(), scan_summary.as_ref(), &task_analysis);
-
     let mut response = task_analysis;
-    let object = response
-        .as_object_mut()
-        .expect("task analysis returns an object");
+    let object = response.as_object_mut().expect("task analysis returns an object");
     object.insert("project_id".to_string(), json!(project_id));
     object.insert("project_name".to_string(), json!(name));
     object.insert("profile".to_string(), json!("standard"));
@@ -2668,10 +2664,7 @@ pub async fn next_step(
     let selected_task = next.get("task").filter(|value| value.is_object()).cloned();
     let work_package = build_work_package(&project_id, &name, selected_task.as_ref());
     object.insert("next".to_string(), next);
-    object.insert(
-        "latest_scan".to_string(),
-        scan_summary.unwrap_or(Value::Null),
-    );
+    object.insert("latest_scan".to_string(), scan_summary.unwrap_or(Value::Null));
     object.insert("task_lifecycle".to_string(), task_lifecycle_catalog());
     object.insert("work_package".to_string(), work_package);
     object.insert("workflow_stages".to_string(), json!(STAGES));
@@ -2680,7 +2673,6 @@ pub async fn next_step(
         "Task completion does not prove runtime correctness; verification evidence must still be reviewed.",
         "The endpoint recommends a next action only. It does not execute commands or modify files."
     ]));
-
     Ok(Json(response))
 }
 
