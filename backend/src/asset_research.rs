@@ -479,6 +479,24 @@ pub async fn resolve_claim(
         ));
     }
 
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let evidence_sha256:Option<String>=sqlx::query_scalar("SELECT c.source_sha256 FROM agent.asset_research_claims c JOIN agent.asset_research_jobs j ON j.id=c.research_job_id WHERE c.id=$1 AND c.research_job_id=$2 AND j.asset_project_id=$3 AND c.validation_status IN ('unverified','potential_conflict') FOR UPDATE OF c")
+            .bind(&claim_id).bind(&research_job_id).bind(&asset_project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let evidence_sha256=evidence_sha256.ok_or_else(||err(StatusCode::CONFLICT,"Claim was not found in this Research Job or has already been reviewed"))?;
+        let review_id=Uuid::new_v4().to_string(); let timestamp=now();
+        let updated=sqlx::query("UPDATE agent.asset_research_claims SET validation_status=$1 WHERE id=$2 AND research_job_id=$3 AND validation_status IN ('unverified','potential_conflict')")
+            .bind(disposition).bind(&claim_id).bind(&research_job_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Claim was reviewed concurrently"));}
+        sqlx::query("INSERT INTO agent.asset_research_claim_reviews(id,claim_id,reviewer,disposition,rationale,evidence_sha256,created_at_unix) VALUES($1,$2,'operator',$3,$4,$5,$6)")
+            .bind(&review_id).bind(&claim_id).bind(disposition).bind(rationale).bind(&evidence_sha256).bind(timestamp)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"claim_id":claim_id,"validation_status":disposition,"evidence_sha256":evidence_sha256,"review_id":review_id,"storage":"postgresql","note":"A human disposition is recorded with rationale. It does not modify the immutable source evidence."})));
+    }
+
     let evidence_sha256: String = sqlx::query_scalar(
         "SELECT c.source_sha256 FROM asset_research_claims c
          JOIN asset_research_jobs j ON j.id=c.research_job_id
@@ -646,7 +664,18 @@ pub async fn cancel_job(
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
-    let timestamp = now();
+    let timestamp=now();
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let row=sqlx::query("UPDATE agent.asset_research_jobs SET status=CASE WHEN status='queued' THEN 'cancelled' ELSE 'cancel_requested' END,completed_at_unix=CASE WHEN status='queued' THEN $1 ELSE completed_at_unix END,updated_at_unix=$1 WHERE id=$2 AND asset_project_id=$3 AND status IN ('queued','running') RETURNING status")
+            .bind(timestamp).bind(&research_job_id).bind(&asset_project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||err(StatusCode::CONFLICT,"Research Job is not cancellable"))?;
+        let status:String=row.get("status");
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"id":research_job_id,"status":status,"storage":"postgresql"})));
+    }
     let result = state.agent_writer.execute(
         "asset_research.cancel_job",
         vec![crate::sqlite_writer::WriteStatement::new(
@@ -688,8 +717,17 @@ pub async fn update_brief(
         ));
     }
 
-    let digest = hex::encode(Sha256::digest(input.content.as_bytes()));
-    let timestamp = now();
+    let digest=hex::encode(Sha256::digest(input.content.as_bytes()));
+    let timestamp=now();
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
+        let updated=sqlx::query("UPDATE agent.asset_design_briefs b SET content=$1,content_sha256=$2,updated_at_unix=$3 FROM agent.asset_research_jobs j WHERE b.research_job_id=$4 AND b.asset_project_id=$5 AND b.status='draft' AND j.id=b.research_job_id AND j.status='succeeded'")
+            .bind(&input.content).bind(&digest).bind(timestamp).bind(&research_job_id).bind(&asset_project_id)
+            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if updated.rows_affected()==0{return Err(err(StatusCode::CONFLICT,"Only a completed Research Job with a draft brief can be edited"));}
+        return Ok(Json(json!({"status":"draft_updated","updated_at_unix":timestamp,"storage":"postgresql"})));
+    }
     let result = state.agent_writer.execute(
         "asset_research.update_brief",
         vec![crate::sqlite_writer::WriteStatement::new(
@@ -725,7 +763,15 @@ pub async fn approve_brief(
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
-    let timestamp = now();
+    let timestamp=now();
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
+        let updated=sqlx::query("UPDATE agent.asset_design_briefs b SET status='approved',approved_at_unix=$1,updated_at_unix=$1 FROM agent.asset_research_jobs j WHERE b.research_job_id=$2 AND b.asset_project_id=$3 AND b.status='draft' AND j.id=b.research_job_id AND j.status='succeeded'")
+            .bind(timestamp).bind(&research_job_id).bind(&asset_project_id).execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if updated.rows_affected()==0{return Err(err(StatusCode::CONFLICT,"A completed draft Design Brief is required for approval"));}
+        return Ok(Json(json!({"status":"approved","approved_at_unix":timestamp,"storage":"postgresql"})));
+    }
     let result = state.agent_writer.execute(
         "asset_research.approve_brief",
         vec![crate::sqlite_writer::WriteStatement::new(
