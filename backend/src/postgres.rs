@@ -119,7 +119,7 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    const REQUIRED_MIGRATION_VERSION: i64 = 80;
+    const REQUIRED_MIGRATION_VERSION: i64 = 79;
     if migration_version < REQUIRED_MIGRATION_VERSION {
         return Err(format!(
             "PostgreSQL migration version {migration_version} is below required version {REQUIRED_MIGRATION_VERSION} (latest required PostgreSQL domain and Outbox recovery schema)"
