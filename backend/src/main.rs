@@ -4119,7 +4119,7 @@ async fn create_knowledge_research_request(
     let id = Uuid::new_v4().to_string();
     let now = unix_timestamp();
     let created = crate::postgres::pg_create_knowledge_research_request(
-        pool, &id, query, &scope, now,
+        pool, &id, &query, &scope, now,
     )
     .await
     .map_err(|error| {
@@ -10175,7 +10175,7 @@ async fn chat(
         permission_future.await?;
         let agent_context_future = studio_workflow::build_agent_work_context_postgres(
             &agent_pool,
-            project_id,
+            &project_id,
             &project_name,
             root_path.as_deref(),
         );

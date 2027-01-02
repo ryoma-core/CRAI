@@ -168,7 +168,7 @@ async fn acquire_postgres_distributed_admission(
         pool,
         &waiter_id,
         endpoint_key,
-        priority.as_i64(),
+        priority.as_i64() as i32,
         enqueued_at,
         expires_at,
     )

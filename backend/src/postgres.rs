@@ -2,7 +2,7 @@ fn quote_sql_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('\"', "\"\""))
 }
 
-use sqlx::{postgres::PgPoolOptions, PgPool};
+use sqlx::{postgres::PgPoolOptions, PgPool, Row, TypeInfo};
 use std::{env, time::Duration};
 
 fn postgres_unix_timestamp() -> i64 {

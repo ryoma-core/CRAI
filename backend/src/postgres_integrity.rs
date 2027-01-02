@@ -536,10 +536,10 @@ pub async fn rebuild_project_projection(
             audit_head_hash=EXCLUDED.audit_head_hash,audit_event_count=EXCLUDED.audit_event_count,
             checkpoint_hash=EXCLUDED.checkpoint_hash,verification_status=EXCLUDED.verification_status,
             verification_errors=EXCLUDED.verification_errors,updated_at_unix=EXCLUDED.updated_at_unix"
-    ).bind(project_id).bind(last_sequence).bind(cross_head)
+    ).bind(project_id).bind(last_sequence).bind(cross_head.clone())
         .bind(serde_json::to_string(&source_counts).map_err(|e|e.to_string())?)
         .bind(serde_json::to_string(&type_counts).map_err(|e|e.to_string())?)
-        .bind(cross_count as i64).bind(audit_last_sequence).bind(audit_previous)
+        .bind(cross_count as i64).bind(audit_last_sequence).bind(audit_previous.clone())
         .bind(audit_count as i64).bind(&checkpoint_hash)
         .bind(verification_status)
         .bind(serde_json::to_string(&errors).map_err(|e|e.to_string())?)
