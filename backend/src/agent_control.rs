@@ -795,15 +795,7 @@ pub async fn list_grants(
             "warning":if capability=="process.execute"{Some(CODE_EXECUTION_WARNING)}else{None}
         })}).collect()
     } else {
-        let rows=sqlx::query("SELECT id,capability,resource_scope,expires_at_unix,one_time,consumed_at_unix,revoked_at_unix,created_at_unix FROM project_permission_grants WHERE project_id=? ORDER BY created_at_unix DESC LIMIT 200")
-            .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        rows.into_iter().map(|r|{let capability:String=r.get("capability");json!({
-            "id":r.get::<String,_>("id"),"capability":capability,"resource_scope":r.get::<String,_>("resource_scope"),
-            "expires_at_unix":r.get::<Option<i64>,_>("expires_at_unix"),"one_time":r.get::<i64,_>("one_time")!=0,
-            "consumed_at_unix":r.get::<Option<i64>,_>("consumed_at_unix"),"revoked_at_unix":r.get::<Option<i64>,_>("revoked_at_unix"),
-            "created_at_unix":r.get::<i64,_>("created_at_unix"),
-            "warning":if capability=="process.execute"{Some(CODE_EXECUTION_WARNING)}else{None}
-        })}).collect()
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL agent domain is required for permission grant reads"));
     };
     Ok(Json(
         json!({"project_id":project_id,"grants":grants,"default_policy":"deny"}),
@@ -851,16 +843,6 @@ pub async fn create_grant(
     let id = Uuid::new_v4().to_string();
     let created = now();
     let expires = created + ttl;
-    let command = GrantCreateCommand {
-        id: id.clone(),
-        project_id: project_id.clone(),
-        capability: p.capability.clone(),
-        resource_scope: scope.to_owned(),
-        expires_at_unix: expires,
-        one_time: p.one_time.unwrap_or(false),
-        created_at_unix: created,
-        code_execution_acknowledged: p.code_execution_acknowledged.unwrap_or(false),
-    };
     if let Some(pools)=state.postgres.as_ref() {
         let mut tx=pools.agent.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
@@ -886,10 +868,7 @@ pub async fn create_grant(
             },created).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     } else {
-        let task = control_writer_task("agent_control.grant.create");
-        let ticket = state.agent_writer.submit_agent_control_grant_create_task(&task, command)
-            .await.map_err(control_writer_api_error)?;
-        ticket.wait().await.map_err(control_writer_api_error)?;
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL agent domain is required for permission grant creation"));
     }
     Ok(Json(
         json!({"grant_id":id,"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false),"warning":if p.capability == "process.execute" { Some(CODE_EXECUTION_WARNING) } else { None }}),
@@ -925,10 +904,7 @@ pub async fn revoke_grant(
             },command.revoked_at_unix).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     } else {
-        let task = control_writer_task("agent_control.grant.revoke");
-        let ticket = state.agent_writer.submit_agent_control_grant_revoke_task(&task, command)
-            .await.map_err(control_writer_api_error)?;
-        ticket.wait().await.map_err(control_writer_api_error)?;
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL agent domain is required for permission grant revocation"));
     }
     Ok(Json(json!({"grant_id":grant_id,"revoked":true})))
 }
@@ -1149,18 +1125,7 @@ pub async fn list_audit(
             "hash_chain":"per-project SHA-256","storage":"postgresql"
         })));
     }
-    let rows=sqlx::query("SELECT id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 500")
-        .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let events:Vec<Value>=rows.into_iter().map(|r|{let details:String=r.get("details_json");json!({
-        "id":r.get::<String,_>("id"),"event_type":r.get::<String,_>("event_type"),
-        "resource_id":r.get::<Option<String>,_>("resource_id"),"actor":r.get::<String,_>("actor"),
-        "details":serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
-        "previous_hash":r.get::<Option<String>,_>("previous_hash"),"event_hash":r.get::<String,_>("event_hash"),
-        "created_at_unix":r.get::<i64,_>("created_at_unix")
-    })}).collect();
-    Ok(Json(
-        json!({"project_id":project_id,"events":events,"append_only":true,"hash_chain":"per-project SHA-256"}),
-    ))
+    Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL runtime domain is required for audit reads"))
 }
 
 /// Enforces default-deny workspace write permission and appends its audit event
@@ -1171,7 +1136,6 @@ pub fn require_permission(
     capability: &str,
     resource: &str,
 ) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
-    let writer = state.agent_writer.clone();
     let postgres = state.postgres.as_ref().map(|p| p.agent.clone());
     let command = PermissionConsumeCommand {
         project_id: project_id.to_owned(),
@@ -1224,11 +1188,7 @@ pub fn require_permission(
             tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
             return Ok(());
         }
-        let task = control_writer_task("agent_control.permission.consume");
-        let ticket = writer.submit_agent_control_permission_consume_task(&task, command)
-            .await.map_err(control_writer_api_error)?;
-        ticket.wait().await.map_err(control_writer_api_error)?;
-        Ok(())
+        Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL agent domain is required for permission checks"))
     }
 }
 
