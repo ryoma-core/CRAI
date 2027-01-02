@@ -2245,38 +2245,24 @@ async fn claim_ready_tasks_impl(
                     .unwrap_or_else(|| {
                         "DAG task Agent Run failed before a terminal response".to_owned()
                     });
-                let command = DispatchFailureCommand {
-                    dispatch_id: dispatch_id.clone(),
-                    project_id: project_for_task.clone(),
-                    task_id: task_id.clone(),
-                    lease_owner: lease_owner.clone(),
-                    lease_epoch,
-                    failed_at_unix: now,
-                    http_status: status.as_u16(),
-                    error: message,
+                let failure = match state_for_task.postgres.as_ref() {
+                    Some(pools) => crate::postgres::pg_fail_agent_task_dispatch(
+                        &pools.agent,
+                        &dispatch_id,
+                        &project_for_task,
+                        &task_id,
+                        &lease_owner,
+                        lease_epoch,
+                        now,
+                        status.as_u16(),
+                        &message,
+                    ).await,
+                    None => Err("PostgreSQL Agent pool is unavailable".to_owned()),
                 };
-                let task = dag_writer_task("studio_workflow.dispatch_failure", 30_000);
-                match state_for_task.agent_writer
-                    .submit_studio_dispatch_failure_task(&task, command)
-                    .await
-                {
-                    Ok(ticket) => match ticket.wait().await {
-                        Ok(result) => {
-                            if result.returned_text.as_deref()
-                                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                                .and_then(|value| value.get("updated").and_then(Value::as_bool))
-                                != Some(true)
-                            {
-                                eprintln!("DAG dispatch failure transition was fenced as stale: {dispatch_id}");
-                            }
-                        }
-                        Err(error) => eprintln!(
-                            "DAG dispatch failure Writer task failed for {dispatch_id}: {error}"
-                        ),
-                    },
-                    Err(error) => eprintln!(
-                        "DAG dispatch failure could not be submitted to Writer for {dispatch_id}: {error}"
-                    ),
+                match failure {
+                    Ok(true) => {}
+                    Ok(false) => eprintln!("DAG dispatch failure transition was fenced as stale: {dispatch_id}"),
+                    Err(error) => eprintln!("PostgreSQL DAG dispatch failure could not be persisted for {dispatch_id}: {error}"),
                 }
             }
         });
