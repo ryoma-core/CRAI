@@ -1782,7 +1782,7 @@ pub async fn create_project(
             crate::postgres::pg_enqueue_domain_outbox(
                 &mut tx,
                 &Uuid::new_v4().to_string(),
-                "workspace",
+                "agent",
                 "project",
                 &id,
                 "workspace.project.archive_upsert",
@@ -2322,7 +2322,7 @@ pub async fn connect_project(
         crate::postgres::pg_enqueue_domain_outbox(
             &mut tx,
             &Uuid::new_v4().to_string(),
-            "workspace",
+            "agent",
             "project",
             &id,
             "workspace.project.archive_upsert",
@@ -2583,7 +2583,7 @@ pub async fn delete_project(
         crate::postgres::pg_enqueue_domain_outbox(
             &mut tx,
             &Uuid::new_v4().to_string(),
-            "workspace",
+            "agent",
             "project",
             &id,
             "workspace.project.archive_delete",
