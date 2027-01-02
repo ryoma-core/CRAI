@@ -1306,7 +1306,6 @@ pub(crate) async fn persist_agent_role_state_in_writer_transaction(
 }
 
 async fn persist_agent_role_state_queued(
-    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     command: PersistAgentRoleStateCommand,
 ) -> Result<(), String> {
@@ -2753,7 +2752,6 @@ struct FencedAgentRoleStateRequest {
 }
 
 async fn persist_agent_role_state_fenced_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     request: FencedAgentRoleStateRequest,
 ) -> Result<(), String> {
@@ -2786,7 +2784,6 @@ async fn persist_agent_role_state_fenced_queued(
             );
         }
         return persist_agent_role_state_queued(
-            writer,
             postgres,
             PersistAgentRoleStateCommand {
                 project_id,
@@ -3153,7 +3150,6 @@ pub(crate) async fn set_agent_execution_stage_in_writer_transaction(
 }
 
 async fn set_execution_stage_fenced_queued(
-    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
@@ -3300,7 +3296,6 @@ async fn set_execution_stage_fenced(
 }
 
 async fn execution_stage_budget_remaining(
-    _pool: sqlx::SqlitePool,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
@@ -3319,12 +3314,11 @@ async fn execution_stage_budget_remaining(
 }
 
 async fn require_execution_stage_budget(
-    pool: sqlx::SqlitePool,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
 ) -> Result<(), String> {
-    match execution_stage_budget_remaining(pool, postgres, project_id, run_id).await? {
+    match execution_stage_budget_remaining(postgres, project_id, run_id).await? {
         Some(remaining) if remaining > 0 => Ok(()),
         Some(_) => Err("Agent Run execution stage budget exhausted".into()),
         None => Err("Agent Run execution state is missing".into()),
@@ -6258,7 +6252,6 @@ async fn run_tool_followup(
             "final_synthesis"
         };
         if let Err(persist_error) = persist_agent_role_state_fenced_queued(
-            &state.agent_writer,
             state.postgres.as_ref(),
             FencedAgentRoleStateRequest {
                 project_id: project_id.clone(),
@@ -7158,8 +7151,7 @@ async fn run_tool_followup_inner(
     // The action cursor is a stable invocation key for this bounded run. Persist
     // dispatch before network I/O so a restart can identify in-flight role work.
     persist_agent_role_state_fenced_queued(
-        &state.agent_writer,
-        state.postgres.as_ref(),
+            state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -7177,7 +7169,6 @@ async fn run_tool_followup_inner(
     )
     .await?;
     set_execution_stage_fenced_queued(
-        &state.agent_writer,
         state.postgres.as_ref(),
         project_id.to_owned(),
         run_id.to_owned(),
@@ -7186,7 +7177,6 @@ async fn run_tool_followup_inner(
     )
     .await?;
     let remaining = execution_stage_budget_remaining(
-        state.agent_db.clone(),
         state.postgres.as_ref(),
         project_id.to_owned(),
         run_id.to_owned(),
@@ -7608,8 +7598,7 @@ async fn run_tool_followup_inner(
     runtime_identity["model_sha256"] = model_fingerprint.map(Value::String).unwrap_or(Value::Null);
     budget["runtime_identity"] = runtime_identity.clone();
     persist_agent_role_state_fenced_queued(
-        &state.agent_writer,
-        state.postgres.as_ref(),
+            state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -7658,7 +7647,6 @@ async fn run_tool_followup_inner(
     {
         let error="Reviewer/Tester runtime model identity could not be verified; refusing to count this pass as an independent review".to_string();
         persist_agent_role_state_fenced_queued(
-            &state.agent_writer,
             state.postgres.as_ref(),
             FencedAgentRoleStateRequest {
                 project_id: project_id.to_owned(),
@@ -7720,7 +7708,6 @@ async fn run_tool_followup_inner(
         .filter(|value| (30..=240).contains(value))
         .unwrap_or(180);
     let remaining_before_dispatch = execution_stage_budget_remaining(
-        state.agent_db.clone(),
         project_id.to_owned(),
         run_id.to_owned(),
     )
@@ -7955,8 +7942,7 @@ async fn run_tool_followup_inner(
         _ => Value::Null,
     };
     persist_agent_role_state_fenced_queued(
-        &state.agent_writer,
-        state.postgres.as_ref(),
+            state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -9716,7 +9702,6 @@ async fn run_additional_action_cycles(
             }
             Err(error) => {
                 persist_agent_role_state_queued(
-                    &state.agent_writer,
                     state.postgres.as_ref(),
                     PersistAgentRoleStateCommand {
                         project_id: project_id.clone(),
@@ -9752,7 +9737,6 @@ async fn run_additional_action_cycles(
             }
             Err(error) => {
                 persist_agent_role_state_queued(
-                    &state.agent_writer,
                     state.postgres.as_ref(),
                     PersistAgentRoleStateCommand {
                         project_id: project_id.clone(),
@@ -12650,8 +12634,7 @@ pub async fn process_chat_response(
             json!(requested_matches != Some(false) && !actual_model.trim().is_empty());
     }
     persist_agent_role_state_queued(
-        &state.agent_writer,
-        state.postgres.as_ref(),
+                    state.postgres.as_ref(),
         PersistAgentRoleStateCommand {
             project_id: project_id.clone(),
             run_id: run_id.clone(),
@@ -14703,7 +14686,6 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         "action_round_2"
     };
     set_execution_stage_fenced_queued(
-        &state.agent_writer,
         state.postgres.as_ref(),
         project_id.clone(),
         run_id.clone(),
@@ -15507,7 +15489,6 @@ pub(crate) async fn resume_run_impl(
         ));
     }
     set_execution_stage_fenced_queued(
-        &state.agent_writer,
         state.postgres.as_ref(),
         project_id.clone(),
         run_id.clone(),
