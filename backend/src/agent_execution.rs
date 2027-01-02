@@ -13662,13 +13662,16 @@ pub async fn attach_verification(
         return Err(api_error(StatusCode::BAD_REQUEST, "check_id is invalid"));
     }
 
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let attached_result=if postgres_enabled{
-        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent verification repository is unavailable"))?.agent;
-        attach_agent_run_verification_postgres(pool,AttachAgentRunVerificationCommand{project_id:project_id.clone(),run_id:run_id.clone(),check_id:payload.check_id.clone(),attached_at_unix:now_unix()}).await
-    }else{
-        attach_verification_queued(&state.agent_writer,project_id.clone(),run_id.clone(),payload.check_id.clone()).await
-    };
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent verification repository is unavailable"))?
+        .agent;
+    let attached_result=attach_agent_run_verification_postgres(
+        pool,
+        AttachAgentRunVerificationCommand{
+            project_id:project_id.clone(),run_id:run_id.clone(),
+            check_id:payload.check_id.clone(),attached_at_unix:now_unix()
+        }
+    ).await;
     let attached=attached_result.map_err(|error|{
         let(status,message)=if let Some(message)=error.strip_prefix("NOT_FOUND: "){(StatusCode::NOT_FOUND,message.to_owned())}
         else if let Some(message)=error.strip_prefix("CONFLICT: "){(StatusCode::CONFLICT,message.to_owned())}
