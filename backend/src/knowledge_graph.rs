@@ -7,7 +7,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, Row, SqliteConnection, SqlitePool};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
@@ -467,13 +467,80 @@ async fn ingest_queued(
         .map_err(|error| format!("Decode Knowledge Graph ingest result: {error}"))
 }
 
+async fn ensure_entity_postgres(conn:&mut PgConnection,input:&GraphEntityInput,now:i64)->Result<String,String>{
+    let name=input.name.trim(); let entity_type=input.entity_type.trim().to_lowercase();
+    let key=canonical_key(name); let identity_key=input.identity_key.trim();
+    if !bounded_graph_text(name,256)||key.is_empty()||!bounded_graph_text(identity_key,512)||!bounded_graph_text(&entity_type,64)
+        ||input.aliases.len()>32||input.aliases.iter().any(|v|!bounded_graph_text(v,256)){
+        return Err("Entity name, type, or aliases exceed validation bounds".into());
+    }
+    let existing=sqlx::query("SELECT entity_type,canonical_name,aliases_json::text AS aliases_json FROM agent.knowledge_graph_entities WHERE identity_key=$1 FOR UPDATE")
+        .bind(identity_key).fetch_optional(&mut *conn).await.map_err(|e|e.to_string())?;
+    if existing.as_ref().is_some_and(|r|r.get::<String,_>("entity_type")!=entity_type){
+        return Err("An identity_key cannot be reassigned to a different entity_type".into());
+    }
+    let previous_name=existing.as_ref().map(|r|r.get::<String,_>("canonical_name"));
+    let previous_aliases=existing.as_ref().map(|r|r.get::<String,_>("aliases_json"));
+    let mut alias_set=BTreeSet::<String>::new();
+    alias_set.extend(input.aliases.iter().map(|v|v.trim().to_owned()));
+    if let Some(old)=previous_name{if canonical_key(&old)!=key{alias_set.insert(old);}}
+    if let Some(raw)=previous_aliases.as_deref(){if let Ok(old)=serde_json::from_str::<Vec<String>>(raw){alias_set.extend(old.into_iter().filter(|v|!v.trim().is_empty()&&v.len()<=256&&canonical_key(v)!=key));}}
+    if alias_set.len()>64{return Err("An entity may retain at most 64 aliases".into());}
+    let aliases=alias_set.into_iter().collect::<Vec<_>>(); let aliases_json=json!(aliases);
+    let changed=previous_aliases.as_deref()!=Some(aliases_json.to_string().as_str());
+    let id:String=sqlx::query_scalar("INSERT INTO agent.knowledge_graph_entities(id,entity_type,canonical_name,canonical_key,identity_key,aliases_json,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$7) ON CONFLICT(identity_key) DO UPDATE SET canonical_name=EXCLUDED.canonical_name,canonical_key=EXCLUDED.canonical_key,aliases_json=EXCLUDED.aliases_json,updated_at_unix=EXCLUDED.updated_at_unix RETURNING id")
+        .bind(Uuid::new_v4().to_string()).bind(&entity_type).bind(name).bind(&key).bind(identity_key).bind(&aliases_json).bind(now)
+        .fetch_one(&mut *conn).await.map_err(|e|e.to_string())?;
+    if changed{
+        sqlx::query("DELETE FROM agent.knowledge_graph_entity_aliases WHERE entity_id=$1").bind(&id).execute(&mut *conn).await.map_err(|e|e.to_string())?;
+        for alias in aliases{
+            let alias_key=canonical_key(&alias); if alias_key.is_empty()||alias_key==key{continue;}
+            sqlx::query("INSERT INTO agent.knowledge_graph_entity_aliases(entity_id,entity_type,alias,alias_key,created_at_unix) VALUES($1,$2,$3,$4,$5) ON CONFLICT(entity_id,alias_key) DO NOTHING")
+                .bind(&id).bind(&entity_type).bind(&alias).bind(alias_key).bind(now).execute(&mut *conn).await.map_err(|e|e.to_string())?;
+        }
+    }
+    Ok(id)
+}
+
 pub async fn ingest(
     State(state): State<Arc<AppState>>,
     Json(request): Json<GraphIngestRequest>,
 ) -> ApiResult {
-    let result = ingest_queued(&state.agent_writer, request)
-        .await
-        .map_err(|error| {
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let result=if postgres_enabled {
+        if request.entities.is_empty()||request.entities.len()>256||request.relations.is_empty()||request.relations.len()>512{
+            return Err(err(StatusCode::BAD_REQUEST,"Graph ingest requires 1..=256 entities and 1..=512 relations"));
+        }
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let now=now_unix(); let mut ids=std::collections::HashMap::<String,String>::new();
+        for entity in &request.entities {
+            let id=ensure_entity_postgres(&mut tx,entity,now).await.map_err(|e|err(StatusCode::BAD_REQUEST,e))?;
+            ids.insert(entity.identity_key.trim().to_owned(),id);
+        }
+        let mut inserted=0usize;
+        for relation in &request.relations {
+            let subject=ids.get(relation.subject_identity_key.trim()).ok_or_else(||err(StatusCode::BAD_REQUEST,format!("Unknown subject entity key: {}",relation.subject_identity_key)))?;
+            let object=ids.get(relation.object_identity_key.trim()).ok_or_else(||err(StatusCode::BAD_REQUEST,format!("Unknown object entity key: {}",relation.object_identity_key)))?;
+            let predicate=relation.predicate.trim().to_lowercase();
+            if !bounded_graph_text(&predicate,128)||relation.source_claim_id.trim().is_empty()||relation.source_claim_id.len()>256||relation.source_claim_id.chars().any(char::is_control)||!relation.extraction_confidence.is_finite()||!(0.0..=1.0).contains(&relation.extraction_confidence){
+                return Err(err(StatusCode::BAD_REQUEST,"Relation predicate, source claim, or extraction confidence is invalid"));
+            }
+            let from=relation.valid_from_unix.unwrap_or(now);
+            if !valid_temporal_interval(from,relation.valid_to_unix){return Err(err(StatusCode::BAD_REQUEST,"Relation valid_to_unix must not precede valid_from_unix"));}
+            let claim=sqlx::query("SELECT validation_status FROM knowledge.claims WHERE id=$1").bind(relation.source_claim_id.trim()).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::BAD_REQUEST,format!("Source claim not found: {}",relation.source_claim_id)))?;
+            let status:String=claim.get("validation_status");
+            let factor=evidence_factor(&status).ok_or_else(||err(StatusCode::CONFLICT,"Rejected or unsupported claims cannot support graph relations"))?;
+            let confidence=(relation.extraction_confidence*factor).clamp(0.0,1.0);
+            let affected=sqlx::query("INSERT INTO agent.knowledge_graph_relations(id,subject_entity_id,predicate,object_entity_id,source_claim_id,extraction_confidence,confidence,valid_from_unix,valid_to_unix,observed_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(subject_entity_id,predicate,object_entity_id,source_claim_id,valid_from_unix) DO UPDATE SET valid_to_unix=COALESCE(EXCLUDED.valid_to_unix,agent.knowledge_graph_relations.valid_to_unix),extraction_confidence=EXCLUDED.extraction_confidence,confidence=EXCLUDED.confidence")
+                .bind(Uuid::new_v4().to_string()).bind(subject).bind(predicate).bind(object).bind(&relation.source_claim_id).bind(relation.extraction_confidence).bind(confidence).bind(from).bind(relation.valid_to_unix).bind(now)
+                .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            inserted+=affected.rows_affected() as usize;
+        }
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        json!({"written_relations":inserted,"entity_count":ids.len(),"storage":"postgresql","identity_policy":"caller-supplied stable identity_key; display-name equality never merges entities","confidence_policy":"extraction_confidence multiplied by claim-validation factor","temporal_policy":"valid-time interval plus immutable observed-at timestamp"})
+    }else{
+        ingest_queued(&state.agent_writer,request).await.map_err(|error| {
             let (status, message) = if let Some(message) = error.strip_prefix("BAD_REQUEST: ") {
                 (StatusCode::BAD_REQUEST, message.to_owned())
             } else if let Some(message) = error.strip_prefix("CONFLICT: ") {
@@ -482,7 +549,8 @@ pub async fn ingest(
                 (StatusCode::INTERNAL_SERVER_ERROR, error)
             };
             err(status, message)
-        })?;
+        })?
+    };
     Ok(Json(result))
 }
 
