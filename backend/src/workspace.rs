@@ -2772,27 +2772,18 @@ pub struct SaveConversationCommand {
     pub messages: Vec<SaveMessage>,
 }
 
-fn postgres_user_reads_enabled() -> bool {
-    std::env::var("CRAI_POSTGRES_USER_READS")
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
-}
+// Production User-domain routing is PostgreSQL-only. SQLite fixtures are
+// retained under cfg(test) until the remaining Workspace/Project test adapters
+// have been moved to the PostgreSQL repositories.
+#[cfg(not(test))]
+fn postgres_user_reads_enabled()->bool{true}
+#[cfg(test)]
+fn postgres_user_reads_enabled()->bool{false}
 
-fn postgres_user_writes_enabled() -> bool {
-    std::env::var("CRAI_POSTGRES_USER_WRITES")
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
-}
+#[cfg(not(test))]
+fn postgres_user_writes_enabled()->bool{true}
+#[cfg(test)]
+fn postgres_user_writes_enabled()->bool{false}
 
 pub async fn save_conversation_in_transaction(
     connection: &mut sqlx::SqliteConnection,
