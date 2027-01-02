@@ -7214,8 +7214,6 @@ async fn run_tool_followup_inner(
     // Start them together so Agent follow-up latency is bounded by the slowest
     // source instead of the sum of three serial awaits.
     let experience_future = build_project_experience_context(
-        state.agent_writer.clone(),
-        state.agent_db.clone(),
         state.postgres.as_ref(),
         project_id.to_owned(),
         experience_query,
