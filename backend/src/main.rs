@@ -2125,10 +2125,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|pools| pools.user.clone())
         .ok_or_else(|| std::io::Error::other("PostgreSQL User pool is required for Working Memory recovery"))?;
     memory_lifecycle::spawn_cleanup_worker_postgres(user_postgres_pool.clone());
-    engineering_intelligence::spawn_experience_evaluation_worker(
-        state.agent_db.clone(),
-        state.agent_writer.clone(),
-    );
+    let lifecycle_agent_pool=state.postgres.as_ref().ok_or_else(||{
+        std::io::Error::other("PostgreSQL Agent pool is required for Cognitive Experience lifecycle maintenance")
+    })?.agent.clone();
+    engineering_intelligence::spawn_experience_evaluation_worker_postgres(lifecycle_agent_pool);
     let evidence_postgres_pool = state
         .postgres
         .as_ref()
