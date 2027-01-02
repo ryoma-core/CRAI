@@ -1899,6 +1899,31 @@ pub async fn pg_upsert_agent_repair_lifecycle(
     Ok(r.rows_affected() == 1)
 }
 
+pub async fn pg_load_agent_experience_snapshot(pool:&PgPool,project_id:&str)->Result<(i64,Vec<(String,String,String,f64,i64)>,Option<serde_json::Value>,Option<i64>),String>{
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let revision:i64=sqlx::query_scalar("SELECT COALESCE((SELECT revision FROM agent.agent_experience_revisions WHERE project_id=$1),0)")
+        .bind(project_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    let rows=sqlx::query("SELECT id,action_type,outcome,summary,confidence,created_at_unix FROM agent.agent_experiences WHERE project_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 5000")
+        .bind(project_id).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+    use sqlx::Row;
+    let mut observations=Vec::with_capacity(rows.len());
+    for row in rows {
+        observations.push((row.try_get("action_type").map_err(|e|e.to_string())?,
+            row.try_get("outcome").map_err(|e|e.to_string())?,
+            row.try_get("summary").map_err(|e|e.to_string())?,
+            row.try_get("confidence").map_err(|e|e.to_string())?,
+            row.try_get("created_at_unix").map_err(|e|e.to_string())?));
+    }
+    let cached=sqlx::query("SELECT source_revision,consolidated_json FROM agent.agent_experience_consolidations WHERE project_id=$1")
+        .bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let (cached_revision,cached_json)=if let Some(row)=cached {
+        (Some(row.try_get("source_revision").map_err(|e|e.to_string())?),
+         Some(row.try_get("consolidated_json").map_err(|e|e.to_string())?))
+    }else{(None,None)};
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok((revision,observations,cached_json,cached_revision))
+}
+
 pub async fn pg_record_agent_experience(
     pool: &PgPool,
     id: &str,
