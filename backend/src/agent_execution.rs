@@ -12126,7 +12126,6 @@ impl AgentOrchestrationSpanGuard {
             return Ok(true);
         }
         let result = crate::engineering_intelligence::finish_agent_execution_span_queued(
-            self.writer.clone(),
             self.postgres.as_ref(),
             self.span_id.clone(),
             self.dispatch_id.clone(),
@@ -12155,7 +12154,6 @@ impl Drop for AgentOrchestrationSpanGuard {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let _ = crate::engineering_intelligence::finish_agent_execution_span_queued(
-                    writer,
                     postgres.as_ref(),
                     span_id,
                     dispatch_id,
@@ -12673,7 +12671,6 @@ pub async fn process_chat_response(
                     .map(str::to_owned)
                     .unwrap_or_else(|| "Developer".to_owned());
                 let span_id = crate::engineering_intelligence::start_agent_execution_span_queued(
-                    state.agent_writer.clone(),
                     state.postgres.as_ref().map(|p| &p.agent),
                     crate::engineering_intelligence::AgentExecutionSpanStart {
                         project_id: project_id.clone(),
