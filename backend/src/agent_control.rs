@@ -1497,6 +1497,86 @@ fn system_permission_audit_hash(
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
+async fn append_system_permission_audit_postgres(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    grant_id: &str,
+    event_type: &str,
+    actor: &str,
+    details: Value,
+    created_at_unix: i64,
+) -> Result<(), String> {
+    if grant_id.trim().is_empty()
+        || actor.trim().is_empty()
+        || actor.len() > 128
+        || created_at_unix < 0
+    {
+        return Err("Invalid system permission audit identity or timestamp".into());
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('system-permission-audit', 0))")
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| format!("System permission audit lock failed: {error}"))?;
+    let previous_hash: Option<String> = sqlx::query_scalar(
+        "SELECT event_hash FROM agent.system_permission_audit ORDER BY ledger_sequence DESC LIMIT 1",
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| format!("System permission audit head lookup failed: {error}"))?;
+    let id = Uuid::new_v4().to_string();
+    let details_canonical_json = details.to_string();
+    let event_hash = system_permission_audit_hash(
+        &id,
+        grant_id,
+        event_type,
+        actor,
+        previous_hash.as_deref(),
+        created_at_unix,
+        &details_canonical_json,
+    );
+    sqlx::query(
+        "INSERT INTO agent.system_permission_audit
+         (id,grant_id,event_type,actor,details_json,details_canonical_json,
+          previous_hash,event_hash,created_at_unix)
+         VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9)",
+    )
+    .bind(id)
+    .bind(grant_id)
+    .bind(event_type)
+    .bind(actor)
+    .bind(&details_canonical_json)
+    .bind(&details_canonical_json)
+    .bind(previous_hash)
+    .bind(event_hash)
+    .bind(created_at_unix)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| format!("System permission audit append failed: {error}"))?;
+    Ok(())
+}
+
+async fn enqueue_system_permission_outbox(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    grant_id: &str,
+    event_type: &str,
+    payload: Value,
+    source_revision: i64,
+) -> Result<(), sqlx::Error> {
+    let event_id = Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(
+        tx,
+        &event_id,
+        "agent",
+        "system_permission_grant",
+        grant_id,
+        event_type,
+        &payload,
+        &format!("system-permission:{event_id}"),
+        source_revision,
+    )
+    .await?;
+    Ok(())
+}
+
 async fn append_system_permission_audit(
     conn: &mut SqliteConnection,
     grant_id: &str,
@@ -1668,17 +1748,62 @@ pub fn require_system_permission(
     state: &AppState,
     capability: &str,
 ) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
-    let writer = state.agent_writer.clone();
-    let command = SystemPermissionConsumeCommand {
-        capability: capability.to_owned(),
-    };
+    let postgres = state.postgres.as_ref().map(|p| p.agent.clone());
+    let capability = capability.to_owned();
     async move {
-        let task = control_writer_task("agent_control.system.permission.consume");
-        let ticket = writer
-            .submit_agent_control_system_permission_consume_task(&task, command)
+        if capability != "knowledge.acquire" {
+            return Err(err(StatusCode::BAD_REQUEST, "Unsupported system capability"));
+        }
+        let Some(pool) = postgres else {
+            return Err(err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL agent domain is required for system permission checks",
+            ));
+        };
+        let used_at_unix = now();
+        let mut tx = pool
+            .begin()
             .await
-            .map_err(control_writer_api_error)?;
-        ticket.wait().await.map_err(control_writer_api_error)?;
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let grant_id: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM agent.system_permission_grants
+             WHERE capability=$1 AND revoked_at_unix IS NULL AND expires_at_unix>$2
+             ORDER BY created_at_unix DESC,id
+             FOR UPDATE LIMIT 1",
+        )
+        .bind(&capability)
+        .bind(used_at_unix)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let Some(grant_id) = grant_id else {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "Permission denied: an active system knowledge.acquire grant is required",
+            ));
+        };
+        append_system_permission_audit_postgres(
+            &mut tx,
+            &grant_id,
+            "used",
+            "local_runtime",
+            json!({"capability":capability,"used_at_unix":used_at_unix}),
+            used_at_unix,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        enqueue_system_permission_outbox(
+            &mut tx,
+            &grant_id,
+            "system.permission.used",
+            json!({"grant_id":grant_id,"capability":capability,"used_at_unix":used_at_unix}),
+            used_at_unix,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        tx.commit()
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         Ok(())
     }
 }
@@ -1688,26 +1813,33 @@ pub async fn list_system_grants(
     headers: HeaderMap,
 ) -> ApiResult {
     require_control_auth(&headers)?;
+    let Some(pools) = state.postgres.as_ref() else {
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL agent domain is required for system permission grant reads",
+        ));
+    };
     let rows = sqlx::query(
         "SELECT id,capability,expires_at_unix,revoked_at_unix,created_at_unix
-         FROM system_permission_grants ORDER BY created_at_unix DESC LIMIT 100",
+         FROM agent.system_permission_grants
+         ORDER BY created_at_unix DESC,id DESC LIMIT 100",
     )
-    .fetch_all(&state.agent_db)
+    .fetch_all(&pools.agent)
     .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let grants: Vec<Value> = rows
         .into_iter()
-        .map(|r| {
+        .map(|row| {
             json!({
-                "id": r.get::<String,_>("id"),
-                "capability": r.get::<String,_>("capability"),
-                "expires_at_unix": r.get::<i64,_>("expires_at_unix"),
-                "revoked_at_unix": r.get::<Option<i64>,_>("revoked_at_unix"),
-                "created_at_unix": r.get::<i64,_>("created_at_unix")
+                "id": row.get::<String,_>("id"),
+                "capability": row.get::<String,_>("capability"),
+                "expires_at_unix": row.get::<i64,_>("expires_at_unix"),
+                "revoked_at_unix": row.get::<Option<i64>,_>("revoked_at_unix"),
+                "created_at_unix": row.get::<i64,_>("created_at_unix")
             })
         })
         .collect();
-    Ok(Json(json!({"grants":grants,"default_policy":"deny"})))
+    Ok(Json(json!({"grants":grants,"default_policy":"deny","storage":"postgresql"})))
 }
 
 pub async fn list_system_permission_audit(
@@ -1715,30 +1847,38 @@ pub async fn list_system_permission_audit(
     headers: HeaderMap,
 ) -> ApiResult {
     require_control_auth(&headers)?;
+    let Some(pools) = state.postgres.as_ref() else {
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL agent domain is required for system permission audit reads",
+        ));
+    };
     let rows = sqlx::query(
-        "SELECT id,grant_id,event_type,actor,details_json,previous_hash,event_hash,created_at_unix
-         FROM system_permission_audit ORDER BY rowid DESC LIMIT 500",
+        "SELECT id,grant_id,event_type,actor,details_json::text AS details_json,
+                previous_hash,event_hash,created_at_unix
+         FROM agent.system_permission_audit
+         ORDER BY ledger_sequence DESC LIMIT 500",
     )
-    .fetch_all(&state.agent_db)
+    .fetch_all(&pools.agent)
     .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let events: Vec<Value> = rows
         .into_iter()
-        .map(|r| {
-            let details: String = r.get("details_json");
+        .map(|row| {
+            let details: String = row.get("details_json");
             json!({
-                "id": r.get::<String,_>("id"),
-                "grant_id": r.get::<String,_>("grant_id"),
-                "event_type": r.get::<String,_>("event_type"),
-                "actor": r.get::<String,_>("actor"),
+                "id": row.get::<String,_>("id"),
+                "grant_id": row.get::<String,_>("grant_id"),
+                "event_type": row.get::<String,_>("event_type"),
+                "actor": row.get::<String,_>("actor"),
                 "details": serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
-                "previous_hash": r.get::<Option<String>,_>("previous_hash"),
-                "event_hash": r.get::<String,_>("event_hash"),
-                "created_at_unix": r.get::<i64,_>("created_at_unix")
+                "previous_hash": row.get::<Option<String>,_>("previous_hash"),
+                "event_hash": row.get::<String,_>("event_hash"),
+                "created_at_unix": row.get::<i64,_>("created_at_unix")
             })
         })
         .collect();
-    Ok(Json(json!({"events":events,"limit":500})))
+    Ok(Json(json!({"events":events,"limit":500,"storage":"postgresql"})))
 }
 
 pub async fn create_system_grant(
@@ -1760,22 +1900,54 @@ pub async fn create_system_grant(
             "System grant expiry must be between 60 seconds and 30 days",
         ));
     }
+    let Some(pools) = state.postgres.as_ref() else {
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL agent domain is required for system permission grant creation",
+        ));
+    };
     let created = now();
     let expires = created.saturating_add(ttl);
     let id = Uuid::new_v4().to_string();
-    let command = SystemGrantCreateCommand {
-        id: id.clone(),
-        capability: request.capability.clone(),
-        expires_at_unix: expires,
-        created_at_unix: created,
-    };
-    let task = control_writer_task("agent_control.system.grant.create");
-    let ticket = state
-        .agent_writer
-        .submit_agent_control_system_grant_create_task(&task, command)
+    let mut tx = pools
+        .agent
+        .begin()
         .await
-        .map_err(control_writer_api_error)?;
-    ticket.wait().await.map_err(control_writer_api_error)?;
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    sqlx::query(
+        "INSERT INTO agent.system_permission_grants
+         (id,capability,expires_at_unix,created_at_unix)
+         VALUES($1,$2,$3,$4)",
+    )
+    .bind(&id)
+    .bind(&request.capability)
+    .bind(expires)
+    .bind(created)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    append_system_permission_audit_postgres(
+        &mut tx,
+        &id,
+        "granted",
+        "local_user",
+        json!({"capability":request.capability,"expires_at_unix":expires}),
+        created,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    enqueue_system_permission_outbox(
+        &mut tx,
+        &id,
+        "system.permission.granted",
+        json!({"grant_id":id,"capability":request.capability,"expires_at_unix":expires}),
+        created,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(
         json!({"grant_id":id,"capability":request.capability,"expires_at_unix":expires}),
     ))
@@ -1787,18 +1959,53 @@ pub async fn revoke_system_grant(
     headers: HeaderMap,
 ) -> ApiResult {
     require_control_auth(&headers)?;
-    let revoked = now();
-    let command = SystemGrantRevokeCommand {
-        grant_id: grant_id.clone(),
-        revoked_at_unix: revoked,
+    let Some(pools) = state.postgres.as_ref() else {
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL agent domain is required for system permission grant revocation",
+        ));
     };
-    let task = control_writer_task("agent_control.system.grant.revoke");
-    let ticket = state
-        .agent_writer
-        .submit_agent_control_system_grant_revoke_task(&task, command)
+    let revoked = now();
+    let mut tx = pools
+        .agent
+        .begin()
         .await
-        .map_err(control_writer_api_error)?;
-    ticket.wait().await.map_err(control_writer_api_error)?;
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let changed = sqlx::query(
+        "UPDATE agent.system_permission_grants
+         SET revoked_at_unix=$1
+         WHERE id=$2 AND revoked_at_unix IS NULL",
+    )
+    .bind(revoked)
+    .bind(&grant_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if changed.rows_affected() != 1 {
+        return Err(err(StatusCode::NOT_FOUND, "Active system permission grant not found"));
+    }
+    append_system_permission_audit_postgres(
+        &mut tx,
+        &grant_id,
+        "revoked",
+        "local_user",
+        json!({"revoked_at_unix":revoked}),
+        revoked,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    enqueue_system_permission_outbox(
+        &mut tx,
+        &grant_id,
+        "system.permission.revoked",
+        json!({"grant_id":grant_id,"revoked_at_unix":revoked}),
+        revoked,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(
         json!({"grant_id":grant_id,"revoked":true,"revoked_at_unix":revoked}),
     ))
