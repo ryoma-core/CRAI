@@ -433,35 +433,61 @@ pub async fn trace_event(
     const MAX_SCAN_EVENTS: i64 = 5000;
     const MAX_TRACE_EVENTS: usize = 200;
     const MAX_TRACE_DEPTH: usize = 32;
-    let rows = sqlx::query(
-        "SELECT rowid AS ledger_rowid,id,source,event_type,external_event_id,correlation_id,actor,
-                occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,
-                received_at_unix
-         FROM cross_system_events
-         WHERE project_id=?
-         ORDER BY rowid DESC LIMIT ?",
-    )
-    .bind(&project_id)
-    .bind(MAX_SCAN_EVENTS + 1)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
+    let rows: Vec<(
+        i64, String, String, String, String, Option<String>, String,
+        i64, String, String, Option<String>, String, i64
+    )> = if let Some(pools) = state.postgres.as_ref() {
+        let rows = sqlx::query(
+            "SELECT ledger_sequence AS ledger_rowid,id,source,event_type,external_event_id,
+                    correlation_id,actor,occurred_at_unix,payload_json::text AS payload_json,
+                    evidence_refs_json::text AS evidence_refs_json,previous_hash,event_hash,
+                    received_at_unix
+             FROM runtime.cross_system_events
+             WHERE project_id=$1
+             ORDER BY ledger_sequence DESC LIMIT $2"
         )
-    })?;
+        .bind(&project_id)
+        .bind(MAX_SCAN_EVENTS + 1)
+        .fetch_all(&pools.runtime)
+        .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+        rows.into_iter().map(|row| (
+            row.get("ledger_rowid"), row.get("id"), row.get("source"), row.get("event_type"),
+            row.get("external_event_id"), row.get("correlation_id"), row.get("actor"),
+            row.get("occurred_at_unix"), row.get("payload_json"), row.get("evidence_refs_json"),
+            row.get("previous_hash"), row.get("event_hash"), row.get("received_at_unix")
+        )).collect()
+    } else {
+        let rows = sqlx::query(
+            "SELECT rowid AS ledger_rowid,id,source,event_type,external_event_id,correlation_id,actor,
+                    occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,
+                    received_at_unix
+             FROM cross_system_events
+             WHERE project_id=?
+             ORDER BY rowid DESC LIMIT ?"
+        )
+        .bind(&project_id)
+        .bind(MAX_SCAN_EVENTS + 1)
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+        rows.into_iter().map(|row| (
+            row.get("ledger_rowid"), row.get("id"), row.get("source"), row.get("event_type"),
+            row.get("external_event_id"), row.get("correlation_id"), row.get("actor"),
+            row.get("occurred_at_unix"), row.get("payload_json"), row.get("evidence_refs_json"),
+            row.get("previous_hash"), row.get("event_hash"), row.get("received_at_unix")
+        )).collect()
+    };
 
     let scan_truncated = rows.len() as i64 > MAX_SCAN_EVENTS;
     let mut events = BTreeMap::<String, Value>::new();
     let mut event_order = BTreeMap::<String, i64>::new();
     let mut parents = BTreeMap::<String, String>::new();
     let mut children = BTreeMap::<String, Vec<String>>::new();
-    for row in rows.into_iter().take(MAX_SCAN_EVENTS as usize) {
-        let id: String = row.get("id");
-        event_order.insert(id.clone(), row.get("ledger_rowid"));
-        let payload_json: String = row.get("payload_json");
-        let evidence_json: String = row.get("evidence_refs_json");
+    for (ledger_rowid,id,source,event_type,external_event_id,correlation_id,actor,
+        occurred_at_unix,payload_json,evidence_json,previous_hash,event_hash,received_at_unix)
+        in rows.into_iter().take(MAX_SCAN_EVENTS as usize) {
+        event_order.insert(id.clone(), ledger_rowid);
         let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
         let evidence_refs: Value =
             serde_json::from_str(&evidence_json).unwrap_or(Value::Array(vec![]));
@@ -473,18 +499,18 @@ pub async fn trace_event(
             id.clone(),
             json!({
                 "id":id,
-                "ledger_rowid":row.get::<i64,_>("ledger_rowid"),
-                "source":row.get::<String,_>("source"),
-                "event_type":row.get::<String,_>("event_type"),
-                "external_event_id":row.get::<String,_>("external_event_id"),
-                "correlation_id":row.get::<Option<String>,_>("correlation_id"),
-                "actor":row.get::<String,_>("actor"),
-                "occurred_at_unix":row.get::<i64,_>("occurred_at_unix"),
-                "received_at_unix":row.get::<i64,_>("received_at_unix"),
+                "ledger_rowid":ledger_rowid,
+                "source":source,
+                "event_type":event_type,
+                "external_event_id":external_event_id,
+                "correlation_id":correlation_id,
+                "actor":actor,
+                "occurred_at_unix":occurred_at_unix,
+                "received_at_unix":received_at_unix,
                 "payload":payload,
                 "evidence_refs":evidence_refs,
-                "previous_hash":row.get::<Option<String>,_>("previous_hash"),
-                "event_hash":row.get::<String,_>("event_hash")
+                "previous_hash":previous_hash,
+                "event_hash":event_hash
             }),
         );
     }
