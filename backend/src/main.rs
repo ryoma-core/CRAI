@@ -4718,7 +4718,7 @@ async fn run_knowledge_acquisition_dataset(
     .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Evaluation Outbox event could not be persisted","details":e})),
+            Json(json!({"error":"Evaluation Outbox event could not be persisted","details":e.to_string()})),
         )
     })?;
     tx.commit().await.map_err(|e| {
