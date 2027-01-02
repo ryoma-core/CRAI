@@ -10527,14 +10527,15 @@ async fn chat(
                 // Keep project_id owned across awaits so this handler future remains Send.
                 agent_control::require_permission(&state, &project_id, "workspace.read", "project")
                     .await?;
-                symbol_search_context = program_analysis::search_project_symbols(
-                    agent_db.clone(),
-                    project_id.to_owned(),
-                    retrieval_query.clone(),
-                    12,
-                )
-                .await
-                .unwrap_or_else(|error| {
+                symbol_search_context = match state.postgres.as_ref() {
+                    Some(pools) => program_analysis::search_project_symbols(
+                        pools.agent.clone(),
+                        project_id.to_owned(),
+                        retrieval_query.clone(),
+                        12,
+                    ).await,
+                    None => Err("PostgreSQL Agent workspace repository is unavailable".to_owned()),
+                }.unwrap_or_else(|error| {
                     json!({
                         "status":"failed",
                         "reason":"symbol_search_error",
