@@ -1312,7 +1312,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("PostgreSQL import requires CRAI_POSTGRES_URL and verified domain pools")
         })?;
-        println!("CRAI PostgreSQL operator import: User and Evidence source snapshot import started.");
+        println!("CRAI PostgreSQL operator import: User, Evidence, and Runtime telemetry source snapshot import started.");
         let imported = postgres::import_user_and_evidence_from_sqlite(
             &databases.user,
             &pools.user,
@@ -1335,6 +1335,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         for item in parity {
             println!("CRAI PostgreSQL User/Evidence parity: {item}");
         }
+        let telemetry_import = postgres::import_native_runtime_telemetry_from_sqlite(
+            &databases.agent,
+            &pools.telemetry,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("PostgreSQL Runtime telemetry import failed: {error}"))
+        })?;
+        let telemetry_source_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM native_runtime_telemetry",
+        ).fetch_one(&databases.agent).await?;
+        let telemetry_target_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM telemetry.native_runtime_telemetry",
+        ).fetch_one(&pools.telemetry).await?;
+        if telemetry_source_count != telemetry_target_count {
+            return Err(std::io::Error::other(format!(
+                "PostgreSQL Runtime telemetry parity failed: source={telemetry_source_count}, target={telemetry_target_count}"
+            )).into());
+        }
+        println!(
+            "CRAI PostgreSQL Runtime telemetry import: samples={}, layers={}, source_count={}, target_count={}",
+            telemetry_import.0, telemetry_import.1, telemetry_source_count, telemetry_target_count
+        );
         let archive_tables_exist: bool = sqlx::query_scalar(
             "SELECT COUNT(*)=3 FROM sqlite_master WHERE type='table' AND name IN ('cold_archives','cold_archive_conversations','cold_archive_terms')",
         ).fetch_one(&databases.user).await?;
