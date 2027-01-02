@@ -1781,21 +1781,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .map_err(|error|std::io::Error::other(format!("PostgreSQL workspace scan recovery failed: {error}")))?;
     let snapshot_storage_lock = lock_order::TrackedMutex::new("snapshot_storage", ());
-    match snapshot::collect_orphaned_blobs(&databases.agent, &agent_writer, &snapshot_storage_lock)
-        .await
-    {
-        Ok(reclaimed) if reclaimed > 0 => {
-            println!("Snapshot storage cleanup: {reclaimed} orphaned blobs reclaimed.")
-        }
-        Ok(_) => {}
-        Err(error) => eprintln!("Snapshot storage cleanup deferred: {error}"),
+    let snapshot_agent_pool=postgres_pool.as_ref().ok_or_else(||{
+        std::io::Error::other("PostgreSQL Snapshot repository is required")
+    })?.agent.clone();
+    match snapshot::collect_orphaned_blobs_postgres(
+        &snapshot_agent_pool,&snapshot_storage_lock
+    ).await {
+        Ok(reclaimed) if reclaimed>0 => println!("PostgreSQL Snapshot storage cleanup: {reclaimed} orphaned blobs reclaimed."),
+        Ok(_) => {},
+        Err(error) => eprintln!("PostgreSQL Snapshot storage cleanup deferred: {error}"),
     }
-    match snapshot::collect_unregistered_blob_files(&databases.agent).await {
-        Ok(reclaimed) if reclaimed > 0 => {
-            println!("Unregistered Snapshot blob cleanup: {reclaimed} files reclaimed.")
-        }
-        Ok(_) => {}
-        Err(error) => eprintln!("Unregistered Snapshot blob cleanup deferred: {error}"),
+    match snapshot::collect_unregistered_blob_files_postgres(&snapshot_agent_pool).await {
+        Ok(reclaimed) if reclaimed>0 => println!("PostgreSQL unregistered Snapshot blob cleanup: {reclaimed} files reclaimed."),
+        Ok(_) => {},
+        Err(error) => eprintln!("PostgreSQL unregistered Snapshot blob cleanup deferred: {error}"),
     }
 
     {
