@@ -2647,7 +2647,6 @@ pub async fn create_job(
         "priority": command.priority
     })))
 }
-}
 #[derive(Deserialize)]
 pub struct CreateAssetRevision {
     brief: String,
