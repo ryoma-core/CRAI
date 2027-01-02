@@ -1890,32 +1890,25 @@ pub async fn list_checks(
     headers: HeaderMap,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    ensure_schema(&state.agent_db).await.map_err(|_| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Compiler check schema is unavailable",
-        )
-    })?;
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-
-    let rows = sqlx::query(
-        "SELECT id, project_id, command, status, exit_code, timed_out, output_limited,
-                malformed_json_lines, error_code, started_at_unix, finished_at_unix, duration_ms
-         FROM compiler_checks WHERE project_id = ?
-         ORDER BY started_at_unix DESC LIMIT 100",
-    )
-    .bind(&project_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|_| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not list compiler checks",
-        )
-    })?;
-
-    let checks: Vec<Value> = rows.iter().map(check_summary).collect();
-    Ok(Json(json!({ "project_id": project_id, "checks": checks })))
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if !postgres_enabled{ensure_schema(&state.agent_db).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Compiler check schema is unavailable"))?;}
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let rows=if postgres_enabled{
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Compiler Check repository is unavailable"))?.agent;
+        sqlx::query("SELECT id,project_id,command,status,exit_code,timed_out,output_limited,malformed_json_lines,error_code,started_at_unix,finished_at_unix,duration_ms FROM agent.compiler_checks WHERE project_id=$1 ORDER BY started_at_unix DESC,id DESC LIMIT 100")
+            .bind(&project_id).fetch_all(pool).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not list compiler checks"))?
+    }else{
+        sqlx::query("SELECT id,project_id,command,status,exit_code,timed_out,output_limited,malformed_json_lines,error_code,started_at_unix,finished_at_unix,duration_ms FROM compiler_checks WHERE project_id=? ORDER BY started_at_unix DESC LIMIT 100")
+            .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not list compiler checks"))?
+    };
+    let checks:Vec<Value>=rows.iter().map(|row|json!({"id":row.get::<String,_>("id"),"project_id":row.get::<String,_>("project_id"),
+        "command":row.get::<String,_>("command"),"status":row.get::<String,_>("status"),"exit_code":row.get::<Option<i64>,_>("exit_code"),
+        "timed_out":if postgres_enabled{row.get::<bool,_>("timed_out")}else{row.get::<i64,_>("timed_out")!=0},
+        "output_limited":if postgres_enabled{row.get::<bool,_>("output_limited")}else{row.get::<i64,_>("output_limited")!=0},
+        "malformed_json_lines":row.get::<i64,_>("malformed_json_lines"),"error_code":row.get::<Option<String>,_>("error_code"),
+        "started_at_unix":row.get::<i64,_>("started_at_unix"),"finished_at_unix":row.get::<i64,_>("finished_at_unix"),
+        "duration_ms":row.get::<i64,_>("duration_ms")})).collect();
+    Ok(Json(json!({"project_id":project_id,"checks":checks})))
 }
 
 pub async fn get_check(
@@ -1924,42 +1917,28 @@ pub async fn get_check(
     headers: HeaderMap,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    ensure_schema(&state.agent_db).await.map_err(|_| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Compiler check schema is unavailable",
-        )
-    })?;
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-
-    let row = sqlx::query(
-        "SELECT id, project_id, command, status, exit_code, timed_out, output_limited,
-                stdout, stderr, diagnostics_json, malformed_json_lines, error_code,
-                started_at_unix, finished_at_unix, duration_ms
-         FROM compiler_checks WHERE project_id = ? AND id = ?",
-    )
-    .bind(&project_id)
-    .bind(&check_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|_| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not read compiler check",
-        )
-    })?
-    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Compiler check not found"))?;
-
-    let diagnostics_json: String = row.get("diagnostics_json");
-    let diagnostics =
-        serde_json::from_str::<Value>(&diagnostics_json).unwrap_or_else(|_| json!([]));
-    let mut result = check_summary(&row);
-    if let Some(object) = result.as_object_mut() {
-        object.insert("stdout".to_string(), json!(row.get::<String, _>("stdout")));
-        object.insert("stderr".to_string(), json!(row.get::<String, _>("stderr")));
-        object.insert("diagnostics".to_string(), diagnostics);
-    }
-
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if !postgres_enabled{ensure_schema(&state.agent_db).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Compiler check schema is unavailable"))?;}
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let row=if postgres_enabled{
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Compiler Check repository is unavailable"))?.agent;
+        sqlx::query("SELECT id,project_id,command,status,exit_code,timed_out,output_limited,stdout,stderr,diagnostics_json,malformed_json_lines,error_code,started_at_unix,finished_at_unix,duration_ms FROM agent.compiler_checks WHERE project_id=$1 AND id=$2")
+            .bind(&project_id).bind(&check_id).fetch_optional(pool).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read compiler check"))?
+    }else{
+        sqlx::query("SELECT id,project_id,command,status,exit_code,timed_out,output_limited,stdout,stderr,diagnostics_json,malformed_json_lines,error_code,started_at_unix,finished_at_unix,duration_ms FROM compiler_checks WHERE project_id=? AND id=?")
+            .bind(&project_id).bind(&check_id).fetch_optional(&state.agent_db).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read compiler check"))?
+    }.ok_or_else(||api_error(StatusCode::NOT_FOUND,"Compiler check not found"))?;
+    let diagnostics=if postgres_enabled{row.get::<Value,_>("diagnostics_json")}else{
+        serde_json::from_str::<Value>(&row.get::<String,_>("diagnostics_json")).unwrap_or_else(|_|json!([]))
+    };
+    let result=json!({"id":row.get::<String,_>("id"),"project_id":row.get::<String,_>("project_id"),
+        "command":row.get::<String,_>("command"),"status":row.get::<String,_>("status"),"exit_code":row.get::<Option<i64>,_>("exit_code"),
+        "timed_out":if postgres_enabled{row.get::<bool,_>("timed_out")}else{row.get::<i64,_>("timed_out")!=0},
+        "output_limited":if postgres_enabled{row.get::<bool,_>("output_limited")}else{row.get::<i64,_>("output_limited")!=0},
+        "stdout":row.get::<String,_>("stdout"),"stderr":row.get::<String,_>("stderr"),"diagnostics":diagnostics,
+        "malformed_json_lines":row.get::<i64,_>("malformed_json_lines"),"error_code":row.get::<Option<String>,_>("error_code"),
+        "started_at_unix":row.get::<i64,_>("started_at_unix"),"finished_at_unix":row.get::<i64,_>("finished_at_unix"),
+        "duration_ms":row.get::<i64,_>("duration_ms")});
     Ok(Json(result))
 }
 
