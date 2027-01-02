@@ -658,78 +658,57 @@ pub struct GraphConfidenceEvaluationRequest {
 /// Evaluates stored graph confidence weights against operator-supplied
 /// correctness labels. This is diagnostic only: it never mutates graph weights.
 pub async fn evaluate_confidence_calibration(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<GraphConfidenceEvaluationRequest>,
-) -> ApiResult {
-    if request.cases.is_empty() || request.cases.len() > 500 {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Confidence evaluation requires between 1 and 500 labeled relations",
-        ));
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<GraphConfidenceEvaluationRequest>,
+)->ApiResult{
+    if request.cases.is_empty()||request.cases.len()>500 {
+        return Err(err(StatusCode::BAD_REQUEST,"Confidence evaluation requires between 1 and 500 labeled relations"));
     }
-    let bin_count = request.bins.unwrap_or(10);
+    let bin_count=request.bins.unwrap_or(10);
     if !(2..=20).contains(&bin_count) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Confidence calibration bins must be between 2 and 20",
-        ));
+        return Err(err(StatusCode::BAD_REQUEST,"Confidence calibration bins must be between 2 and 20"));
     }
-
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let postgres_pool=if postgres_enabled{Some(&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent)}else{None};
-    let mut seen = BTreeSet::new();
-    let mut samples = Vec::with_capacity(request.cases.len());
-    let mut provenance = Vec::with_capacity(request.cases.len());
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
+    let mut seen=BTreeSet::new();
+    let mut samples=Vec::with_capacity(request.cases.len());
+    let mut provenance=Vec::with_capacity(request.cases.len());
     for case in request.cases {
-        let relation_id = case.relation_id.trim();
-        if relation_id.is_empty()
-            || relation_id.len() > 256
-            || relation_id.chars().any(char::is_control)
-            || !seen.insert(relation_id.to_string())
-        {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Relation IDs must be non-empty, bounded, and unique",
-            ));
+        let relation_id=case.relation_id.trim();
+        if relation_id.is_empty()||relation_id.len()>256
+            ||relation_id.chars().any(char::is_control)||!seen.insert(relation_id.to_owned()) {
+            return Err(err(StatusCode::BAD_REQUEST,"Relation IDs must be non-empty, bounded, and unique"));
         }
-        let row=if let Some(pool)=postgres_pool {
-            sqlx::query("SELECT r.confidence,c.validation_status FROM agent.knowledge_graph_relations r JOIN knowledge.claims c ON c.id=r.source_claim_id WHERE r.id=$1")
-                .bind(relation_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        }else{
-            sqlx::query("SELECT r.confidence,c.validation_status FROM knowledge_graph_relations r JOIN knowledge_claims c ON c.id=r.source_claim_id WHERE r.id=?")
-                .bind(relation_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        }.ok_or_else(||err(StatusCode::NOT_FOUND,format!("Knowledge graph relation not found: {relation_id}")))?;
-        let confidence: f64 = row.get("confidence");
-        if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
-            return Err(err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Stored relation confidence is invalid: {relation_id}"),
-            ));
+        let row=sqlx::query(
+            "SELECT r.confidence,c.validation_status
+             FROM agent.knowledge_graph_relations r
+             JOIN knowledge.claims c ON c.id=r.source_claim_id
+             WHERE r.id=$1"
+        ).bind(relation_id).fetch_optional(pool).await
+          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+          .ok_or_else(||err(StatusCode::NOT_FOUND,format!("Knowledge graph relation not found: {relation_id}")))?;
+        let confidence:f64=row.get("confidence");
+        if !confidence.is_finite()||!(0.0..=1.0).contains(&confidence) {
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Stored relation confidence is invalid: {relation_id}")));
         }
-        let claim_status: String = row.get("validation_status");
-        provenance.push(json!({
-            "relation_id": relation_id,
-            "claim_validation_status": claim_status,
-            "confidence": confidence,
-            "observed_correct": case.observed_correct
-        }));
-        samples.push((confidence, case.observed_correct));
+        let claim_status:String=row.get("validation_status");
+        provenance.push(json!({"relation_id":relation_id,"claim_validation_status":claim_status,
+            "confidence":confidence,"observed_correct":case.observed_correct}));
+        samples.push((confidence,case.observed_correct));
     }
-
-    let report = calculate_confidence_calibration(&samples, bin_count)
-        .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
-    let fingerprint = hex::encode(sha2::Sha256::digest(
-        serde_json::to_vec(&provenance).unwrap_or_default(),
+    let report=calculate_confidence_calibration(&samples,bin_count)
+        .map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
+    let fingerprint=hex::encode(sha2::Sha256::digest(
+        serde_json::to_vec(&provenance).unwrap_or_default()
     ));
     Ok(Json(json!({
-        "format": "crai-graph-confidence-calibration-v1",
-        "evaluation_fingerprint": fingerprint,
-        "score_semantics": "policy_weight_not_calibrated_probability",
-        "calibration_status": if samples.len() < 30 { "insufficient_sample" } else { "diagnostic_estimate" },
-        "sample_count": samples.len(),
-        "report": report,
-        "cases": provenance,
-        "limitations": [
+        "format":"crai-graph-confidence-calibration-v1",
+        "evaluation_fingerprint":fingerprint,
+        "score_semantics":"policy_weight_not_calibrated_probability",
+        "calibration_status":if samples.len()<30{"insufficient_sample"}else{"diagnostic_estimate"},
+        "sample_count":samples.len(),"report":report,"cases":provenance,
+        "limitations":[
             "Labels are operator-supplied and are not an automatically verified ground truth",
             "Metrics describe the supplied sample and do not establish population calibration",
             "This endpoint does not modify relation confidence or claim validation status",
