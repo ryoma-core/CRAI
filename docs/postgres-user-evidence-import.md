@@ -230,3 +230,6 @@ PostgreSQL Asset Agent revocation, Asset promotion creation/retry, and Asset rev
 ### Outbox completed-delivery integrity gate
 
 The PostgreSQL outbox health report now validates consumer-contract and delivery integrity for both pending and already processed events. A processed event with a missing required consumer registration or a missing required delivery acknowledgement is reported as incomplete, even though its processing timestamp is set. Pending events may legitimately have partial delivery acknowledgements while waiting for the remaining required consumers; those are not classified as corruption. Unexpected consumer acknowledgements remain independently reported. The global cutover gate includes these integrity findings and fails closed.
+
+
+The mapped parity API independently enforces the same full-coverage gate before comparing checksums. This protects direct/internal callers as well as the explicit startup operator mode: any unreviewed source table, missing target DDL, missing current-fingerprint migration run, or non-completed import blocks the comparison rather than allowing a partial mapping set to appear fully matched.
