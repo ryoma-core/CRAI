@@ -1750,204 +1750,58 @@ pub async fn create_project(
     })))
 }
 pub async fn connect_project(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    Json(payload): Json<ConnectProject>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let _compiler_guard = crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
-        .map_err(|_| {
-            api_error(
-                StatusCode::CONFLICT,
-                "Project connection cannot change while Compiler Check is running",
-            )
-        })?;
-    agent_control::require_permission(&state, &id, "workspace.write", "project").await?;
-    let input = payload.root_path.trim();
+    State(state):State<Arc<AppState>>,
+    Path(id):Path<String>,
+    Json(payload):Json<ConnectProject>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let _compiler_guard=crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
+        .map_err(|_|api_error(StatusCode::CONFLICT,"Project connection cannot change while Compiler Check is running"))?;
+    agent_control::require_permission(&state,&id,"workspace.write","project").await?;
+    let input=payload.root_path.trim();
+    if input.is_empty(){return Err(api_error(StatusCode::BAD_REQUEST,"Project directory path cannot be empty"));}
+    let canonical_path=tokio::fs::canonicalize(input).await
+        .map_err(|_|api_error(StatusCode::BAD_REQUEST,"Project directory does not exist or is inaccessible"))?;
+    let metadata=tokio::fs::metadata(&canonical_path).await.map_err(|e|api_error(StatusCode::BAD_REQUEST,e))?;
+    if !metadata.is_dir(){return Err(api_error(StatusCode::BAD_REQUEST,"Project path must be a directory"));}
+    let root_path=canonical_path.to_string_lossy().to_string();
+    let _lifecycle_guard=state.project_lifecycle_lock.lock().await;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project repository is unavailable"))?;
+    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let project=sqlx::query("SELECT name FROM agent.projects WHERE id=$1 FOR UPDATE")
+        .bind(&id).fetch_optional(&mut *tx).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
+    let duplicate:bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.projects WHERE root_path=$1 AND id<>$2)"
+    ).bind(&root_path).bind(&id).fetch_one(&mut *tx).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if duplicate{return Err(api_error(StatusCode::CONFLICT,"This directory is already registered to another project"));}
+    sqlx::query("UPDATE agent.projects SET root_path=$1,updated_at=now() WHERE id=$2")
+        .bind(&root_path).bind(&id).execute(&mut *tx).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let project_name:String=project.get("name");
+    let event_id=Uuid::new_v4().to_string();
+    let payload=json!({"project_id":id,"root_path":root_path,"title":format!("{project_name} 프로젝트")});
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","project",&id,
+        "workspace.project.connected",&payload,&event_id,chrono::Utc::now().timestamp())
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
 
-    if input.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Project directory path cannot be empty",
-        ));
-    }
-
-    let canonical_path = tokio::fs::canonicalize(input).await.map_err(|_| {
-        api_error(
-            StatusCode::BAD_REQUEST,
-            "Project directory does not exist or is inaccessible",
-        )
-    })?;
-
-    let metadata = tokio::fs::metadata(&canonical_path)
-        .await
-        .map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?;
-
-    if !metadata.is_dir() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Project path must be a directory",
-        ));
-    }
-
-    let root_path = canonical_path.to_string_lossy().to_string();
-    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
-
-    let project_name: String = if let Some(pools) = state.postgres.as_ref() {
-        let mut tx = pools.agent.begin().await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let project = sqlx::query("SELECT name FROM agent.projects WHERE id=$1 FOR UPDATE")
-            .bind(&id).fetch_optional(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
-        let duplicate: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent.projects WHERE root_path=$1 AND id<>$2)"
-        ).bind(&root_path).bind(&id).fetch_one(&mut *tx).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if duplicate {
-            return Err(api_error(StatusCode::CONFLICT,
-                "This directory is already registered to another project"));
-        }
-        sqlx::query("UPDATE agent.projects SET root_path=$1,updated_at=now() WHERE id=$2")
-            .bind(&root_path).bind(&id).execute(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let name: String = project.get("name");
-            if postgres_user_writes_enabled() {
-            crate::postgres::pg_enqueue_domain_outbox(
-                &mut tx,
-                &Uuid::new_v4().to_string(),
-                "agent",
-                "project",
-                &id,
-                "workspace.project.archive_upsert",
-                &json!({"project_id":id,"title":format!("{name} 프로젝트")}),
-                &format!("workspace.project.connected:{}:{}", id, Uuid::new_v4()),
-                1,
-            ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-            }
-        tx.commit().await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        name
-    } else {
-        let project_exists = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM projects WHERE id = ?"
-        ).bind(&id).fetch_one(&state.agent_db).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if project_exists == 0 {
-            return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
-        }
-        let duplicate = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM projects WHERE root_path = ? AND id <> ?"
-        ).bind(&root_path).bind(&id).fetch_one(&state.agent_db).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if duplicate > 0 {
-            return Err(api_error(StatusCode::CONFLICT,
-                "This directory is already registered to another project"));
-        }
-        state.agent_writer.execute(
-            "workspace.connect_project_root",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "UPDATE projects SET root_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(root_path.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                ],
-            ).expect_rows_affected(1)],
-        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        sqlx::query_scalar("SELECT name FROM projects WHERE id = ?")
-            .bind(&id).fetch_one(&state.agent_db).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    let existing:Option<String>=sqlx::query_scalar(
+        "SELECT id FROM user_domain.conversations WHERE project_id=$1 ORDER BY created_at ASC,id ASC LIMIT 1"
+    ).bind(&id).fetch_optional(&pools.user).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let conversation_id=existing.unwrap_or_else(||format!("project-archive-{id}"));
+    let conversation=crate::postgres::PgConversation{
+        id:conversation_id.clone(),project_id:Some(id.clone()),
+        title:format!("{project_name} 프로젝트"),is_archived:true
     };
-    let postgres_user_enabled = postgres_user_writes_enabled();
-    let existing_conversation: Option<String> = if postgres_user_enabled {
-        let pools = state.postgres.as_ref().ok_or_else(|| {
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
-        })?;
-        sqlx::query_scalar(
-            "SELECT id FROM user_domain.conversations WHERE project_id=$1 ORDER BY created_at ASC,id ASC LIMIT 1",
-        ).bind(&id).fetch_optional(&pools.user).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    } else {
-        sqlx::query_scalar(
-            "SELECT id FROM conversations WHERE project_id = ? ORDER BY created_at ASC, id ASC LIMIT 1",
-        ).bind(&id).fetch_optional(&state.user_db).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    };
-
-    let conversation_id = if let Some(conversation_id) = existing_conversation {
-        if postgres_user_enabled {
-            let pools = state.postgres.as_ref().ok_or_else(|| {
-                api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
-            })?;
-            let updated = sqlx::query(
-                "UPDATE user_domain.conversations SET is_archived=TRUE WHERE id=$1 AND project_id=$2",
-            ).bind(&conversation_id).bind(&id).execute(&pools.user).await
-                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-            if updated.rows_affected() != 1 {
-                return Err(api_error(StatusCode::CONFLICT, "Project archive conversation ownership changed"));
-            }
-        } else {
-            state.user_writer.execute(
-                "workspace.ensure_project_archive_conversation",
-                vec![crate::sqlite_writer::WriteStatement::new(
-                    "UPDATE conversations SET is_archived = 1 WHERE id = ? AND project_id = ?",
-                    vec![
-                        crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
-                        crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                    ],
-                ).expect_rows_affected(1)],
-            ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        }
-        conversation_id
-    } else {
-        let conversation_id = format!("project-archive-{id}");
-        let title = format!("{project_name} 프로젝트");
-        if postgres_user_enabled {
-            let pools = state.postgres.as_ref().ok_or_else(|| {
-                api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
-            })?;
-            let inserted = sqlx::query(
-                "INSERT INTO user_domain.conversations(id,project_id,title,is_archived)
-                 VALUES($1,$2,$3,TRUE)
-                 ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,is_archived=TRUE,updated_at=now()
-                 WHERE user_domain.conversations.project_id=EXCLUDED.project_id",
-            ).bind(&conversation_id).bind(&id).bind(&title).execute(&pools.user).await
-                .map_err(|error| api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Project folder was connected, but its PostgreSQL archive conversation could not be created: {error}"),
-                ))?;
-            if inserted.rows_affected() != 1 {
-                return Err(api_error(
-                    StatusCode::CONFLICT,
-                    "Project archive conversation ID is already owned by another project",
-                ));
-            }
-        } else {
-            state.user_writer.execute(
-                "workspace.create_connected_project_archive_conversation",
-                vec![crate::sqlite_writer::WriteStatement::new(
-                    "INSERT INTO conversations (id, project_id, title, is_archived) VALUES (?, ?, ?, 1)",
-                    vec![
-                        crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
-                        crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                        crate::sqlite_writer::SqliteValue::Text(title),
-                    ],
-                )],
-            ).await.map_err(|error| api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Project folder was connected, but its archive conversation could not be created: {error}"),
-            ))?;
-        }
-        conversation_id
-    };
-
-    Ok(Json(json!({
-        "id": id,
-        "root_path": root_path,
-        "connected": true,
-        "conversation_id": conversation_id
-    })))
+    crate::postgres::pg_save_conversation_with_evidence(&pools.user,&conversation,&[],&[])
+        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Project connected, but archive conversation synchronization is pending: {error}")))?;
+    Ok(Json(json!({"id":id,"root_path":root_path,"connected":true,
+        "conversation_id":conversation_id,"storage":"postgresql"})))
 }
-
 pub async fn update_project(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
