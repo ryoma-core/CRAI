@@ -1834,17 +1834,22 @@ pub async fn get_patch_proposal(
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let row = sqlx::query(
-        "SELECT id,project_id,path,expected_sha256,proposed_sha256,original_content,proposed_content,
-                unified_diff,status,applied_sha256,created_at,updated_at
-         FROM project_patch_proposals WHERE id=? AND project_id=?",
-    )
-    .bind(&patch_id)
-    .bind(&project_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
+    let row = if let Some(pools) = state.postgres.as_ref() {
+        sqlx::query(
+            "SELECT id,project_id,path,expected_sha256,proposed_sha256,original_content,
+                    proposed_content,unified_diff,status,applied_sha256,
+                    created_at::text AS created_at,updated_at::text AS updated_at
+             FROM agent.project_patch_proposals WHERE id=$1 AND project_id=$2"
+        ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    } else {
+        sqlx::query(
+            "SELECT id,project_id,path,expected_sha256,proposed_sha256,original_content,proposed_content,
+                    unified_diff,status,applied_sha256,created_at,updated_at
+             FROM project_patch_proposals WHERE id=? AND project_id=?"
+        ).bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    }.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
     Ok(Json(json!({
         "id": row.get::<String,_>("id"),
         "project_id": row.get::<String,_>("project_id"),
@@ -1866,27 +1871,35 @@ pub async fn get_patch_events(
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let exists = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM project_patch_proposals WHERE id=? AND project_id=?",
-    )
-    .bind(&patch_id)
-    .bind(&project_id)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if exists == 0 {
-        return Err(api_error(StatusCode::NOT_FOUND, "Patch proposal not found"));
-    }
-    let rows = sqlx::query(
-        "SELECT id,event_type,from_status,to_status,actor,created_at
-         FROM project_patch_events WHERE proposal_id=? AND project_id=?
-         ORDER BY created_at,id",
-    )
-    .bind(&patch_id)
-    .bind(&project_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let rows = if let Some(pools) = state.postgres.as_ref() {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.project_patch_proposals WHERE id=$1 AND project_id=$2)"
+        ).bind(&patch_id).bind(&project_id).fetch_one(&pools.agent).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if !exists {
+            return Err(api_error(StatusCode::NOT_FOUND, "Patch proposal not found"));
+        }
+        sqlx::query(
+            "SELECT id,event_type,from_status,to_status,actor,created_at::text AS created_at
+             FROM agent.project_patch_events WHERE proposal_id=$1 AND project_id=$2
+             ORDER BY created_at,id"
+        ).bind(&patch_id).bind(&project_id).fetch_all(&pools.agent).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    } else {
+        let exists = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM project_patch_proposals WHERE id=? AND project_id=?"
+        ).bind(&patch_id).bind(&project_id).fetch_one(&state.agent_db).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if exists == 0 {
+            return Err(api_error(StatusCode::NOT_FOUND, "Patch proposal not found"));
+        }
+        sqlx::query(
+            "SELECT id,event_type,from_status,to_status,actor,created_at
+             FROM project_patch_events WHERE proposal_id=? AND project_id=?
+             ORDER BY created_at,id"
+        ).bind(&patch_id).bind(&project_id).fetch_all(&state.agent_db).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    };
     let items: Vec<Value> = rows
         .into_iter()
         .map(|row| {
