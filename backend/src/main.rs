@@ -4011,8 +4011,12 @@ fn valid_agent_outbox_payload(event_type: &str, payload: &Value) -> bool {
         "agent.message_published" => outbox_non_empty_string(payload, "message_id"),
         "agent.run.started" | "agent.run.finalized" | "agent.run.stale_recovered" =>
             outbox_non_empty_string(payload, "run_id"),
-        "agent.dispatch.stale_failed" | "agent.dispatch.expired" =>
+        "agent.dispatch.stale_failed" | "agent.dispatch.expired"
+        | "agent_task.dispatched" | "agent_task.dispatch_failed"
+        | "agent_task.recovery_failed" =>
             outbox_non_empty_string(payload, "dispatch_id"),
+        "agent.dag_scheduler.enabled" | "agent.dag_scheduler.stopped" =>
+            outbox_non_empty_string(payload, "project_id"),
         "agent.action_checkpointed" => outbox_non_empty_string(payload, "checkpoint_id"),
         "agent.round_planned" =>
             outbox_non_empty_string(payload, "run_id")
