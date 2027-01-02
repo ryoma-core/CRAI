@@ -245,3 +245,8 @@ The PostgreSQL projection rebuild endpoint now returns a conflict response when 
 Knowledge, Agent, and Asset consumers now distinguish a confirmed lease loss from a transient heartbeat error. If PostgreSQL reports that the exact worker/generation lease is no longer current, the consumer does not attempt an ACK or NACK using the stale lease. It logs that the projection result may be replayed under a new lease and leaves recovery to the normal expiry/claim path. ACK and NACK remain fenced by event ID, worker identity, lease generation, and unexpired lease.
 
 This does not make external projection side effects transactional with PostgreSQL. Projection handlers must remain idempotent because a worker can finish an external side effect immediately before losing its lease, then another worker can replay the event. This change prevents stale workers from treating a lost lease as a successful delivery; it does not claim exactly-once execution.
+
+
+### Dedicated Outbox dead-letter recovery audit
+
+Dead-letter event requeue operations now write to `runtime.domain_outbox_recovery_audit`, not `runtime.domain_cutover_audit`. Each record captures the event ID, domain, operator, mandatory reason, prior attempt count, and requeue timestamp. This keeps event-level recovery history separate from domain freeze/cutover/rollback history. The new PostgreSQL migration is `0075_domain_outbox_recovery_audit.sql`; startup foundation verification now requires migration version 75 and the audit table.
