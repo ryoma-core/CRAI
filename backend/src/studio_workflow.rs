@@ -2014,17 +2014,20 @@ async fn claim_ready_tasks_impl(
                         .unwrap_or_default()
                         .as_secs() as i64;
                     let renewed_until = now.saturating_add(2 * 60 * 60);
-                    let renewal = renew_dispatch_lease_queued(
-                        &heartbeat_state.agent_writer,
-                        heartbeat_dispatch.clone(),
-                        heartbeat_project.clone(),
-                        heartbeat_owner.clone(),
-                        heartbeat_epoch,
-                        now,
-                        renewed_until,
-                    );
-                    assert_send_future(&renewal);
-                    match renewal.await {
+                    let renewal = match heartbeat_state.postgres.as_ref() {
+                        Some(pools) => crate::postgres::pg_renew_agent_task_dispatch_lease(
+                            &pools.agent,
+                            &heartbeat_dispatch,
+                            &heartbeat_project,
+                            &heartbeat_owner,
+                            heartbeat_epoch,
+                            now,
+                            renewed_until,
+                        )
+                        .await,
+                        None => Err("PostgreSQL Agent pool is unavailable".to_owned()),
+                    };
+                    match renewal {
                         Ok(true) => {}
                         Ok(false) => {
                             // The fencing predicate no longer belongs to this worker.
@@ -2035,7 +2038,7 @@ async fn claim_ready_tasks_impl(
                         }
                         Err(error) => {
                             eprintln!(
-                                "DAG dispatch lease renewal failed for {heartbeat_dispatch}: {error}"
+                                "PostgreSQL DAG dispatch lease renewal failed for {heartbeat_dispatch}: {error}"
                             );
                             if let Some(sender) = lease_lost_tx.take() {
                                 let _ = sender.send(());
