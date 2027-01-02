@@ -500,6 +500,46 @@ fn workspace_change_id(scan_id: &str, change_type: &str, path: &str) -> String {
     )
 }
 
+
+/// Persist a complete scan generation in one PostgreSQL transaction. The
+/// staging marker is never visible outside the transaction; readers only see
+/// the generation after all file and semantic rows have been inserted.
+pub async fn persist_scan_report_postgres(
+    pool: &sqlx::PgPool,
+    project_id: &str,
+    report: &WorkspaceScanReport,
+) -> Result<(),String> {
+    let mut tx=pool.begin().await.map_err(|e|format!("Start workspace scan transaction: {e}"))?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("workspace-scan:{project_id}:{}",report.root_path))
+        .execute(&mut *tx).await.map_err(|e|format!("Lock workspace scan: {e}"))?;
+    sqlx::query("INSERT INTO agent.workspace_scan_runs(id,project_id,root_path,scanned_at_unix,total_files,total_bytes,hashed_files,skipped_hash_files,scan_errors,truncated,persistence_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'staging')")
+        .bind(&report.scan_id).bind(project_id).bind(&report.root_path)
+        .bind(report.scanned_at_unix as i64).bind(report.total_files as i64)
+        .bind(report.total_bytes as i64).bind(report.hashed_files as i64)
+        .bind(report.skipped_hash_files as i64).bind(report.scan_errors as i64)
+        .bind(report.truncated).execute(&mut *tx).await
+        .map_err(|e|format!("Insert workspace scan generation: {e}"))?;
+    for file in &report.files {
+        sqlx::query("INSERT INTO agent.workspace_files(scan_id,path,extension,language,size_bytes,modified_unix,sha256,hash_skipped) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(&report.scan_id).bind(&file.path).bind(&file.extension).bind(&file.language)
+            .bind(file.size_bytes as i64).bind(file.modified_unix.map(|v|v as i64))
+            .bind(&file.sha256).bind(file.hash_skipped).execute(&mut *tx).await
+            .map_err(|e|format!("Insert workspace file {}: {e}",file.path))?;
+    }
+    for record in &report.semantic_records {
+        sqlx::query("INSERT INTO agent.workspace_semantic_files(scan_id,path,language,analysis_json,analysis_error) VALUES($1,$2,$3,$4::jsonb,$5)")
+            .bind(&report.scan_id).bind(&record.path).bind(&record.language)
+            .bind(&record.analysis_json).bind(&record.analysis_error).execute(&mut *tx).await
+            .map_err(|e|format!("Insert semantic workspace file {}: {e}",record.path))?;
+    }
+    sqlx::query("UPDATE agent.workspace_scan_runs SET persistence_status='complete' WHERE id=$1 AND project_id=$2 AND persistence_status='staging'")
+        .bind(&report.scan_id).bind(project_id).execute(&mut *tx).await
+        .map_err(|e|format!("Publish workspace scan: {e}"))?;
+    tx.commit().await.map_err(|e|format!("Commit workspace scan: {e}"))?;
+    Ok(())
+}
+
 /// Persist a scan through the Agent DB single-writer. The scan is first marked
 /// staging; bounded, idempotent batches populate its rows, and a final Writer
 /// transaction publishes it as complete. Readers never observe partial scans.
@@ -890,14 +930,11 @@ pub async fn scan_project(
 
     let report = result.map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?;
 
-    persist_scan_report_queued(&state.agent_db, &state.agent_writer, &id, &report)
-        .await
-        .map_err(|e| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to persist workspace scan: {e}"),
-            )
-        })?;
+    if let Some(pools)=state.postgres.as_ref() {
+        persist_scan_report_postgres(&pools.agent,&id,&report).await
+    } else {
+        persist_scan_report_queued(&state.agent_db,&state.agent_writer,&id,&report).await
+    }.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Failed to persist workspace scan: {e}")))?;
 
     Ok(Json(report))
 }
