@@ -1734,6 +1734,46 @@ pub async fn pg_record_agent_message_delivery(
     Ok(result.rows_affected() == 1)
 }
 
+pub async fn pg_load_agent_repair_strategy_context(pool:&PgPool,project_id:&str,failure_class:&str)->String{
+    use sqlx::Row;
+    let rows=sqlx::query("SELECT strategy_id,attempts,verified_successes,unresolved_count,last_outcome,last_summary FROM agent.agent_repair_strategy_memory WHERE project_id=$1 AND failure_class=$2 ORDER BY verified_successes DESC,attempts DESC,updated_at_unix DESC LIMIT 5")
+        .bind(project_id).bind(failure_class).fetch_all(pool).await;
+    let Ok(rows)=rows else{return "No persisted repair strategy history is available.".into()};
+    if rows.is_empty(){return "No prior project-specific outcome exists for this failure class.".into();}
+    rows.iter().map(|r|format!("strategy={} attempts={} verified_successes={} unresolved={} last_outcome={} summary={}",
+        r.get::<String,_>("strategy_id"),r.get::<i64,_>("attempts"),r.get::<i64,_>("verified_successes"),
+        r.get::<i64,_>("unresolved_count"),r.get::<String,_>("last_outcome"),r.get::<String,_>("last_summary")))
+        .collect::<Vec<_>>().join("\n")
+}
+
+pub async fn pg_claim_agent_repair_attempt(pool:&PgPool,project_id:&str,run_id:&str,error_fingerprint:&str,error_summary:&str,failure_class:&str,strategy_id:&str,strategy_text:&str,now:i64)->Result<bool,String>{
+    if error_fingerprint.len()!=64 || !error_fingerprint.bytes().all(|b|b.is_ascii_hexdigit()) {return Err("Repair failure fingerprint must be a SHA-256 hex digest".into());}
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let run=sqlx::query("SELECT parent_execution_id FROM agent.agent_runs WHERE id=$1 AND project_id=$2 AND status='running' AND cancel_requested_at_unix IS NULL FOR UPDATE")
+        .bind(run_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let Some(run)=run else{return Ok(false)};
+    use sqlx::Row;
+    let parent:Option<String>=run.try_get("parent_execution_id").map_err(|e|e.to_string())?;
+    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.agent_run_repair_attempts WHERE project_id=$1 AND run_id=$2")
+        .bind(project_id).bind(run_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if count>=3{return Ok(false)}
+    let duplicate:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.agent_run_repair_attempts WHERE project_id=$1 AND run_id=$2 AND error_fingerprint=$3)")
+        .bind(project_id).bind(run_id).bind(error_fingerprint).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if duplicate{return Ok(false)}
+    let attempt_id=uuid::Uuid::new_v4().to_string();
+    let repair_id=uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO agent.agent_run_repair_attempts(id,project_id,run_id,parent_execution_id,attempt_number,error_fingerprint,error_summary,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+        .bind(&attempt_id).bind(project_id).bind(run_id).bind(parent).bind(count+1).bind(error_fingerprint).bind(error_summary.chars().take(1200).collect::<String>()).bind(now)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("INSERT INTO agent.agent_repair_runs(id,project_id,run_id,status,current_attempt_id,started_at_unix,updated_at_unix,last_error) VALUES($1,$2,$3,'active',$4,$5,$5,$6) ON CONFLICT(project_id,run_id) DO UPDATE SET status='active',current_attempt_id=EXCLUDED.current_attempt_id,updated_at_unix=EXCLUDED.updated_at_unix,last_error=EXCLUDED.last_error")
+        .bind(repair_id).bind(project_id).bind(run_id).bind(&attempt_id).bind(now).bind(error_summary.chars().take(1200).collect::<String>())
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("INSERT INTO agent.agent_repair_strategy_attempts(attempt_id,project_id,run_id,failure_class,strategy_id,strategy_text,outcome,outcome_summary,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6,'pending',$7,$8)")
+        .bind(&attempt_id).bind(project_id).bind(run_id).bind(failure_class).bind(strategy_id).bind(strategy_text).bind(error_summary.chars().take(1200).collect::<String>()).bind(now)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())?;Ok(true)
+}
+
 pub async fn pg_create_agent_repair_attempt(
     pool: &PgPool,
     id: &str,
