@@ -5649,7 +5649,7 @@ pub async fn import_user_domain_from_sqlite(
                 let record_count: i64 = row.try_get("record_count").map_err(|e| e.to_string())?;
                 let status: String = row.try_get("status").map_err(|e| e.to_string())?;
                 let created_at: String = row.try_get("created_at").map_err(|e| e.to_string())?;
-                sqlx::query(
+                let result = sqlx::query(
                     "INSERT INTO user_domain.cold_archives \
                      (id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status,created_at) \
                      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::timestamptz) \
@@ -5661,6 +5661,9 @@ pub async fn import_user_domain_from_sqlite(
                 ).bind(id).bind(format_version).bind(codec).bind(relative_path).bind(archive_sha256)
                  .bind(payload_sha256).bind(compressed_size).bind(uncompressed_size).bind(record_count)
                  .bind(status).bind(created_at).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+                if result.rows_affected() == 0 {
+                    return Err("USER_IMPORT_COLD_ARCHIVE_PATH_CONFLICT".into());
+                }
             }
             archive_offset += 500;
         }
