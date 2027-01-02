@@ -2772,8 +2772,7 @@ async fn persist_agent_role_state_fenced_queued(
     let mut durable_output = output.clone();
     if let Some(pools) = postgres {
         if let Some(binding) =
-            crate::postgres::pg_get_agent_execution_workspace_binding(&pools.agent, &run_id)
-                .await?
+            crate::postgres::pg_get_agent_execution_workspace_binding(&pools.agent, &run_id).await?
         {
             if binding.lifecycle_state != "active" {
                 return Err(format!(
@@ -2783,7 +2782,10 @@ async fn persist_agent_role_state_fenced_queued(
             }
             let record_id = format!(
                 "agent-role:{}:{}:{}:{}",
-                run_id, role.as_str(), stage, cycle
+                run_id,
+                role.as_str(),
+                stage,
+                cycle
             );
             workspace_manager
                 .index_for_execution_required(
@@ -7331,8 +7333,8 @@ async fn run_tool_followup_inner(
     // The action cursor is a stable invocation key for this bounded run. Persist
     // dispatch before network I/O so a restart can identify in-flight role work.
     persist_agent_role_state_fenced_queued(
-            state.postgres.as_ref(),
-            state.workspace_manager.as_ref(),
+        state.postgres.as_ref(),
+        state.workspace_manager.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -7775,8 +7777,8 @@ async fn run_tool_followup_inner(
     runtime_identity["model_sha256"] = model_fingerprint.map(Value::String).unwrap_or(Value::Null);
     budget["runtime_identity"] = runtime_identity.clone();
     persist_agent_role_state_fenced_queued(
-            state.postgres.as_ref(),
-            state.workspace_manager.as_ref(),
+        state.postgres.as_ref(),
+        state.workspace_manager.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -8114,8 +8116,8 @@ async fn run_tool_followup_inner(
         _ => Value::Null,
     };
     persist_agent_role_state_fenced_queued(
-            state.postgres.as_ref(),
-            state.workspace_manager.as_ref(),
+        state.postgres.as_ref(),
+        state.workspace_manager.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
