@@ -2552,6 +2552,80 @@ pub async fn pg_link_agent_run_asset_job(
  .bind(id).bind(project_id).bind(run_id).bind(action_key).bind(asset_project_id).bind(job_id).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;
     Ok(r.rows_affected() == 1)
 }
+pub async fn pg_create_asset_revision(
+    pool: &PgPool,
+    id: &str,
+    asset_project_id: &str,
+    parent_job_id: &str,
+    job_type: &str,
+    parent_title: &str,
+    brief: &str,
+    parameters_json: &str,
+    target_project_id: Option<&str>,
+    source_glb_sha256: &str,
+    timestamp_unix: i64,
+) -> Result<serde_json::Value, String> {
+    if [id,asset_project_id,parent_job_id,job_type,parent_title,brief,source_glb_sha256]
+        .iter().any(|value|value.trim().is_empty()) || timestamp_unix<0 {
+        return Err("Invalid Asset revision request".into());
+    }
+    let parameters:serde_json::Value=serde_json::from_str(parameters_json)
+        .map_err(|error|format!("Asset revision parameters are invalid JSON: {error}"))?;
+    if !parameters.is_object() {
+        return Err("Asset revision parameters must be a JSON object".into());
+    }
+    let mut tx=pool.begin().await.map_err(|error|error.to_string())?;
+    let lock=sqlx::query("SELECT id FROM agent.asset_projects WHERE id=$1 FOR UPDATE")
+        .bind(asset_project_id).fetch_optional(&mut *tx).await
+        .map_err(|error|format!("ASSET_REVISION_PROJECT_LOCK_FAILED: {error}"))?;
+    if lock.is_none(){return Err("ASSET_REVISION_PROJECT_NOT_FOUND".into());}
+    let next_revision:i64=sqlx::query_scalar(
+        "SELECT COALESCE(MAX(revision_number),0)+1 FROM agent.asset_jobs
+         WHERE asset_project_id=$1 AND parent_job_id=$2"
+    ).bind(asset_project_id).bind(parent_job_id).fetch_one(&mut *tx).await
+      .map_err(|error|format!("ASSET_REVISION_NUMBER_ALLOCATION_FAILED: {error}"))?;
+    let title=format!("{parent_title} · Revision {next_revision}").chars().take(120).collect::<String>();
+    sqlx::query(
+        "INSERT INTO agent.asset_jobs(
+            id,asset_project_id,job_type,title,brief,parameters_json,status,priority,
+            parent_job_id,revision_number,created_at_unix,updated_at_unix
+         ) VALUES($1,$2,$3,$4,$5,$6,'awaiting_approval',50,$7,$8,$9,$9)"
+    ).bind(id).bind(asset_project_id).bind(job_type).bind(&title).bind(brief)
+     .bind(&parameters).bind(parent_job_id).bind(next_revision).bind(timestamp_unix)
+     .execute(&mut *tx).await.map_err(|error|format!("ASSET_REVISION_JOB_INSERT_FAILED: {error}"))?;
+    sqlx::query(
+        "INSERT INTO agent.asset_conversation_messages(
+            id,asset_project_id,job_id,role,content,created_at_unix
+         ) VALUES($1,$2,$3,'user',$4,$5)"
+    ).bind(uuid::Uuid::new_v4().to_string()).bind(asset_project_id).bind(id)
+     .bind(brief).bind(timestamp_unix).execute(&mut *tx).await
+     .map_err(|error|format!("ASSET_REVISION_MESSAGE_INSERT_FAILED: {error}"))?;
+    let payload=serde_json::json!({
+        "asset_project_id":asset_project_id,"job_id":id,
+        "source_job_id":parent_job_id,"revision_number":next_revision,
+        "source_glb_sha256":source_glb_sha256
+    });
+    if let Some(project_id)=target_project_id {
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,project_id,"asset.job.revision_created",Some(id),
+            "asset-workspace",payload.clone(),timestamp_unix
+        ).await?;
+    }
+    pg_enqueue_domain_outbox(
+        &mut tx,&uuid::Uuid::new_v4().to_string(),"asset","asset_job_revision",
+        id,"asset.job.revision_created",&payload,
+        &format!("asset.job.revision_created:{id}"),timestamp_unix
+    ).await.map_err(|error|error.to_string())?;
+    tx.commit().await.map_err(|error|error.to_string())?;
+    Ok(serde_json::json!({
+        "id":id,"source_job_id":parent_job_id,"parent_job_id":parent_job_id,
+        "revision_number":next_revision,"job_type":job_type,
+        "source_glb":format!(".crai/jobs/{parent_job_id}/asset.glb"),
+        "source_glb_sha256":source_glb_sha256,"status":"awaiting_approval",
+        "requires_explicit_approval":true
+    }))
+}
+
 pub async fn pg_create_or_retry_asset_promotion(
     pool: &PgPool,
     promotion_id: &str,
