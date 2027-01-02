@@ -4891,6 +4891,82 @@ pub async fn promote_asset(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
     let _target_project_id = require_asset_project_write(&state, &project_id).await?;
+    if postgres_asset_enabled() {
+        let pool = &state.postgres.as_ref().ok_or_else(|| err(
+            StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"
+        ))?.agent;
+        let job = sqlx::query(
+            "SELECT j.status,j.result_json,p.target_project_id
+             FROM agent.asset_jobs j JOIN agent.asset_projects p ON p.id=j.asset_project_id
+             WHERE j.id=$1 AND j.asset_project_id=$2"
+        ).bind(&job_id).bind(&project_id).fetch_optional(pool).await
+            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+            .ok_or_else(||err(StatusCode::NOT_FOUND,"Asset Job was not found"))?;
+        let status:String=job.get("status");
+        if status!="succeeded" {
+            return Err(err(StatusCode::CONFLICT,"Only a succeeded Asset Job can be promoted"));
+        }
+        let game_project_id:Option<String>=job.get("target_project_id");
+        let game_project_id=game_project_id.filter(|value|!value.trim().is_empty())
+            .ok_or_else(||err(StatusCode::CONFLICT,"Link a Game Project before promoting an asset"))?;
+        let project_exists:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent.projects WHERE id=$1"
+        ).bind(&game_project_id).fetch_one(pool).await
+            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        if project_exists==0 {
+            return Err(err(StatusCode::CONFLICT,"Linked Game Project no longer exists"));
+        }
+        let result:Option<Value>=job.try_get("result_json")
+            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        let result=result.ok_or_else(||err(StatusCode::CONFLICT,"Asset Job has no structured result"))?;
+        let expected_path=format!(".crai/jobs/{job_id}/asset.glb");
+        if !result.get("output_files").and_then(Value::as_array)
+            .is_some_and(|files|files.iter().any(|file|file.as_str()==Some(expected_path.as_str()))) {
+            return Err(err(StatusCode::CONFLICT,"Asset Job did not report its expected GLB output"));
+        }
+        let artifact=sqlx::query(
+            "SELECT sha256,size_bytes FROM agent.asset_artifacts
+             WHERE asset_project_id=$1 AND job_id=$2 AND filename='asset.glb'"
+        ).bind(&project_id).bind(&job_id).fetch_optional(pool).await
+            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+            .ok_or_else(||err(StatusCode::CONFLICT,"Stored asset.glb artifact is missing"))?;
+        let digest:String=artifact.get("sha256");
+        let size:i64=artifact.get("size_bytes");
+        if !(20..=128*1024*1024).contains(&size) {
+            return Err(err(StatusCode::CONFLICT,"Stored GLB size is outside the promotion policy"));
+        }
+        let target=sqlx::query(
+            "SELECT d.agent_id,a.last_seen_unix,a.status
+             FROM agent.asset_game_project_directories d
+             JOIN agent.asset_agents a ON a.id=d.agent_id
+             WHERE d.asset_project_id=$1 AND d.game_project_id=$2"
+        ).bind(&project_id).bind(&game_project_id).fetch_optional(pool).await
+            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+            .ok_or_else(||err(StatusCode::CONFLICT,
+                "Register the linked Game Project directory on the paired Windows Agent first"))?;
+        let agent_id:String=target.get("agent_id");
+        let last_seen:Option<i64>=target.get("last_seen_unix");
+        let agent_status:String=target.get("status");
+        if !matches!(agent_status.as_str(),"paired"|"online")
+            || last_seen.is_none_or(|seen|seen<now()-30) {
+            return Err(err(StatusCode::CONFLICT,"The Agent that owns the Game Project directory is offline"));
+        }
+        let promotion_id=Uuid::new_v4().to_string();
+        let command_id=Uuid::new_v4().to_string();
+        let destination=format!("Assets/CRAI/{job_id}/asset.glb");
+        let timestamp=now();
+        let response=crate::postgres::pg_create_or_retry_asset_promotion(
+            pool,&promotion_id,&command_id,&project_id,&game_project_id,&job_id,
+            &agent_id,&digest,&destination,
+            &format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/asset.glb"),
+            timestamp
+        ).await.map_err(|error|{
+            let status=if error.contains("ASSET_PROMOTION_CONFLICT"){StatusCode::CONFLICT}
+                else{StatusCode::INTERNAL_SERVER_ERROR};
+            err(status,error)
+        })?;
+        return Ok(Json(response));
+    }
     let job = sqlx::query(
         "SELECT j.status,j.result_json,p.target_project_id
          FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
