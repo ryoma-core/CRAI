@@ -2782,9 +2782,6 @@ pub async fn attach_manual_acceptance_evidence(
     headers: HeaderMap,
     Json(p): Json<ManualAcceptanceEvidenceInput>,
 ) -> ApiResult {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
-    }
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if !bounded_text(&p.operator_note, 4096) || !bounded_text(&p.evidence_reference, 2048) {
@@ -2792,6 +2789,31 @@ pub async fn attach_manual_acceptance_evidence(
             StatusCode::BAD_REQUEST,
             "Manual attestation requires a bounded note and evidence reference",
         ));
+    }
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let link=sqlx::query("SELECT criterion_id FROM agent.acceptance_test_links WHERE id=$1 AND project_id=$2 AND task_id=$3 AND test_kind='manual' FOR UPDATE")
+            .bind(&link_id).bind(&project_id).bind(&task_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||err(StatusCode::NOT_FOUND,"Manual acceptance mapping not found"))?;
+        let criterion_id:String=link.get("criterion_id");
+        let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM created_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'")
+            .bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let now=now_unix();
+        if latest_patch_at.is_some_and(|patched_at|now<=patched_at){return Err(err(StatusCode::CONFLICT,"Manual attestation must occur after the latest applied patch"));}
+        let evidence=json!({"kind":"manual_attestation","passed":p.passed,"operator":"control_operator",
+            "operator_note":p.operator_note.trim(),"evidence_reference":p.evidence_reference.trim(),
+            "attested_at_unix":now,"latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":true});
+        let status=if p.passed{"passed"}else{"failed"};
+        sqlx::query("UPDATE agent.acceptance_test_links SET status=$1,compiler_check_id=NULL,evidence_json=$2,updated_at_unix=$3 WHERE id=$4 AND project_id=$5 AND task_id=$6 AND test_kind='manual'")
+            .bind(status).bind(&evidence).bind(now).bind(&link_id).bind(&project_id).bind(&task_id)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        agent_control::record_event_in_transaction(&mut tx,&project_id,"acceptance.manual_evidence_attached",Some(&link_id),
+            json!({"task_id":task_id,"criterion_id":criterion_id,"passed":p.passed,"operator":"control_operator","evidence_reference":p.evidence_reference.trim()}))
+            .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"link_id":link_id,"status":status,"evidence":evidence,"attestation_required_control_token":true,"storage":"postgresql"})));
     }
     let command = ManualAcceptanceEvidenceCommand {
         project_id,
