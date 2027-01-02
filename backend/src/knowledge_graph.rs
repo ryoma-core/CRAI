@@ -716,6 +716,9 @@ pub async fn evaluate_confidence_calibration(
     State(state): State<Arc<AppState>>,
     Json(request): Json<GraphConfidenceEvaluationRequest>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Knowledge Graph operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     if request.cases.is_empty() || request.cases.len() > 500 {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -990,6 +993,9 @@ pub async fn evaluate_graph_conflicts(
     State(state): State<Arc<AppState>>,
     Json(request): Json<GraphConflictEvaluationRequest>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Knowledge Graph operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     const MAX_PREDICATES: usize = 32;
     const MAX_ASSERTIONS: usize = 2_000;
     if request.exclusive_predicates.is_empty()
@@ -1110,6 +1116,9 @@ pub async fn analyze_knowledge_gaps(
     State(state): State<Arc<AppState>>,
     Json(request): Json<KnowledgeGapRequest>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Knowledge Graph operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     const MAX_ENTITIES: usize = 100;
     const MAX_PREDICATES: usize = 32;
     const MAX_ASSERTIONS: i64 = 5_000;
@@ -1371,6 +1380,9 @@ pub async fn analyze_counterfactual_impact(
     State(state): State<Arc<AppState>>,
     Json(request): Json<CounterfactualImpactRequest>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Knowledge Graph operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     const MAX_EDGE_SCAN: i64 = 5_000;
     const MAX_NODES: usize = 200;
     const MAX_PATHS: usize = 500;
@@ -1509,6 +1521,9 @@ pub async fn search_graph(
     State(state): State<Arc<AppState>>,
     Query(query): Query<GraphSearchQuery>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Knowledge Graph operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     if query.q.len() > 512 {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -1756,6 +1771,9 @@ pub async fn traverse_graph(
     State(state): State<Arc<AppState>>,
     Query(query): Query<GraphTraverseQuery>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Knowledge Graph operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     if query.q.len() > 512 {
         return Err(err(
             StatusCode::BAD_REQUEST,
