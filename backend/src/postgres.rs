@@ -4918,6 +4918,16 @@ pub async fn pg_record_domain_table_checksum(
     {
         return Err("Invalid domain/table checksum contract".into());
     }
+    // Serialize checksum updates with Freeze/Cutover by locking the domain
+    // state row first. Same-revision replacement is rejected: a revision is an
+    // immutable snapshot identity, not a mutable label for changing content.
+    let mut tx = pool.begin().await.map_err(|e| format!("Domain checksum transaction start failed: {e}"))?;
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM runtime.domain_migration_state WHERE domain=$1 FOR UPDATE"
+    ).bind(&c.domain).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    if matches!(status.as_deref(), Some("frozen" | "cutover")) {
+        return Err(format!("DOMAIN_CHECKSUM_WRITE_BLOCKED_AFTER_FREEZE: {}", c.domain));
+    }
     let r=sqlx::query(
   r#"INSERT INTO runtime.domain_table_checksums
    (domain,table_name,source_row_count,target_row_count,source_digest,target_digest,source_revision,imported_revision)
@@ -4926,10 +4936,11 @@ pub async fn pg_record_domain_table_checksum(
     source_row_count=EXCLUDED.source_row_count,target_row_count=EXCLUDED.target_row_count,
     source_digest=EXCLUDED.source_digest,target_digest=EXCLUDED.target_digest,
     source_revision=EXCLUDED.source_revision,imported_revision=EXCLUDED.imported_revision,verified_at=now()
-   WHERE runtime.domain_table_checksums.source_revision<=EXCLUDED.source_revision"#
+   WHERE runtime.domain_table_checksums.source_revision<EXCLUDED.source_revision"#
  ).bind(&c.domain).bind(&c.table_name).bind(c.source_row_count).bind(c.target_row_count)
   .bind(&c.source_digest).bind(&c.target_digest).bind(c.source_revision).bind(c.imported_revision)
-  .execute(pool).await.map_err(|e|e.to_string())?;
+  .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|format!("Domain checksum transaction commit failed: {e}"))?;
     Ok(r.rows_affected() == 1)
 }
 
