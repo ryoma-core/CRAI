@@ -166,7 +166,7 @@ This is a bounded Chat and worker cutover, not a claim that every User/Evidence 
 
 ### 11. Studio Workflow project context and scheduler control are PostgreSQL-backed
 
-- Chat project metadata and Studio task/scan context are now read from `agent.projects`, `agent.project_tasks`, and complete `agent.workspace_scan_runs` rows.
+- Chat project metadata and Studio task/scan context are now read from `agent.projects`, `agent.project_tasks`, and complete `agent.workspace_scan_runs` rows. Chat task work-package construction also uses the PostgreSQL task repository.
 - Studio `next_step` uses the PostgreSQL project/task/scan repositories.
 - DAG scheduler status and stop endpoints now use PostgreSQL dispatch counts and the new `agent.project_dag_schedulers` repository.
 - Scheduler stop updates PostgreSQL state and appends `agent.dag_scheduler.stopped` to the Agent Outbox in the same transaction.
