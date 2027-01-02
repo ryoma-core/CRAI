@@ -437,6 +437,25 @@ pub async fn pg_register_domain_outbox_consumers(
     Ok(true)
 }
 
+/// Confirm that a claimed domain event is still the exact durable PostgreSQL
+/// outbox record returned to the worker. No Elasticsearch projection is involved.
+pub async fn pg_verify_domain_outbox_event(
+    pool: &PgPool,
+    event_id: &str,
+    domain: &str,
+    event_type: &str,
+    payload: &serde_json::Value,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM runtime.domain_outbox
+            WHERE event_id=$1 AND domain=$2 AND event_type=$3
+              AND payload=$4::jsonb
+        )"
+    ).bind(event_id).bind(domain).bind(event_type).bind(payload)
+     .fetch_one(pool).await
+}
+
 /// Acknowledge delivery only for the exact lease generation returned by claim.
 pub async fn pg_ack_domain_outbox(
     pool: &PgPool,
