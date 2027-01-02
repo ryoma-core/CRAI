@@ -173,6 +173,8 @@ This is a bounded Chat and worker cutover, not a claim that every User/Evidence 
 
 The durable DAG claim path, scheduler background worker, dispatch lease renewal/recovery, and role/task execution orchestration in `studio_workflow.rs` still use SQLite and the SQLite writer. The PostgreSQL read-side/context migration must not be mistaken for a full Studio DAG cutover.
 
+The Chat entry path that validates an already-issued DAG dispatch now reads `agent.agent_task_dispatches` from PostgreSQL and extends the claimed lease with a PostgreSQL fenced update. The Studio Agent Run heartbeat also renews the dispatch lease through `pg_renew_agent_task_dispatch_lease`; owner, epoch, active status, and non-expired lease are all part of the update predicate. The scheduler's initial claim and recovery/admission loop remain SQLite-backed and are still a blocking cutover item.
+
 ## Required migration sequence
 
 1. **Inventory and classify:** enumerate every production SQLite open/read/write, writer queue, schema initializer, background worker, and route. Mark each as domain persistence, immutable artifact/file access, legacy import-only, or test-only.
