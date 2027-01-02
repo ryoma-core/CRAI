@@ -82,7 +82,7 @@ This removes one shared production SQLite audit-write route. The legacy SQLite s
 
 ### 8. Global system permission lifecycle moved to PostgreSQL
 
-PostgreSQL migration `0077_system_permission_postgres.sql` adds the `agent.system_permission_grants` and `agent.system_permission_audit` tables. Startup foundation verification now requires migration version 77 and both tables.
+PostgreSQL migration `0077_system_permission_postgres.sql` adds the `agent.system_permission_grants` and `agent.system_permission_audit` tables. Migration `0078_system_permission_audit_immutability.sql` adds database-enforced rejection of UPDATE, DELETE, and TRUNCATE on the audit ledger. Startup foundation verification now requires migration version 78 and both tables.
 
 The Agent Control system permission endpoints and enforcement path now use PostgreSQL only:
 
@@ -95,8 +95,10 @@ The Agent Control system permission endpoints and enforcement path now use Postg
 
 Implementation commits:
 - `94b8ccbe8c8552f8e165f9700891251343ce8c80` (schema)
-- `50748efda0772be3a6d1fc4228ed00c7cda9f5e0` (startup schema gate)
-- `9b27912266ed2cfe80de6c879c214b8458c6b2a4` and `78bce304d62902ac81a4604f06447341aa9edc7b` (Agent Control implementation and query correction)
+- `50748efda0772be3a6d1fc4228ed00c7cda9f5e0` and `3869e6d0bdaefdb7274c0eb08587d3817d6eca7e` (startup schema gate, migration version 78)
+- `9b27912266ed2cfe80de6c879c214b8458c6b2a4`, `78bce304d62902ac81a4604f06447341aa9edc7b`, `3e085848e86543a406ba6c1bee26ac5f99ad3d87`, `97e7d057f1d8457ddb72a3940edef1203f72f7ca`, and `ec8d8c3f2a10f6fa54c61df30345417553ae72f4` (Agent Control implementation, transactional project-grant Outbox, and formatting)
+
+The global system permission audit is database-enforced append-only: UPDATE, DELETE, and TRUNCATE are rejected by migration 0078.
 
 Project-scoped permission grants were also tightened: create, revoke, and one-time consume now enqueue their Agent domain outbox events in the same transaction as the grant mutation and integrity-ledger writes. Non-one-time grant checks do not emit a misleading `consumed` event.
 
