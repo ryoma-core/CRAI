@@ -716,9 +716,6 @@ pub async fn evaluate_confidence_calibration(
     State(state): State<Arc<AppState>>,
     Json(request): Json<GraphConfidenceEvaluationRequest>,
 ) -> ApiResult {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Knowledge Graph operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
-    }
     if request.cases.is_empty() || request.cases.len() > 500 {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -733,6 +730,8 @@ pub async fn evaluate_confidence_calibration(
         ));
     }
 
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_pool=if postgres_enabled{Some(&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent)}else{None};
     let mut seen = BTreeSet::new();
     let mut samples = Vec::with_capacity(request.cases.len());
     let mut provenance = Vec::with_capacity(request.cases.len());
@@ -748,22 +747,13 @@ pub async fn evaluate_confidence_calibration(
                 "Relation IDs must be non-empty, bounded, and unique",
             ));
         }
-        let row = sqlx::query(
-            "SELECT r.confidence,c.validation_status
-             FROM knowledge_graph_relations r
-             JOIN knowledge_claims c ON c.id=r.source_claim_id
-             WHERE r.id=?",
-        )
-        .bind(relation_id)
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| {
-            err(
-                StatusCode::NOT_FOUND,
-                format!("Knowledge graph relation not found: {relation_id}"),
-            )
-        })?;
+        let row=if let Some(pool)=postgres_pool {
+            sqlx::query("SELECT r.confidence,c.validation_status FROM agent.knowledge_graph_relations r JOIN knowledge.claims c ON c.id=r.source_claim_id WHERE r.id=$1")
+                .bind(relation_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        }else{
+            sqlx::query("SELECT r.confidence,c.validation_status FROM knowledge_graph_relations r JOIN knowledge_claims c ON c.id=r.source_claim_id WHERE r.id=?")
+                .bind(relation_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        }.ok_or_else(||err(StatusCode::NOT_FOUND,format!("Knowledge graph relation not found: {relation_id}")))?;
         let confidence: f64 = row.get("confidence");
         if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
             return Err(err(
