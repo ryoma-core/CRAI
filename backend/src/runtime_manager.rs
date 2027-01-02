@@ -1207,6 +1207,22 @@ impl RuntimeManager {
         manager
     }
 
+    /// Production constructor: PostgreSQL is the only shared admission authority.
+    /// No SQLite pool or writer is created or retained by the Runtime manager.
+    pub fn new_with_required_postgres_admission_store(
+        client: Client,
+        base_url: String,
+        text_model_id: String,
+        vision_model_id: String,
+        postgres_admission_store: PgPool,
+    ) -> Self {
+        let mut manager=Self::new_inner(
+            client,base_url,text_model_id,vision_model_id,None,None
+        );
+        manager.postgres_admission_store=Some(postgres_admission_store);
+        manager
+    }
+
     pub fn new_with_optional_postgres_admission_store(
         client: Client,
         base_url: String,
