@@ -2749,64 +2749,34 @@ pub struct MemoryLifecycleInput {
     evidence: Value,
 }
 pub async fn update_memory_lifecycle(
-    State(state): State<Arc<AppState>>,
-    Path(experience_id): Path<String>,
-    headers: HeaderMap,
-    Json(p): Json<MemoryLifecycleInput>,
-) -> ApiResult {
+    State(state):State<Arc<AppState>>,
+    Path(experience_id):Path<String>,
+    headers:HeaderMap,
+    Json(p):Json<MemoryLifecycleInput>,
+)->ApiResult{
     agent_control::require_control_auth(&headers)?;
-    if !matches!(p.state.as_str(), "active" | "quarantined" | "archived")
-        || !bounded_text(&p.reason, 2048)
-        || p.evidence.to_string().len() > 8192
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Invalid experience lifecycle transition",
-        ));
+    if !matches!(p.state.as_str(),"active"|"quarantined"|"archived")
+        ||!bounded_text(&p.reason,2048)||p.evidence.to_string().len()>8192 {
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid experience lifecycle transition"));
     }
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Lifecycle repository is unavailable"))?.agent;
     let id=Uuid::new_v4().to_string();
     let now=now_unix();
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Lifecycle repository is unavailable"))?.agent;
-        let inserted=sqlx::query("INSERT INTO agent.cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) SELECT $1,$2,$3,$4,$5,'control_operator',$6 WHERE EXISTS(SELECT 1 FROM agent.cognitive_experiences WHERE id=$2)")
-            .bind(&id).bind(&experience_id).bind(&p.state).bind(p.reason.trim()).bind(&p.evidence).bind(now)
-            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if inserted.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));}
-        return Ok(Json(json!({"id":id,"experience_id":experience_id,"state":p.state,"recorded":true,"storage":"postgresql","policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."})));
-    }
-    state.agent_writer.execute(
-        "cognitive-experience-lifecycle-append",
-        vec![
-            crate::sqlite_writer::WriteStatement::new(
-                "INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM cognitive_experiences WHERE id=?)",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(experience_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(p.state.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(p.reason.trim().to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(p.evidence.to_string()),
-                    crate::sqlite_writer::SqliteValue::Text("control_operator".into()),
-                    crate::sqlite_writer::SqliteValue::Integer(now),
-                    crate::sqlite_writer::SqliteValue::Text(experience_id.clone()),
-                ],
-            )
-            .expect_rows_affected(1),
-        ],
-    )
-    .await
-    .map_err(|error| {
-        let status = if error.contains("expected 1 affected row") {
-            StatusCode::NOT_FOUND
-        } else {
-            StatusCode::INTERNAL_SERVER_ERROR
-        };
-        err(status, error)
-    })?;
-    Ok(Json(
-        json!({"id":id,"experience_id":experience_id,"state":p.state,"recorded":true,"policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."}),
-    ))
+    let inserted=sqlx::query(
+        "INSERT INTO agent.cognitive_experience_lifecycle_events
+         (id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix)
+         SELECT $1,$2,$3,$4,$5,'control_operator',$6
+         WHERE EXISTS(SELECT 1 FROM agent.cognitive_experiences WHERE id=$2)"
+    ).bind(&id).bind(&experience_id).bind(&p.state).bind(p.reason.trim())
+      .bind(&p.evidence).bind(now).execute(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if inserted.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));}
+    Ok(Json(json!({"id":id,"experience_id":experience_id,"state":p.state,
+        "recorded":true,"storage":"postgresql",
+        "policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."})))
 }
+
 fn classify_memory_lifecycle(
     outcome_class: &str,
     confidence: f64,
@@ -2965,41 +2935,32 @@ pub async fn evaluate_memory_lifecycle(
 }
 
 pub async fn memory_lifecycle_status(
-    State(state): State<Arc<AppState>>,
-    Path(experience_id): Path<String>,
-    headers: HeaderMap,
-) -> ApiResult {
+    State(state):State<Arc<AppState>>,
+    Path(experience_id):Path<String>,
+    headers:HeaderMap,
+)->ApiResult{
     agent_control::require_control_auth(&headers)?;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Lifecycle repository is unavailable"))?.agent;
-        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.cognitive_experiences WHERE id=$1)").bind(&experience_id).fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if !exists{return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));}
-        let row=sqlx::query("SELECT state,reason,evidence_json,evaluated_by,created_at_unix FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 1")
-            .bind(&experience_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(match row {Some(r)=>json!({"experience_id":experience_id,"state":r.get::<String,_>("state"),"reason":r.get::<String,_>("reason"),"evidence":r.get::<Value,_>("evidence_json"),"evaluated_by":r.get::<String,_>("evaluated_by"),"updated_at_unix":r.get::<i64,_>("created_at_unix")}),None=>json!({"experience_id":experience_id,"state":"quarantined","lifecycle_recorded":false,"reason":"No lifecycle evaluation is available; the experience is excluded from retrieval."})}));
-    }
-    let exists: i64 =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cognitive_experiences WHERE id=?)")
-            .bind(&experience_id).fetch_one(&state.agent_db).await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    if exists != 1 {
-        return Err(err(StatusCode::NOT_FOUND, "Cognitive experience not found"));
-    }
-    evaluate_pending_experiences_queued(&state.agent_db, &state.agent_writer, 1000)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let row=sqlx::query("SELECT state,reason,evidence_json,evaluated_by,created_at_unix FROM cognitive_experience_lifecycle_events WHERE experience_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 1")
-        .bind(&experience_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(match row {
-        Some(r) => {
-            json!({"experience_id":experience_id,"state":r.get::<String,_>("state"),"reason":r.get::<String,_>("reason"),
-        "evidence":serde_json::from_str::<Value>(&r.get::<String,_>("evidence_json")).unwrap_or(json!({})),"evaluated_by":r.get::<String,_>("evaluated_by"),"updated_at_unix":r.get::<i64,_>("created_at_unix")})
-        }
-        None => {
-            json!({"experience_id":experience_id,"state":"quarantined","lifecycle_recorded":false,
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Lifecycle repository is unavailable"))?.agent;
+    let exists:bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.cognitive_experiences WHERE id=$1)"
+    ).bind(&experience_id).fetch_one(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if !exists{return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));}
+    let row=sqlx::query(
+        "SELECT state,reason,evidence_json,evaluated_by,created_at_unix
+         FROM agent.cognitive_experience_lifecycle_events
+         WHERE experience_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 1"
+    ).bind(&experience_id).fetch_optional(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(match row{
+        Some(row)=>json!({"experience_id":experience_id,"state":row.get::<String,_>("state"),
+            "reason":row.get::<String,_>("reason"),"evidence":row.get::<Value,_>("evidence_json"),
+            "evaluated_by":row.get::<String,_>("evaluated_by"),
+            "updated_at_unix":row.get::<i64,_>("created_at_unix")}),
+        None=>json!({"experience_id":experience_id,"state":"quarantined",
+            "lifecycle_recorded":false,
             "reason":"No lifecycle evaluation is available; the experience is excluded from retrieval."})
-        }
     }))
 }
 
