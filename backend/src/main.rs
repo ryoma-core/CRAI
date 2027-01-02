@@ -3973,6 +3973,7 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                         });
                         let result = if event_id.is_empty()
                             || generation < 1
+                            || schema_version != 1
                             || !valid_knowledge_outbox_payload(event_type, &payload)
                         {
                             Err(format!("Unsupported or malformed Knowledge outbox event: {event_type}"))
@@ -4061,6 +4062,7 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                         });
                         let result = if event_id.is_empty()
                             || generation < 1
+                            || schema_version != 1
                             || !valid_agent_outbox_payload(event_type, &payload)
                         {
                             Err(format!("Malformed or unsupported Agent outbox event: {event_type}"))
