@@ -6158,6 +6158,7 @@ fn bound_followup_history(messages: &mut Vec<Value>) -> Result<usize, String> {
 
 async fn await_agent_run_request<F, T>(
     pool: &sqlx::SqlitePool,
+    postgres: Option<crate::postgres::PostgresPools>,
     project_id: &str,
     run_id: &str,
     timeout: Duration,
@@ -6166,7 +6167,7 @@ async fn await_agent_run_request<F, T>(
 where
     F: std::future::Future<Output = Result<T, String>> + Send,
 {
-    if agent_run_cancel_requested(pool, project_id, run_id).await? {
+    if agent_run_cancel_requested_selected(pool,postgres.clone(),project_id,run_id).await? {
         return Err(
             "Agent Run cancellation was already requested; model follow-up was not started".into(),
         );
@@ -6177,7 +6178,7 @@ where
         tokio::select! {
             result = &mut request => return result,
             _ = tokio::time::sleep(Duration::from_millis(500)) => {
-                if agent_run_cancel_requested(pool,project_id,run_id).await? {
+                if agent_run_cancel_requested_selected(pool,postgres.clone(),project_id,run_id).await? {
                     return Err("Agent Run cancellation requested by user; the in-flight model follow-up was cancelled".into());
                 }
             }
@@ -7744,6 +7745,7 @@ async fn run_tool_followup_inner(
     }
     let request_future = await_agent_run_request(
         &state.agent_db,
+        state.postgres.clone(),
         &project_id,
         &run_id,
         Duration::from_secs(timeout_seconds),
@@ -18310,6 +18312,7 @@ mod tests {
         };
         let result = await_agent_run_request(
             &databases.agent,
+            None,
             "followup-pre-cancel-project",
             "followup-pre-cancel-run",
             Duration::from_secs(1),
@@ -18364,6 +18367,7 @@ mod tests {
         let (result, ()) = tokio::join!(
             await_agent_run_request(
                 &databases.agent,
+                None,
                 "followup-cancel-project",
                 "followup-cancel-run",
                 Duration::from_secs(3),
