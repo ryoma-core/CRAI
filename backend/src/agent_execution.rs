@@ -6835,7 +6835,7 @@ async fn runtime_probe_candidates_queued(
     let now_unix = unix_now_seconds();
     let now = std::time::Instant::now();
     let rows:Vec<(String,Option<i64>)>=if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime probe selection".to_owned())?.agent;
+        let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime probe selection".to_owned())?.runtime;
         crate::postgres::pg_list_agent_runtime_probe_health(pg).await?
     }else{
         let mut connection=pool.acquire().await.map_err(|e|format!("Acquire runtime probe connection: {e}"))?;
@@ -6916,7 +6916,7 @@ impl AgentRuntimePoolPermit {
         Self::new_with_optional_writer(
             pool,
             Some(writer),
-            postgres.map(|p|p.agent.clone()),
+            postgres.map(|p|p.runtime.clone()),
             lease_id,
             local_permit,
             Duration::from_secs(AGENT_RUNTIME_POOL_LEASE_RENEW_SECS),
@@ -7331,7 +7331,7 @@ async fn select_agent_runtime_candidate(
     for (latency, candidate) in healthy {
         let now=unix_now_seconds();
         let active_leases:i64=if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-            let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime capacity ranking".to_owned())?.agent;
+            let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime capacity ranking".to_owned())?.runtime;
             crate::postgres::pg_count_agent_runtime_pool_leases(pg,&candidate,now).await?
         }else{
             let mut connection=pool.acquire().await.map_err(|e|format!("Acquire runtime load connection: {e}"))?;
@@ -7347,7 +7347,7 @@ async fn select_agent_runtime_candidate(
         let local_pool = agent_runtime_pool_semaphore(&candidate)?;
         if let Ok(local_permit) = local_pool.try_acquire_owned() {
             let lease_id=if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-                let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime capacity claim".to_owned())?.agent;
+                let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime capacity claim".to_owned())?.runtime;
                 crate::postgres::pg_claim_agent_runtime_pool_lease(pg,&candidate,agent_runtime_pool_capacity(),AGENT_RUNTIME_POOL_LEASE_TTL_SECS,unix_now_seconds()).await?
             }else{
                 claim_agent_runtime_pool_lease(&writer,candidate.clone()).await?
@@ -7375,7 +7375,7 @@ async fn select_agent_runtime_candidate(
                 "Shared runtime fallback is at local Agent pool capacity".to_string()
             })?;
             let lease_id=if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-                let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime fallback capacity claim".to_owned())?.agent;
+                let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime fallback capacity claim".to_owned())?.runtime;
                 crate::postgres::pg_claim_agent_runtime_pool_lease(pg,&fallback,agent_runtime_pool_capacity(),AGENT_RUNTIME_POOL_LEASE_TTL_SECS,unix_now_seconds()).await?
             }else{
                 claim_agent_runtime_pool_lease(&writer,fallback.clone()).await?
@@ -7556,7 +7556,7 @@ async fn run_tool_followup_inner(
                 "Runtime failover endpoint is at local Agent pool capacity".to_string()
             })?;
             let lease_id=if let Some(pg)=state.postgres.as_ref().filter(|_|std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"))) {
-                crate::postgres::pg_claim_agent_runtime_pool_lease(&pg.agent,&leased_url,agent_runtime_pool_capacity(),AGENT_RUNTIME_POOL_LEASE_TTL_SECS,unix_now_seconds()).await?
+                crate::postgres::pg_claim_agent_runtime_pool_lease(&pg.runtime,&leased_url,agent_runtime_pool_capacity(),AGENT_RUNTIME_POOL_LEASE_TTL_SECS,unix_now_seconds()).await?
             }else{
                 claim_agent_runtime_pool_lease(&state.agent_writer,leased_url.clone()).await?
             }.ok_or_else(||"Runtime failover endpoint is at cross-process Agent pool capacity".to_owned())?;
