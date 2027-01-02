@@ -1110,6 +1110,251 @@ async fn archive_one_conversation(
     Ok((archive_id, messages.len()))
 }
 
+async fn archive_one_conversation_postgres(
+    user_pool: &sqlx::PgPool,
+    evidence_pool: &sqlx::PgPool,
+    root: PathBuf,
+    conversation_id: String,
+) -> Result<(String, usize), String> {
+    use sqlx::Row;
+
+    let conversation = sqlx::query(
+        "SELECT id,title,created_at::text AS created_at,updated_at::text AS updated_at,project_id,is_archived \
+         FROM user_domain.conversations WHERE id=$1",
+    ).bind(&conversation_id).fetch_optional(user_pool).await.map_err(|e| e.to_string())?
+        .ok_or_else(|| "Conversation disappeared before archive".to_owned())?;
+    let project_id: Option<String> = conversation.try_get("project_id").map_err(|e| e.to_string())?;
+    if project_id.is_some() {
+        return Err("Project-owned conversations are not eligible".into());
+    }
+    let original_updated_at: String = conversation.try_get("updated_at").map_err(|e| e.to_string())?;
+    let messages = sqlx::query(
+        "SELECT id,conversation_id,role,content,evidence_envelope_json::text AS evidence_envelope_json,created_at::text AS created_at \
+         FROM user_domain.messages WHERE conversation_id=$1 ORDER BY sequence_no,id",
+    ).bind(&conversation_id).fetch_all(user_pool).await.map_err(|e| e.to_string())?;
+    let message_ids = messages.iter()
+        .map(|row| row.try_get::<String, _>("id").map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let content_bytes: usize = messages.iter().try_fold(0usize, |total, row| {
+        let content: String = row.try_get("content").map_err(|e: sqlx::Error| e.to_string())?;
+        total.checked_add(content.len()).ok_or_else(|| "Cold Archive payload size overflow".to_owned())
+    })?;
+    if content_bytes as u64 > MAX_UNCOMPRESSED_ARCHIVE_BYTES
+        || messages.iter().any(|row| row.try_get::<String, _>("content").map(|v| v.len() > 8 * 1024 * 1024).unwrap_or(true)) {
+        return Err("Conversation exceeds the Cold Archive payload or per-message size limit".into());
+    }
+    let attachment_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM user_domain.attachments a \
+         JOIN user_domain.messages m ON m.id=a.message_id WHERE m.conversation_id=$1",
+    ).bind(&conversation_id).fetch_one(user_pool).await.map_err(|e| e.to_string())?;
+    if attachment_count > 0 {
+        return Err("Conversation contains attachments not supported by this archive format".into());
+    }
+
+    let active_linked: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM evidence.query_executions \
+         WHERE message_id=ANY($1) AND status NOT IN ('answered','failed','interrupted')",
+    ).bind(&message_ids).fetch_one(evidence_pool).await.map_err(|e| e.to_string())?;
+    let active_global: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM evidence.query_executions \
+         WHERE status IN ('planned','retrieved') AND lease_expires_at>now()",
+    ).fetch_one(evidence_pool).await.map_err(|e| e.to_string())?;
+    if active_linked > 0 || active_global > 0 {
+        return Err("Conversation has active QueryExecution state".into());
+    }
+
+    let mut records = vec![ArchiveRecord::Conversation {
+        id: conversation.try_get("id").map_err(|e| e.to_string())?,
+        title: conversation.try_get("title").map_err(|e| e.to_string())?,
+        created_at: conversation.try_get("created_at").map_err(|e| e.to_string())?,
+        updated_at: original_updated_at.clone(),
+        is_archived: if conversation.try_get::<bool, _>("is_archived").map_err(|e| e.to_string())? { 1 } else { 0 },
+    }];
+    for row in &messages {
+        records.push(ArchiveRecord::Message {
+            id: row.try_get("id").map_err(|e| e.to_string())?,
+            conversation_id: row.try_get("conversation_id").map_err(|e| e.to_string())?,
+            role: row.try_get("role").map_err(|e| e.to_string())?,
+            content: row.try_get("content").map_err(|e| e.to_string())?,
+            evidence_envelope_json: row.try_get("evidence_envelope_json").map_err(|e| e.to_string())?,
+            created_at: row.try_get("created_at").map_err(|e| e.to_string())?,
+        });
+    }
+    if !message_ids.is_empty() {
+        let query_rows = sqlx::query(
+            "SELECT id,message_id FROM evidence.query_executions \
+             WHERE message_id=ANY($1) AND status IN ('answered','failed','interrupted')",
+        ).bind(&message_ids).fetch_all(evidence_pool).await.map_err(|e| e.to_string())?;
+        for row in query_rows {
+            records.push(ArchiveRecord::QueryLink {
+                query_execution_id: row.try_get("id").map_err(|e| e.to_string())?,
+                message_id: row.try_get("message_id").map_err(|e| e.to_string())?,
+            });
+        }
+        let retrieval_rows = sqlx::query(
+            "SELECT id,message_id FROM evidence.retrieval_runs WHERE message_id=ANY($1)",
+        ).bind(&message_ids).fetch_all(evidence_pool).await.map_err(|e| e.to_string())?;
+        for row in retrieval_rows {
+            records.push(ArchiveRecord::RetrievalLink {
+                retrieval_run_id: row.try_get("id").map_err(|e| e.to_string())?,
+                message_id: row.try_get("message_id").map_err(|e| e.to_string())?,
+            });
+        }
+    }
+
+    let payload = encode_records(&records)?;
+    let compressed = zstd::stream::encode_all(Cursor::new(&payload), 9)
+        .map_err(|e| format!("Zstd compression failed: {e}"))?;
+    if compressed.len() as u64 > MAX_COMPRESSED_ARCHIVE_BYTES
+        || decode_archive(&compressed)? != payload {
+        return Err("Cold Archive compression verification or size limit failed".into());
+    }
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let archive_id = Uuid::new_v4().to_string();
+    let relative = archive_file_name(&archive_id);
+    let final_path = safe_archive_path(&root, &relative)?;
+    let staging = root.join(format!(".staging-{archive_id}"));
+    {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&staging)
+            .map_err(|e| e.to_string())?;
+        file.write_all(&compressed).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+    }
+    fs::rename(&staging, &final_path)
+        .map_err(|e| format!("Atomic archive publication failed: {e}"))?;
+
+    let archive_hash = sha256(&compressed);
+    let payload_hash = sha256(&payload);
+    let title: String = records.iter().find_map(|record| match record {
+        ArchiveRecord::Conversation { title, .. } => Some(title.clone()),
+        _ => None,
+    }).ok_or_else(|| "Archive conversation record is missing".to_owned())?;
+    let created_at: String = records.iter().find_map(|record| match record {
+        ArchiveRecord::Conversation { created_at, .. } => Some(created_at.clone()),
+        _ => None,
+    }).ok_or_else(|| "Archive conversation timestamp is missing".to_owned())?;
+    let is_archived = records.iter().any(|record| matches!(record,
+        ArchiveRecord::Conversation { is_archived: 1, .. }));
+
+    let mut tx = user_pool.begin().await.map_err(|e| e.to_string())?;
+    let locked = sqlx::query(
+        "SELECT updated_at::text AS updated_at FROM user_domain.conversations \
+         WHERE id=$1 AND project_id IS NULL FOR UPDATE",
+    ).bind(&conversation_id).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
+    let Some(locked) = locked else {
+        let _ = fs::remove_file(&final_path);
+        return Err("Conversation ownership changed before archive commit".into());
+    };
+    let current_updated_at: String = locked.try_get("updated_at").map_err(|e| e.to_string())?;
+    let current_messages: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM user_domain.messages WHERE conversation_id=$1",
+    ).bind(&conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    let current_attachments: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM user_domain.attachments a \
+         JOIN user_domain.messages m ON m.id=a.message_id WHERE m.conversation_id=$1",
+    ).bind(&conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    if current_updated_at != original_updated_at || current_messages != messages.len() as i64
+        || current_attachments != 0 {
+        tx.rollback().await.map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&final_path);
+        return Err("Conversation changed while its archive was being prepared; retry later".into());
+    }
+
+    sqlx::query(
+        "INSERT INTO user_domain.cold_archives \
+         (id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) \
+         VALUES ($1,$2,'zstd',$3,$4,$5,$6,$7,$8,'ready')",
+    ).bind(&archive_id).bind(FORMAT_VERSION).bind(&relative).bind(&archive_hash)
+     .bind(&payload_hash).bind(compressed.len() as i64).bind(payload.len() as i64)
+     .bind(records.len() as i64).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO user_domain.cold_archive_conversations \
+         (archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+    ).bind(&archive_id).bind(&conversation_id).bind(&title).bind(&created_at)
+     .bind(&original_updated_at).bind(messages.len() as i64).bind(is_archived)
+     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    for row in &messages {
+        let role: String = row.try_get("role").map_err(|e| e.to_string())?;
+        if role != "user" && role != "assistant" { continue; }
+        let message_id: String = row.try_get("id").map_err(|e| e.to_string())?;
+        let content: String = row.try_get("content").map_err(|e| e.to_string())?;
+        for term in search_terms(&content) {
+            sqlx::query(
+                "INSERT INTO user_domain.cold_archive_terms(archive_id,conversation_id,message_id,term) \
+                 VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            ).bind(&archive_id).bind(&conversation_id).bind(&message_id).bind(term)
+             .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        }
+    }
+    let deleted = sqlx::query(
+        "DELETE FROM user_domain.conversations WHERE id=$1 AND project_id IS NULL \
+         AND updated_at::text=$2",
+    ).bind(&conversation_id).bind(&original_updated_at)
+     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    if deleted.rows_affected() != 1 {
+        tx.rollback().await.map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&final_path);
+        return Err("Conversation ownership changed before archive commit".into());
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok((archive_id, messages.len()))
+}
+
+async fn compact_eligible_postgres(
+    user_pool: &sqlx::PgPool,
+    evidence_pool: &sqlx::PgPool,
+    root: PathBuf,
+    days: i64,
+    limit: usize,
+) -> Result<CompactStats, String> {
+    if !(180..=36500).contains(&days) {
+        return Err("older_than_days must be between 180 and 36500".into());
+    }
+    let limit = limit.clamp(1, 100);
+    let old_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM user_domain.conversations \
+         WHERE project_id IS NULL AND updated_at <= now()-($1::BIGINT * interval '1 day')",
+    ).bind(days).fetch_one(user_pool).await.map_err(|e| e.to_string())?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT c.id FROM user_domain.conversations c \
+         WHERE c.project_id IS NULL AND c.updated_at <= now()-($1::BIGINT * interval '1 day') \
+         AND NOT EXISTS(SELECT 1 FROM user_domain.attachments a JOIN user_domain.messages m ON m.id=a.message_id WHERE m.conversation_id=c.id) \
+         AND NOT EXISTS(SELECT 1 FROM user_domain.cold_archive_conversations ca WHERE ca.conversation_id=c.id) \
+         ORDER BY c.updated_at,c.id LIMIT $2",
+    ).bind(days).bind(limit as i64).fetch_all(user_pool).await.map_err(|e| e.to_string())?;
+    let active_global: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM evidence.query_executions \
+         WHERE status IN ('planned','retrieved') AND lease_expires_at>now()",
+    ).fetch_one(evidence_pool).await.map_err(|e| e.to_string())?;
+    let mut stats = CompactStats {
+        cutoff_days: days,
+        conversations_archived: 0,
+        messages_archived: 0,
+        archives_created: Vec::new(),
+        skipped_active_or_unsupported: 0,
+        deferred_by_limit: old_count.saturating_sub(ids.len() as i64).max(0) as usize,
+    };
+    for id in ids {
+        if active_global > 0 {
+            stats.skipped_active_or_unsupported += 1;
+            continue;
+        }
+        match archive_one_conversation_postgres(user_pool,evidence_pool,root.clone(),id).await {
+            Ok((archive_id,count)) => {
+                stats.conversations_archived += 1;
+                stats.messages_archived += count;
+                stats.archives_created.push(archive_id);
+            }
+            Err(error) => {
+                eprintln!("PostgreSQL Cold Archive skipped a conversation: {error}");
+                stats.skipped_active_or_unsupported += 1;
+            }
+        }
+    }
+    Ok(stats)
+}
+
 #[cfg(test)]
 async fn compact_eligible(
     pool: SqlitePool,
