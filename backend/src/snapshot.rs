@@ -329,7 +329,7 @@ pub async fn create_snapshot(
                 .bind(file.modified_unix.map(|v|v as i64)).bind(&file.sha256).execute(&mut *tx).await
                 .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         }
-        crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"snapshot.created",
+        crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"snapshot.created",
             Some(&snapshot_id),"local_user",json!({"name":name,"file_count":manifest.files.len(),
             "total_bytes":total_bytes,"manifest_sha256":manifest_hash}),manifest.created_at_unix as i64)
             .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
