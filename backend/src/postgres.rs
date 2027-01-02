@@ -2975,6 +2975,242 @@ pub async fn pg_link_agent_run_asset_job(
  .bind(id).bind(project_id).bind(run_id).bind(action_key).bind(asset_project_id).bind(job_id).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;
     Ok(r.rows_affected() == 1)
 }
+/// Atomically create an Asset Job requested by an Agent Run and persist its
+/// idempotency link, audit/cross-system evidence, and Outbox events.
+pub async fn pg_create_agent_run_asset_job(
+    pool: &PgPool,
+    project_id: &str,
+    run_id: &str,
+    action_key: &str,
+    asset_project_id: &str,
+    job_id: &str,
+    job_type: &str,
+    title: &str,
+    brief: &str,
+    parameters: &serde_json::Value,
+    event_type: &str,
+    created_at_unix: i64,
+) -> Result<serde_json::Value, String> {
+    if [project_id, run_id, action_key, asset_project_id, job_id, job_type, title, brief]
+        .iter().any(|value| value.trim().is_empty())
+        || action_key.len() > 256
+        || title.len() > 120
+        || brief.len() > 16_000
+        || created_at_unix <= 0
+        || !parameters.is_object()
+        || !matches!(event_type, "agent.toolchain_job.requested" | "agent.asset_job.requested")
+    {
+        return Err("Invalid Agent Run Asset Job creation contract".into());
+    }
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let idempotency_scope = format!("agent-run-asset-job:{project_id}:{run_id}:{action_key}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(&idempotency_scope)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("Agent Run Asset Job idempotency lock failed: {error}"))?;
+
+    let existing = sqlx::query(
+        "SELECT link.job_id,link.asset_project_id,job.status,job.job_type,job.result_json::text AS result_json
+         FROM agent.agent_run_asset_jobs link
+         JOIN agent.asset_jobs job
+           ON job.id=link.job_id AND job.asset_project_id=link.asset_project_id
+         WHERE link.project_id=$1 AND link.run_id=$2 AND link.action_key=$3
+         FOR UPDATE OF link,job"
+    )
+    .bind(project_id)
+    .bind(run_id)
+    .bind(action_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("Agent Run Asset Job idempotency lookup failed: {error}"))?;
+    if let Some(row) = existing {
+        use sqlx::Row;
+        let existing_job_id: String = row.try_get("job_id").map_err(|e| e.to_string())?;
+        let existing_asset_project_id: String = row.try_get("asset_project_id").map_err(|e| e.to_string())?;
+        let status: String = row.try_get("status").map_err(|e| e.to_string())?;
+        let existing_job_type: String = row.try_get("job_type").map_err(|e| e.to_string())?;
+        let raw_result: Option<String> = row.try_get("result_json").unwrap_or(None);
+        let result = raw_result.and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .unwrap_or(serde_json::Value::Null);
+        tx.commit().await.map_err(|error| error.to_string())?;
+        let terminal = matches!(status.as_str(), "succeeded" | "failed" | "cancelled");
+        let mut response = serde_json::json!({
+            "job_id":existing_job_id,
+            "asset_project_id":existing_asset_project_id,
+            "job_type":existing_job_type,
+            "status":status,
+            "approval_required":!terminal,
+            "duplicate":true,
+            "message":if terminal {
+                "The previously requested Agent Run Job has completed."
+            } else {
+                "The previously requested Agent Run Job is awaiting approval or execution."
+            }
+        });
+        if terminal {
+            response["job_result"] = result;
+        }
+        return Ok(response);
+    }
+
+    let run_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)"
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("Agent Run identity check failed: {error}"))?;
+    if !run_exists {
+        return Err("AGENT_RUN_NOT_FOUND: Agent Run does not exist in this project".into());
+    }
+    let asset_project = sqlx::query(
+        "SELECT target_project_id FROM agent.asset_projects WHERE id=$1 FOR UPDATE"
+    )
+    .bind(asset_project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("Asset Project lookup failed: {error}"))?
+    .ok_or_else(|| "ASSET_PROJECT_NOT_FOUND: linked Asset Project does not exist".to_owned())?;
+    use sqlx::Row;
+    let target_project_id: Option<String> = asset_project.try_get("target_project_id").map_err(|e| e.to_string())?;
+    let directory_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent.asset_directories WHERE asset_project_id=$1"
+    )
+    .bind(asset_project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("Asset Project directory lookup failed: {error}"))?;
+    if directory_count == 0 {
+        return Err("ASSET_PROJECT_DIRECTORY_REQUIRED: register a local Asset Project directory first".into());
+    }
+
+    sqlx::query(
+        "INSERT INTO agent.asset_jobs
+         (id,asset_project_id,job_type,title,brief,parameters_json,status,priority,created_at_unix,updated_at_unix)
+         VALUES($1,$2,$3,$4,$5,$6,'awaiting_approval',50,$7,$7)"
+    )
+    .bind(job_id)
+    .bind(asset_project_id)
+    .bind(job_type)
+    .bind(title)
+    .bind(brief)
+    .bind(parameters)
+    .bind(created_at_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("Agent Run Asset Job insert failed: {error}"))?;
+
+    sqlx::query(
+        "INSERT INTO agent.asset_conversation_messages
+         (id,asset_project_id,job_id,role,content,created_at_unix)
+         VALUES($1,$2,$3,'user',$4,$5)"
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(asset_project_id)
+    .bind(job_id)
+    .bind(brief)
+    .bind(created_at_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("Agent Run Asset conversation message insert failed: {error}"))?;
+
+    sqlx::query(
+        "INSERT INTO agent.agent_run_asset_jobs
+         (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+         VALUES($1,$2,$3,$4,$5,$6,$7)"
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(project_id)
+    .bind(run_id)
+    .bind(action_key)
+    .bind(asset_project_id)
+    .bind(job_id)
+    .bind(created_at_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("Agent Run Asset Job link insert failed: {error}"))?;
+
+    let payload = serde_json::json!({
+        "project_id":project_id,
+        "run_id":run_id,
+        "action_key":action_key,
+        "asset_project_id":asset_project_id,
+        "job_id":job_id,
+        "job_type":job_type,
+        "status":"awaiting_approval",
+        "approval_required":true
+    });
+    if let Some(target_project_id) = target_project_id.as_deref() {
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,
+            target_project_id,
+            "asset.job.created",
+            Some(job_id),
+            "agent-run",
+            payload.clone(),
+            created_at_unix,
+        )
+        .await?;
+        crate::postgres_integrity::append_cross_system_event(
+            &mut *tx,
+            target_project_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source: "asset".into(),
+                event_type: "asset.job.created".into(),
+                external_event_id: format!("{job_id}:created"),
+                correlation_id: Some(run_id.to_owned()),
+                actor: Some("agent-run".into()),
+                occurred_at_unix: Some(created_at_unix),
+                payload: payload.clone(),
+                evidence_refs: vec![format!("agent-run:{run_id}"), format!("asset-job:{job_id}")],
+            },
+            created_at_unix,
+        )
+        .await?;
+    }
+    let asset_event_id = format!("asset-job:{job_id}:created");
+    pg_enqueue_domain_outbox(
+        &mut tx,
+        &asset_event_id,
+        "asset",
+        "asset_job",
+        job_id,
+        "asset.job.created",
+        &payload,
+        &asset_event_id,
+        created_at_unix,
+    )
+    .await
+    .map_err(|error| format!("Asset Job Outbox enqueue failed: {error}"))?;
+    let agent_event_id = format!("agent-run:{run_id}:asset-job:{action_key}");
+    pg_enqueue_domain_outbox(
+        &mut tx,
+        &agent_event_id,
+        "agent",
+        "agent_run",
+        run_id,
+        event_type,
+        &payload,
+        &agent_event_id,
+        created_at_unix,
+    )
+    .await
+    .map_err(|error| format!("Agent Run Asset Job Outbox enqueue failed: {error}"))?;
+
+    tx.commit().await.map_err(|error| format!("Agent Run Asset Job commit failed: {error}"))?;
+    Ok(serde_json::json!({
+        "job_id":job_id,
+        "asset_project_id":asset_project_id,
+        "job_type":job_type,
+        "status":"awaiting_approval",
+        "approval_required":true,
+        "duplicate":false,
+        "message":"The job is queued for explicit approval in Asset Workspace; no command has executed yet."
+    }))
+}
+
 pub async fn pg_create_asset_revision(
     pool: &PgPool,
     id: &str,
