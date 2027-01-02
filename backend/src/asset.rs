@@ -3798,6 +3798,34 @@ pub async fn report_asset_job_result_postgres(
         .ok_or_else(|| "ASSET_JOB_RESULT_NOT_FOUND: Running job not found for this agent".to_string())?;
     let parameters: Value = serde_json::from_str(&parameters_raw).unwrap_or_else(|_| json!({}));
     let cancelled = previous_status == "cancelled" || command.result.cancelled == Some(true);
+    let mut failure_feedback = command.failure_feedback.clone();
+    if !effective_job_result_success(&job_type, &command.result)
+        && !cancelled
+        && failure_feedback.is_none()
+    {
+        let mut parts = Vec::new();
+        if let Some(report) = command.result.quality_report.as_ref() {
+            parts.push(format!("Quality report: {}", report.to_string().chars().take(3000).collect::<String>()));
+        } else {
+            parts.push("Quality report is missing.".to_string());
+        }
+        if let Some(report) = command.result.glb_validation.as_ref() {
+            parts.push(format!("GLB validation: {}", report.to_string().chars().take(2000).collect::<String>()));
+        } else {
+            parts.push("GLB validation report is missing.".to_string());
+        }
+        if let Some(report) = command.result.verification_report.as_ref() {
+            parts.push(format!("Verification report: {}", report.to_string().chars().take(3000).collect::<String>()));
+        }
+        if let Some(report) = command.vision_report.as_ref() {
+            parts.push(format!("Vision QA report: {}", report.to_string().chars().take(5000).collect::<String>()));
+        }
+        if let Some(log) = command.result.log_tail.as_deref().filter(|value| !value.trim().is_empty()) {
+            parts.push(format!("Worker log tail: {}", log.chars().take(4000).collect::<String>()));
+        }
+        parts.push("Worker result did not satisfy the backend QA acceptance policy. Inspect the diagnostics and correct the asset before exporting.".to_string());
+        failure_feedback = Some(parts.join("\\n"));
+    }
     let effective_success = effective_job_result_success(&job_type, &command.result)
         && !command.quality_failed
         && !command.verification_failed
@@ -3860,7 +3888,7 @@ pub async fn report_asset_job_result_postgres(
         command.vision_report.as_ref(),
     );
     if !effective_success && !cancelled && reworkable && should_rework && attempt < 2 {
-        if let Some(feedback) = command.failure_feedback.as_deref().filter(|v| !v.trim().is_empty()) {
+        if let Some(feedback) = failure_feedback.as_deref().filter(|v| !v.trim().is_empty()) {
             let mut next_parameters = parameters.clone();
             next_parameters["_crai_rework_attempt"] = json!(attempt + 1);
             next_parameters["_crai_rework_of_job_id"] = json!(command.job_id);
