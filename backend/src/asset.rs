@@ -906,7 +906,7 @@ pub async fn request_game_project_directory_registration(
     let affected=if postgres_asset_enabled() {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
         sqlx::query("INSERT INTO agent.asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) SELECT $1,$2,id,'select_game_project_directory',$3,$4 FROM agent.asset_agents WHERE asset_project_id=$2 AND status IN ('paired','online') AND last_seen_unix >= $5 ORDER BY last_seen_unix DESC,id LIMIT 1")
-            .bind(&command_id).bind(&asset_project_id).bind(payload.to_string()).bind(timestamp).bind(timestamp.saturating_sub(30)).execute(pool).await
+            .bind(&command_id).bind(&asset_project_id).bind(sqlx::types::Json(payload.clone())).bind(timestamp).bind(timestamp.saturating_sub(30)).execute(pool).await
             .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.rows_affected()
     } else {
         state.agent_writer.execute("asset.request_game_project_directory_registration",vec![crate::sqlite_writer::WriteStatement::new(
