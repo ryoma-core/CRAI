@@ -1193,8 +1193,50 @@ pub async fn record_resource_sample(
             "Invalid resource telemetry sample",
         ));
     }
-    let id = Uuid::new_v4().to_string();
-    let now = now_unix();
+    let id=Uuid::new_v4().to_string();
+    let now=now_unix();
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.agent_task_dispatches WHERE project_id=$1 AND status IN ('claimed','running') AND lease_expires_at_unix >= $2")
+            .bind(&project_id).bind(now).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let planned:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.project_tasks WHERE project_id=$1 AND status='planned'")
+            .bind(&project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let mut sample=p.clone(); sample.active_jobs=Some(active); sample.agent_running=Some(active); sample.agent_queued=Some(planned);
+        let previous=sqlx::query("SELECT metrics_json,observed_at_unix FROM agent.engineering_resource_samples WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
+            .bind(&project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let previous_diagnosis=previous.as_ref().and_then(|r|{
+            let at:i64=r.get("observed_at_unix");
+            if now.saturating_sub(at)>120{return None;}
+            r.get::<Value,_>("metrics_json").get("diagnosis").cloned()
+        });
+        let previous_severity=previous_diagnosis.as_ref().and_then(|v|v.get("status").and_then(Value::as_str).map(str::to_owned));
+        let previous_components=previous_diagnosis.as_ref().and_then(|v|v.get("bottlenecks").and_then(Value::as_array))
+            .map(|items|items.iter().filter_map(|v|v.get("component").and_then(Value::as_str).map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default();
+        let diagnosis=apply_resource_hysteresis(previous_diagnosis.as_ref(),&sample,diagnose_resource_sample(&sample));
+        let current_severity=diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
+        let current_components=diagnosis.get("bottlenecks").and_then(Value::as_array)
+            .map(|items|items.iter().filter_map(|v|v.get("component").and_then(Value::as_str).map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default();
+        let changed=previous_severity.as_deref()!=Some(current_severity)||previous_components!=current_components;
+        if changed&&(current_severity!="normal"||matches!(previous_severity.as_deref(),Some("warning"|"critical"))){
+            let severity=match current_severity{"critical"=>"critical","warning"=>"warning",_=>"info"};
+            sqlx::query("INSERT INTO agent.engineering_observability_events(id,project_id,component,event_type,severity,details_json,created_at_unix) VALUES($1,$2,'resource_intelligence','bottleneck_state_changed',$3,$4,$5)")
+                .bind(Uuid::new_v4().to_string()).bind(&project_id).bind(severity)
+                .bind(json!({"previous_severity":previous_severity,"current_severity":current_severity,"previous_bottlenecks":previous_components,"current_bottlenecks":current_components,"diagnosis":diagnosis}))
+                .bind(now).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        }
+        let mut metrics=serde_json::to_value(&sample).map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if let Some(object)=metrics.as_object_mut(){object.insert("diagnosis".into(),diagnosis.clone());}
+        sqlx::query("INSERT INTO agent.engineering_resource_samples(id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,metrics_json,source,observed_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+            .bind(&id).bind(&project_id).bind(sample.cpu_percent).bind(sample.memory_percent).bind(sample.free_memory_mb)
+            .bind(sample.gpu_memory_percent).bind(sample.active_jobs.unwrap_or(0)).bind(&metrics).bind(sample.source.trim()).bind(now)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        sqlx::query("DELETE FROM agent.engineering_resource_samples WHERE project_id=$1 AND (observed_at_unix<$2 OR id NOT IN (SELECT id FROM agent.engineering_resource_samples WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1000))")
+            .bind(&project_id).bind(now.saturating_sub(7*24*60*60)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"id":id,"observed_at_unix":now,"diagnosis":diagnosis,"storage":"postgresql"})));
+    }
     let task_id = Uuid::new_v4().to_string();
     let created_at_unix_ms = now.saturating_mul(1000).max(1);
     let task = crate::task_protocol::TaskEnvelope {
