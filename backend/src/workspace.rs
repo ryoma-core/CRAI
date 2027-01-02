@@ -4764,13 +4764,19 @@ pub async fn create_patch_batch(
         }
     }
 
-    let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-        .bind(&project_id)
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
-    let root: Option<String> = project.get("root_path");
+    let root: Option<String> = if let Some(pools) = state.postgres.as_ref() {
+        sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
+            .bind(&project_id).fetch_optional(&pools.agent).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?
+    } else {
+        let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
+            .bind(&project_id).fetch_optional(&state.agent_db).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+        project.get("root_path")
+    };
+
     let root =
         root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
 
@@ -4881,42 +4887,39 @@ pub async fn create_patch_batch(
         impact_analysis,
         proposals,
     };
+    if let Some(pools) = state.postgres.as_ref() {
+        let mut tx = pools.agent.begin().await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let value = create_patch_batch_postgres_in_transaction(&mut *tx, &command).await
+            .map_err(|error| {
+                if error.contains("PATCH_BATCH_CONFLICT:") || error.contains("PATCH_BATCH_REJECTED_FINGERPRINT:") {
+                    api_error(StatusCode::CONFLICT, error)
+                } else {
+                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
+                }
+            })?;
+        tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        return Ok(Json(value));
+    }
     let replay_project_id = command.project_id.clone();
     let replay_action_key = command.agent_action_key.clone();
     let replay_idempotency_hash = command.idempotency_hash.clone();
     let task = workspace_writer_task("workspace.patch_batch.create");
-    let ticket = state
-        .agent_writer
-        .submit_patch_batch_create_task(&task, command)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let ticket = state.agent_writer.submit_patch_batch_create_task(&task, command)
+        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     match ticket.wait().await {
         Ok(result) => Ok(Json(workspace_writer_result(result)?)),
         Err(error) if error.contains("PATCH_BATCH_IDEMPOTENCY_REPLAY:") => {
-            if let (Some(key), Some(expected_hash)) = (
-                replay_action_key.as_deref(),
-                replay_idempotency_hash.as_deref(),
-            ) {
-                if let Some(existing) = existing_agent_patch_batch_response(
-                    &state,
-                    &replay_project_id,
-                    key,
-                    expected_hash,
-                )
-                .await?
-                {
+            if let (Some(key),Some(expected_hash))=(replay_action_key.as_deref(),replay_idempotency_hash.as_deref()) {
+                if let Some(existing)=existing_agent_patch_batch_response(&state,&replay_project_id,key,expected_hash).await? {
                     return Ok(Json(existing));
                 }
             }
-            Err(api_error(StatusCode::CONFLICT, error))
+            Err(api_error(StatusCode::CONFLICT,error))
         }
-        Err(error) if error.contains("PATCH_BATCH_REJECTED_FINGERPRINT:") => {
-            Err(api_error(StatusCode::CONFLICT, error))
-        }
-        Err(error) if error.contains("PATCH_BATCH_CONFLICT:") => {
-            Err(api_error(StatusCode::CONFLICT, error))
-        }
-        Err(error) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error)),
+        Err(error) if error.contains("PATCH_BATCH_REJECTED_FINGERPRINT:") || error.contains("PATCH_BATCH_CONFLICT:") =>
+            Err(api_error(StatusCode::CONFLICT,error)),
+        Err(error) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,error)),
     }
 }
 
