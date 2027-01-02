@@ -543,6 +543,7 @@ pub async fn persist_scan_report_postgres(
 /// Persist a scan through the Agent DB single-writer. The scan is first marked
 /// staging; bounded, idempotent batches populate its rows, and a final Writer
 /// transaction publishes it as complete. Readers never observe partial scans.
+#[cfg(test)]
 pub async fn persist_scan_report_queued(
     pool: &sqlx::SqlitePool,
     writer: &crate::sqlite_writer::SqliteWriteQueue,
@@ -840,7 +841,17 @@ pub async fn persist_scan_report_queued(
     Ok(())
 }
 
-/// Reclaim incomplete workspace scans left behind by a process crash.
+/// Reclaim incomplete PostgreSQL workspace scans left behind by a process crash.
+/// Child file/semantic rows are removed through their scan-generation foreign keys.
+pub async fn cleanup_incomplete_scans_postgres(pool:&sqlx::PgPool)->Result<u64,String>{
+    let result=sqlx::query(
+        "DELETE FROM agent.workspace_scan_runs WHERE persistence_status='staging'"
+    ).execute(pool).await.map_err(|error|format!("Reclaim incomplete PostgreSQL workspace scans: {error}"))?;
+    Ok(result.rows_affected())
+}
+
+#[cfg(test)]
+/// Legacy SQLite recovery adapter used only by tests.
 pub async fn cleanup_incomplete_scans_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
 ) -> Result<u64, String> {
