@@ -264,3 +264,19 @@ Domain checksum rows are now immutable per source revision: a checksum update mu
 The freeze operation locks the domain state row and rechecks the exact configured table set, row counts, per-table digests, source/import revision, and aggregate source/target digest before changing the state to `frozen`. Missing, extra, stale, or mismatched checksum rows block the freeze.
 
 Cutover approval repeats the frozen-state and exact table-set checks under the same domain-state lock. The requested rollback window must be at least the configured `minimum_rollback_seconds` and remain within the supported 1-hour to 30-day range. These checks do not automatically initiate a freeze or cutover; the existing explicit operator action is still required.
+
+
+### Architecture correction: PostgreSQL owns durable domain data; Elasticsearch is execution-scoped
+
+The durable Knowledge, Agent and Asset records are owned by PostgreSQL. The Knowledge source/version/artifact catalog, Agent lifecycle records and Asset lifecycle/artifact records must not be copied into long-lived Elasticsearch indexes as a second durable store.
+
+The Knowledge, Agent and Asset outbox consumers have been changed accordingly:
+- Knowledge events confirm that the referenced source version is durably present in the PostgreSQL Knowledge schema.
+- Agent lifecycle events remain in the PostgreSQL domain/outbox records. The explicit project archive upsert/delete events continue to perform their PostgreSQL User-domain side effect.
+- Asset lifecycle events remain in PostgreSQL and are no longer mirrored into a permanent Elasticsearch index.
+
+Elasticsearch is reserved for retrieval context staged for a specific execution. The existing execution-scoped workspace lease, workspace filters, response-delivery cleanup and TTL orphan reclamation remain the lifecycle boundary. Retrieval documents are removed when the execution is safely acknowledged and no active Agent task remains; TTL reclamation handles abandoned executions.
+
+Migration `0076_knowledge_outbox_postgres_confirmation.sql` rebinds pending outbox consumer contracts from the legacy Elasticsearch projection identities to PostgreSQL confirmation identities. Already processed events retain their historical consumer identity. The migration is required at startup (minimum migration version 76).
+
+This correction stops new permanent domain copies from being written to Elasticsearch. It does not yet purge historical legacy documents from Elasticsearch; that requires a separately controlled, record-kind-scoped cleanup after checking existing index contents and active readers. Do not delete whole indexes.
