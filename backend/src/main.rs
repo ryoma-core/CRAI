@@ -1742,22 +1742,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     workspace_manager.spawn_maintenance_worker();
 
-    let postgres_agent_writes_enabled = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    if postgres_agent_writes_enabled {
-        println!("CRAI Engineering Intelligence storage: PostgreSQL; SQLite schema initialization skipped.");
-    } else {
-        engineering_intelligence::initialize(&databases.agent).await?;
-    }
+    let agent_pool=postgres_pool.as_ref().ok_or_else(||{
+        std::io::Error::other("PostgreSQL Agent repository is required for production startup")
+    })?.agent.clone();
+    println!("CRAI Engineering Intelligence storage: PostgreSQL; legacy SQLite schema initialization disabled.");
     if postgres_pool.is_none() {
         } else {
         println!("CRAI Native Runtime Telemetry storage: PostgreSQL; SQLite telemetry schema initialization skipped.");
     }
     println!("CRAI Asset Research storage: PostgreSQL; SQLite schema initialization disabled.");
-    if !std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
-        knowledge_graph::initialize(&databases.agent).await?;
-        cognitive_memory::initialize(&databases.agent).await?;
-    }
+    println!("CRAI Knowledge Graph and Cognitive Memory storage: PostgreSQL; legacy SQLite schema initialization disabled.");
     println!("CRAI Navigation storage: PostgreSQL; SQLite Navigation schema initialization disabled.");
     println!("CRAI Working Memory storage: PostgreSQL; SQLite schema initialization disabled.");
     let cold_archive_root = cold_archive_root_dir();
