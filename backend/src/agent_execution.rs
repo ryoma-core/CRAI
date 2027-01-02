@@ -14421,38 +14421,17 @@ pub(crate) async fn request_agent_run_cancel_in_writer_transaction(
 }
 
 async fn request_agent_run_cancel_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: &str,
     run_id: &str,
     requested_at_unix: i64,
-) -> Result<bool, String> {
-    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    if postgres_agent_writes {
-        let pools = postgres.ok_or_else(|| "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
-        let (requested,_,_)=crate::postgres::pg_request_agent_run_cancel(&pools.agent,project_id,run_id,requested_at_unix).await?;
-        return Ok(requested);
-    }
-    let command = RequestAgentRunCancelCommand {
-        project_id: project_id.to_owned(),
-        run_id: run_id.to_owned(),
-        requested_at_unix,
-    };
-    let task = crate::workspace::workspace_writer_task("agent.run.cancel.request");
-    let ticket = writer
-        .submit_request_agent_run_cancel_task(&task, command)
-        .await?;
-    let result = ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Request Agent Run cancellation: {error}"))?;
-    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| format!("Decode Agent Run cancellation result: {error}"))?;
-    Ok(payload
-        .get("requested")
-        .and_then(Value::as_bool)
-        .unwrap_or(false))
+) -> Result<bool,String> {
+    let pools=postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for cancellation".to_owned())?;
+    let (requested,_,_)=crate::postgres::pg_request_agent_run_cancel(
+        &pools.agent,project_id,run_id,requested_at_unix
+    ).await?;
+    Ok(requested)
 }
 
 #[cfg(test)]
