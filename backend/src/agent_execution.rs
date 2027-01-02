@@ -16743,6 +16743,7 @@ mod tests {
         let selected = super::runtime_probe_candidates_queued(
             restarted_pool.clone(),
             &restarted_writer,
+            None,
             vec!["http://runtime-a".into(), "http://runtime-b".into()],
         )
         .await
@@ -16773,6 +16774,7 @@ mod tests {
         let competing_recovery = super::runtime_probe_candidates_queued(
             competing_pool.clone(),
             &competing_writer,
+            None,
             vec!["http://runtime-a".into()],
         )
         .await
