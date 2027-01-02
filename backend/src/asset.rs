@@ -3824,7 +3824,7 @@ pub async fn report_asset_job_result_postgres(
             parts.push(format!("Worker log tail: {}", log.chars().take(4000).collect::<String>()));
         }
         parts.push("Worker result did not satisfy the backend QA acceptance policy. Inspect the diagnostics and correct the asset before exporting.".to_string());
-        failure_feedback = Some(parts.join("\\n"));
+        failure_feedback = Some(parts.join("\n"));
     }
     let effective_success = effective_job_result_success(&job_type, &command.result)
         && !command.quality_failed
