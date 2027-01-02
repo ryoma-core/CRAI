@@ -4528,6 +4528,96 @@ struct DispatchActionRequest {
     idempotency_key: Option<String>,
 }
 
+async fn create_agent_run_asset_job_postgres(
+    state: &AppState,
+    project_id: &str,
+    run_id: &str,
+    action_key: &str,
+    job_type: &str,
+    title: &str,
+    brief: &str,
+    parameters: &Value,
+    policy_class: &str,
+    event_type: &str,
+) -> Result<Value, String> {
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| "PostgreSQL Agent repository is unavailable".to_owned())?
+        .agent;
+    let (_, pending_patch, _, _) =
+        crate::postgres::pg_agent_run_patch_state(pool, project_id, run_id).await?;
+    if pending_patch {
+        return Err(
+            "A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification."
+                .into(),
+        );
+    }
+    let linked_projects: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM agent.asset_projects
+         WHERE target_project_id=$1
+         ORDER BY updated_at_unix DESC,id
+         LIMIT 2"
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("Linked Asset Project lookup failed: {error}"))?;
+    let asset_project_id = match linked_projects.as_slice() {
+        [id] => id.clone(),
+        [] => return Err(
+            "No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first."
+                .into(),
+        ),
+        _ => return Err(
+            "Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Job."
+                .into(),
+        ),
+    };
+    let directory_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent.asset_directories WHERE asset_project_id=$1"
+    )
+    .bind(&asset_project_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| format!("Asset Project directory lookup failed: {error}"))?;
+    if directory_count == 0 {
+        return Err(
+            "Register a local Asset Project directory before requesting an Asset Job".into(),
+        );
+    }
+    agent_control::require_permission(state, project_id, "workspace.write", "project")
+        .await
+        .map_err(|(_, Json(error))| {
+            error
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("workspace.write permission is required to create an Asset Job")
+                .to_owned()
+        })?;
+    crate::cross_system_ledger::global_policy::evaluate_job_creation(
+        policy_class,
+        job_type,
+        true,
+        brief.len().saturating_add(parameters.to_string().len()),
+    )?;
+    crate::postgres::pg_create_agent_run_asset_job(
+        pool,
+        project_id,
+        run_id,
+        action_key,
+        &asset_project_id,
+        &Uuid::new_v4().to_string(),
+        job_type,
+        title,
+        brief,
+        parameters,
+        event_type,
+        now_unix(),
+    )
+    .await
+}
+
 async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String> {
     let DispatchActionRequest {
         state,
@@ -4695,144 +4785,20 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
             title,
             brief,
         } => {
-            let action_key = idempotency_key
-                .as_deref()
-                .ok_or_else(|| {
-                    "Toolchain Job requests require a stable Agent Action idempotency key"
-                        .to_string()
-                })?
-                .to_string();
-            let mut existing_connection = state
-                .agent_db
-                .acquire()
-                .await
-                .map_err(|error| error.to_string())?;
-            let existing = sqlx::query(
-                "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
-                 WHERE project_id=? AND run_id=? AND action_key=?",
-            )
-            .bind(project_id.clone())
-            .bind(run_id.clone())
-            .bind(action_key.clone())
-            .fetch_optional(&mut *existing_connection)
-            .await
-            .map_err(|error| error.to_string())?;
-            drop(existing_connection);
-            if let Some(existing) = existing {
-                let job_id: String = existing.get("job_id");
-                let asset_project_id: String = existing.get("asset_project_id");
-                let mut existing_job_connection = state
-                    .agent_db
-                    .acquire()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let row = sqlx::query(
-                    "SELECT status,job_type,result_json FROM asset_jobs
-                     WHERE id=? AND asset_project_id=?",
-                )
-                .bind(job_id.clone())
-                .bind(asset_project_id.clone())
-                .fetch_optional(&mut *existing_job_connection)
-                .await
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "Previously requested Toolchain Job no longer exists".to_string())?;
-                drop(existing_job_connection);
-                let status: String = row.get("status");
-                let job_type: String = row.get("job_type");
-                let raw_result: Option<String> = row.get("result_json");
-                let job_result = raw_result
-                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                    .unwrap_or(Value::Null);
-                let terminal = matches!(status.as_str(), "succeeded" | "failed" | "cancelled");
-                let mut output = json!({
-                    "job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type.clone(),
-                    "status":status.clone(),"approval_required":!terminal,
-                    "message":if terminal {"The previously requested Toolchain Job has completed."} else {"The previously requested Toolchain Job is still awaiting approval or execution."}
-                });
-                if terminal {
-                    output["toolchain_execution"] = json!({
-                        "status":status.clone(),"job_type":job_type.clone(),
-                        "success":status=="succeeded",
-                        "exit_code":job_result.get("exit_code"),
-                        "log_tail":job_result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
-                        "error":job_result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
-                        "output_files":job_result.get("output_files")
-                    });
-                }
-                return Ok(output);
-            }
-
-            let (_, pending_patch, _, _) =
-                agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
-                    .await?;
-            if pending_patch {
-                return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
-            }
-            let mut linked_projects_connection = state
-                .agent_db
-                .acquire()
-                .await
-                .map_err(|error| error.to_string())?;
-            let linked_projects: Vec<String> = sqlx::query_scalar(
-                "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
-            ).bind(project_id.clone()).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
-            drop(linked_projects_connection);
-            let asset_project_id = match linked_projects.as_slice() {
-                [id] => id.clone(),
-                [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
-                _ => return Err("Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Toolchain Job.".into()),
-            };
-            let mut directory_connection = state
-                .agent_db
-                .acquire()
-                .await
-                .map_err(|error| error.to_string())?;
-            let directory_count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?",
-            )
-            .bind(asset_project_id.clone())
-            .fetch_one(&mut *directory_connection)
-            .await
-            .map_err(|error| error.to_string())?;
-            drop(directory_connection);
-            if directory_count == 0 {
-                return Err(
-                    "Register a local Asset Project directory before requesting a Toolchain Job"
-                        .into(),
-                );
-            }
-            agent_control::require_permission(&state, &project_id, "workspace.write", "project")
-                .await
-                .map_err(|(_, Json(error))| {
-                    error
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or(
-                            "workspace.write permission is required to create a Toolchain Job",
-                        )
-                        .to_string()
-                })?;
-            crate::cross_system_ledger::global_policy::evaluate_job_creation(
-                "toolchain",
+            let action_key = idempotency_key.as_deref().ok_or_else(|| {
+                "Toolchain Job requests require a stable Agent Action idempotency key".to_owned()
+            })?;
+            create_agent_run_asset_job_postgres(
+                &state,
+                &project_id,
+                &run_id,
+                action_key,
                 &job_type,
-                true,
-                brief.len(),
-            )?;
-            create_agent_run_asset_job_queued(
-                &state.agent_writer,
-                CreateAgentRunAssetJobCommand {
-                    project_id: project_id.clone(),
-                    run_id: run_id.clone(),
-                    action_key,
-                    asset_project_id,
-                    job_type,
-                    title,
-                    brief,
-                    parameters_json: json!({}).to_string(),
-                    event_type: "agent.toolchain_job.requested".to_owned(),
-                    job_id: Uuid::new_v4().to_string(),
-                    created_at_unix: now_unix(),
-                },
+                &title,
+                &brief,
+                &json!({}),
+                "toolchain",
+                "agent.toolchain_job.requested",
             )
             .await
         }
@@ -4842,141 +4808,20 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
             brief,
             parameters,
         } => {
-            let action_key = idempotency_key
-                .as_deref()
-                .ok_or_else(|| {
-                    "Asset Job requests require a stable Agent Action idempotency key".to_string()
-                })?
-                .to_string();
-            let mut existing_connection = state
-                .agent_db
-                .acquire()
-                .await
-                .map_err(|error| error.to_string())?;
-            let existing = sqlx::query(
-                "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
-                 WHERE project_id=? AND run_id=? AND action_key=?",
-            )
-            .bind(project_id.clone())
-            .bind(run_id.clone())
-            .bind(action_key.clone())
-            .fetch_optional(&mut *existing_connection)
-            .await
-            .map_err(|error| error.to_string())?;
-            drop(existing_connection);
-            if let Some(existing) = existing {
-                let job_id: String = existing.get("job_id");
-                let asset_project_id: String = existing.get("asset_project_id");
-                let mut existing_job_connection = state
-                    .agent_db
-                    .acquire()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let row = sqlx::query(
-                    "SELECT status,job_type,result_json FROM asset_jobs
-                     WHERE id=? AND asset_project_id=?",
-                )
-                .bind(job_id.clone())
-                .bind(asset_project_id.clone())
-                .fetch_optional(&mut *existing_job_connection)
-                .await
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "Previously requested Asset Job no longer exists".to_string())?;
-                drop(existing_job_connection);
-                let status: String = row.get("status");
-                let job_type: String = row.get("job_type");
-                let raw_result: Option<String> = row.get("result_json");
-                let job_result = raw_result
-                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                    .unwrap_or(Value::Null);
-                let terminal = matches!(status.as_str(), "succeeded" | "failed" | "cancelled");
-                let mut output = json!({
-                    "job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type.clone(),
-                    "status":status.clone(),"approval_required":!terminal,
-                    "message":if terminal {"The previously requested Asset Job has completed."} else {"The previously requested Asset Job is still awaiting approval or execution."}
-                });
-                if terminal {
-                    output["asset_execution"] = json!({
-                        "status":status.clone(),"job_type":job_type.clone(),
-                        "success":status=="succeeded",
-                        "exit_code":job_result.get("exit_code"),
-                        "log_tail":job_result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
-                        "error":job_result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
-                        "output_files":job_result.get("output_files")
-                    });
-                }
-                return Ok(output);
-            }
-
-            let (_, pending_patch, _, _) =
-                agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
-                    .await?;
-            if pending_patch {
-                return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
-            }
-            let mut linked_projects_connection = state
-                .agent_db
-                .acquire()
-                .await
-                .map_err(|error| error.to_string())?;
-            let linked_projects: Vec<String> = sqlx::query_scalar(
-                "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
-            ).bind(project_id.clone()).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
-            drop(linked_projects_connection);
-            let asset_project_id = match linked_projects.as_slice() {
-                [id] => id.clone(),
-                [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
-                _ => return Err("Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Asset Job.".into()),
-            };
-            let mut directory_connection = state
-                .agent_db
-                .acquire()
-                .await
-                .map_err(|error| error.to_string())?;
-            let directory_count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?",
-            )
-            .bind(asset_project_id.clone())
-            .fetch_one(&mut *directory_connection)
-            .await
-            .map_err(|error| error.to_string())?;
-            drop(directory_connection);
-            if directory_count == 0 {
-                return Err(
-                    "Register a local Asset Project directory before requesting a Asset Job".into(),
-                );
-            }
-            agent_control::require_permission(&state, &project_id, "workspace.write", "project")
-                .await
-                .map_err(|(_, Json(error))| {
-                    error
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("workspace.write permission is required to create a Asset Job")
-                        .to_string()
-                })?;
-            crate::cross_system_ledger::global_policy::evaluate_job_creation(
-                "asset",
+            let action_key = idempotency_key.as_deref().ok_or_else(|| {
+                "Asset Job requests require a stable Agent Action idempotency key".to_owned()
+            })?;
+            create_agent_run_asset_job_postgres(
+                &state,
+                &project_id,
+                &run_id,
+                action_key,
                 &job_type,
-                true,
-                parameters.to_string().len(),
-            )?;
-            create_agent_run_asset_job_queued(
-                &state.agent_writer,
-                CreateAgentRunAssetJobCommand {
-                    project_id: project_id.clone(),
-                    run_id: run_id.clone(),
-                    action_key,
-                    asset_project_id,
-                    job_type,
-                    title,
-                    brief,
-                    parameters_json: serde_json::to_string(&parameters)
-                        .map_err(|error| error.to_string())?,
-                    event_type: "agent.asset_job.requested".to_owned(),
-                    job_id: Uuid::new_v4().to_string(),
-                    created_at_unix: now_unix(),
-                },
+                &title,
+                &brief,
+                &parameters,
+                "asset",
+                "agent.asset_job.requested",
             )
             .await
         }
