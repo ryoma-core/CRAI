@@ -982,6 +982,55 @@ pub struct PatchBatchRollbackCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatePatchBatchEdit {
+    pub expected_text: String,
+    pub replacement: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatePatchBatchFile {
+    pub path: String,
+    pub expected_sha256: Option<String>,
+    pub proposed_content: Option<String>,
+    pub edits: Option<Vec<CreatePatchBatchEdit>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreatePatchBatch {
+    pub title: String,
+    pub task_id: Option<String>,
+    pub agent_action_key: Option<String>,
+    pub files: Vec<CreatePatchBatchFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchBatchProposalRecord {
+    pub id: String,
+    pub ordinal: usize,
+    pub path: String,
+    pub expected_sha256: String,
+    pub proposed_sha256: String,
+    pub original_content: String,
+    pub proposed_content: String,
+    pub unified_diff: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchBatchCreateCommand {
+    pub batch_id: String,
+    pub project_id: String,
+    pub task_id: Option<String>,
+    pub title: String,
+    pub file_count: usize,
+    pub total_bytes: usize,
+    pub agent_action_key: Option<String>,
+    pub idempotency_hash: Option<String>,
+    pub impact_analysis: Value,
+    pub proposals: Vec<PatchBatchProposalRecord>,
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatchBatchApproveCommand {
     pub project_id: String,
     pub batch_id: String,
@@ -3794,6 +3843,113 @@ pub async fn create_patch_batch_in_transaction(
         "applied":false,
         "idempotent_replay":false
     }))
+}
+
+
+fn patch_batch_idempotency_hash(
+    title: &str,
+    task_id: Option<&str>,
+    files: &[CreatePatchBatchFile],
+) -> Result<String, String> {
+    let canonical = serde_json::to_vec(&(title.trim(), task_id, files))
+        .map_err(|error| format!("Patch Batch idempotency payload serialization failed: {error}"))?;
+    Ok(hex::encode(sha2::Sha256::digest(canonical)))
+}
+
+fn apply_exact_text_edits(
+    source: &str,
+    edits: &[CreatePatchBatchEdit],
+) -> Result<String, String> {
+    let mut ranges = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let mut matches = source.match_indices(&edit.expected_text);
+        let Some((start, _)) = matches.next() else {
+            return Err("Exact text edit target was not found".into());
+        };
+        if matches.next().is_some() {
+            return Err("Exact text edit target is ambiguous; expected text must occur once".into());
+        }
+        ranges.push((start, start + edit.expected_text.len(), edit.replacement.as_str()));
+    }
+    ranges.sort_by_key(|(start, _, _)| *start);
+    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err("Exact text edits overlap".into());
+    }
+    let mut result = source.to_owned();
+    for (start, end, replacement) in ranges.into_iter().rev() {
+        result.replace_range(start..end, replacement);
+    }
+    Ok(result)
+}
+
+async fn existing_agent_patch_batch_response(
+    state: &Arc<AppState>,
+    project_id: &str,
+    action_key: &str,
+    expected_hash: &str,
+) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Patch Batch repository is unavailable"))?
+        .agent;
+    let batch = sqlx::query(
+        "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_hash,impact_analysis_json
+         FROM agent.project_patch_batches
+         WHERE project_id=$1 AND agent_action_key=$2",
+    )
+    .bind(project_id)
+    .bind(action_key)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let Some(batch) = batch else {
+        return Ok(None);
+    };
+    let existing_hash: Option<String> = batch.get("agent_action_hash");
+    if existing_hash.as_deref() != Some(expected_hash) {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "PATCH_BATCH_IDEMPOTENCY_CONFLICT: action key was already used with different patch content",
+        ));
+    }
+    let batch_id: String = batch.get("id");
+    let rows = sqlx::query(
+        "SELECT proposal.id AS patch_id,proposal.path,proposal.expected_sha256,
+                proposal.proposed_sha256,proposal.unified_diff
+         FROM agent.project_patch_batch_items item
+         JOIN agent.project_patch_proposals proposal ON proposal.id=item.proposal_id
+         WHERE item.batch_id=$1 ORDER BY item.ordinal",
+    )
+    .bind(&batch_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let files: Vec<Value> = rows
+        .into_iter()
+        .map(|row| json!({
+            "patch_id":row.get::<String,_>("patch_id"),
+            "path":row.get::<String,_>("path"),
+            "expected_sha256":row.get::<String,_>("expected_sha256"),
+            "proposed_sha256":row.get::<String,_>("proposed_sha256"),
+            "unified_diff":row.get::<String,_>("unified_diff")
+        }))
+        .collect();
+    Ok(Some(json!({
+        "batch_id":batch_id,
+        "project_id":project_id,
+        "task_id":batch.get::<Option<String>,_>("task_id"),
+        "title":batch.get::<String,_>("title"),
+        "status":batch.get::<String,_>("status"),
+        "file_count":batch.get::<i32,_>("file_count"),
+        "total_bytes":batch.get::<i64,_>("total_bytes"),
+        "files":files,
+        "impact_analysis":batch.get::<Value,_>("impact_analysis_json"),
+        "audit_recorded":true,
+        "approval_required":true,
+        "applied":false,
+        "idempotent_replay":true
+    })))
 }
 
 pub async fn create_patch_batch(
