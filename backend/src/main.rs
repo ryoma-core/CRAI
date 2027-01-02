@@ -61,6 +61,7 @@ mod navigation;
 mod patch_engine;
 mod pipeline;
 mod postgres;
+mod postgres_integrity;
 mod program_analysis;
 mod project_evidence;
 mod project_trace;
@@ -1179,7 +1180,7 @@ async fn append_ledger_event_postgres(
         .as_secs().min(i64::MAX as u64) as i64;
     let mut tx=pool.begin().await.map_err(|error|format!("Cross-system ledger transaction could not start: {error}"))?;
     let result=postgres_integrity::append_cross_system_event(
-        &mut tx,project_id,event,received_at_unix
+        &mut *tx,project_id,event,received_at_unix
     ).await?;
     tx.commit().await.map_err(|error|format!("Cross-system ledger transaction commit failed: {error}"))?;
     Ok(result)
