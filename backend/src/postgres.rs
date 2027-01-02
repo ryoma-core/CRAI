@@ -347,7 +347,6 @@ pub async fn pg_enqueue_domain_outbox(
     Ok(inserted)
 }
 
-
 /// Enqueue an outbox event on an already transaction-scoped PostgreSQL connection.
 /// The caller owns the transaction and must commit or roll it back together with
 /// the aggregate mutation and audit append.

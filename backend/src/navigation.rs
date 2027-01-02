@@ -1767,7 +1767,12 @@ pub async fn search_knowledge_chunk_refs_for_state(
     let pool = &state
         .postgres
         .as_ref()
-        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Navigation storage is required"))?
+        .ok_or_else(|| {
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Navigation storage is required",
+            )
+        })?
         .agent;
     crate::postgres::pg_search_knowledge_chunk_refs(pool, queries, category, limit).await
 }
@@ -1780,7 +1785,12 @@ pub async fn load_knowledge_chunk_batch_for_state(
     let pool = &state
         .postgres
         .as_ref()
-        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Navigation storage is required"))?
+        .ok_or_else(|| {
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Navigation storage is required",
+            )
+        })?
         .agent;
     load_knowledge_chunk_batch_bounded_postgres(pool, &state.knowledge_root, refs, max_source_bytes)
         .await
@@ -2376,7 +2386,12 @@ pub async fn search(
         &state
             .postgres
             .as_ref()
-            .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Navigation storage is required"))?
+            .ok_or_else(|| {
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Navigation storage is required",
+                )
+            })?
             .agent,
         &trace_id,
         query,
@@ -3176,7 +3191,12 @@ pub async fn search_workspace(
         &state
             .postgres
             .as_ref()
-            .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Navigation storage is required"))?
+            .ok_or_else(|| {
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Navigation storage is required",
+                )
+            })?
             .agent,
         &trace_id,
         query,

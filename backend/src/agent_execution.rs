@@ -14948,12 +14948,8 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         )
         .await?;
     }
-    require_execution_stage_budget(
-        state.postgres.as_ref(),
-        project_id.clone(),
-        run_id.clone(),
-    )
-    .await?;
+    require_execution_stage_budget(state.postgres.as_ref(), project_id.clone(), run_id.clone())
+        .await?;
     update_agent_round_progress_queued(
         &state.agent_writer,
         state.postgres.as_ref(),
