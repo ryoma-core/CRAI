@@ -4010,25 +4010,30 @@ pub async fn list_ready_project_tasks(
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let rows = sqlx::query(
-        "SELECT id, title, status, details_json FROM project_tasks WHERE project_id = ?",
-    )
-    .bind(&project_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut states = std::collections::BTreeMap::<String, String>::new();
     let mut tasks = Vec::new();
-    for row in rows {
-        let id: String = row.get("id");
-        let title: String = row.get("title");
-        let status: String = row.get("status");
-        let raw: Option<String> = row.get("details_json");
-        let details = raw
-            .and_then(|value| serde_json::from_str::<Value>(&value).ok())
-            .unwrap_or_else(|| json!({}));
-        states.insert(id.clone(), status.clone());
-        tasks.push((id, title, status, details));
+    if let Some(pools)=state.postgres.as_ref() {
+        let rows=sqlx::query(
+            "SELECT id,title,status,details_json FROM agent.project_tasks WHERE project_id=$1"
+        ).bind(&project_id).fetch_all(&pools.agent).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        for row in rows {
+            let id:String=row.get("id"); let title:String=row.get("title"); let status:String=row.get("status");
+            let details=row.get::<Option<Value>,_>("details_json").filter(Value::is_object).unwrap_or_else(||json!({}));
+            states.insert(id.clone(),status.clone()); tasks.push((id,title,status,details));
+        }
+    } else {
+        let rows=sqlx::query(
+            "SELECT id,title,status,details_json FROM project_tasks WHERE project_id=?"
+        ).bind(&project_id).fetch_all(&state.agent_db).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        for row in rows {
+            let id:String=row.get("id"); let title:String=row.get("title"); let status:String=row.get("status");
+            let details=row.get::<Option<String>,_>("details_json")
+                .and_then(|raw|serde_json::from_str::<Value>(&raw).ok())
+                .filter(Value::is_object).unwrap_or_else(||json!({}));
+            states.insert(id.clone(),status.clone()); tasks.push((id,title,status,details));
+        }
     }
 
     let mut ready = Vec::new();
