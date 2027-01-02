@@ -11,7 +11,7 @@ fn sha256_json(value: &Value) -> String {
     hex::encode(Sha256::digest(value.to_string().as_bytes()))
 }
 
-fn event_hash(
+pub(crate) fn event_hash(
     id: &str,
     project_id: &str,
     source: &str,
@@ -162,7 +162,7 @@ pub async fn append_cross_system_event(
         "causation_id":causation_id,"idempotent_replay":false}))
 }
 
-fn audit_hash(
+pub(crate) fn audit_hash(
     id: &str, project_id: &str, event_type: &str, resource_id: Option<&str>,
     actor: &str, previous_hash: Option<&str>, created_at_unix: i64, details_json: &str
 ) -> String {
@@ -205,4 +205,151 @@ pub async fn append_project_audit(
         .bind(details_json).bind(previous_hash).bind(hash).bind(created_at_unix)
         .execute(&mut *conn).await.map_err(|e| format!("Project audit insert failed: {e}"))?;
     Ok(())
+}
+
+
+/// Rebuild and verify both PostgreSQL per-project hash chains in one repeatable
+/// snapshot, then persist a deterministic projection checkpoint.
+pub async fn rebuild_project_projection(
+    pool: &sqlx::PgPool,
+    project_id: &str,
+    now_unix: i64,
+) -> Result<Value, String> {
+    use sqlx::Row;
+    if project_id.trim().is_empty() || project_id.len() > 256 || now_unix < 0 {
+        return Err("Invalid project projection identity or timestamp".into());
+    }
+    let mut tx = pool.begin().await.map_err(|e| format!("Projection transaction start failed: {e}"))?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx).await.map_err(|e| format!("Projection snapshot setup failed: {e}"))?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("project-projection:{project_id}"))
+        .execute(&mut *tx).await.map_err(|e| format!("Projection lock failed: {e}"))?;
+
+    let events = sqlx::query(
+        "SELECT ledger_sequence,id,source,event_type,external_event_id,correlation_id,actor,
+                occurred_at_unix,payload_sha256,
+                COALESCE(payload_canonical_json,payload_json::text) AS payload_canonical_json,
+                COALESCE(evidence_refs_canonical_json,evidence_refs_json::text) AS evidence_refs_canonical_json,
+                previous_hash,event_hash,received_at_unix
+         FROM runtime.cross_system_events WHERE project_id=$1 ORDER BY ledger_sequence ASC"
+    ).bind(project_id).fetch_all(&mut *tx).await
+        .map_err(|e| format!("Cross-system ledger scan failed: {e}"))?;
+
+    let mut previous: Option<String> = None;
+    let mut source_counts = std::collections::BTreeMap::<String,u64>::new();
+    let mut type_counts = std::collections::BTreeMap::<String,u64>::new();
+    let mut errors = Vec::<Value>::new();
+    let mut last_sequence = 0i64;
+    for row in &events {
+        let sequence: i64 = row.get("ledger_sequence");
+        let id: String = row.get("id");
+        let source: String = row.get("source");
+        let event_type: String = row.get("event_type");
+        let external_id: String = row.get("external_event_id");
+        let correlation: Option<String> = row.get("correlation_id");
+        let actor: String = row.get("actor");
+        let occurred: i64 = row.get("occurred_at_unix");
+        let payload: String = row.get("payload_canonical_json");
+        let evidence: String = row.get("evidence_refs_canonical_json");
+        let stored_previous: Option<String> = row.get("previous_hash");
+        let stored_hash: String = row.get("event_hash");
+        let received: i64 = row.get("received_at_unix");
+        let digest: String = hex::encode(Sha256::digest(json!([payload,evidence]).to_string().as_bytes()));
+        let expected_hash = event_hash(&id,project_id,&source,&event_type,&external_id,
+            correlation.as_deref(),&actor,occurred,&payload,&evidence,previous.as_deref(),received);
+        if stored_previous != previous {
+            errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"previous_hash_mismatch"}));
+        }
+        let stored_digest: String = row.get("payload_sha256");
+        if stored_digest != digest {
+            errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"payload_sha256_mismatch"}));
+        }
+        if stored_hash != expected_hash {
+            errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
+        }
+        previous = Some(stored_hash);
+        *source_counts.entry(source).or_default() += 1;
+        *type_counts.entry(event_type).or_default() += 1;
+        last_sequence = sequence;
+        if errors.len() >= 100 { break; }
+    }
+    let cross_count = events.len() as u64;
+    let cross_head = previous.clone();
+
+    let audits = sqlx::query(
+        "SELECT ledger_sequence,id,event_type,resource_id,actor,
+                COALESCE(details_canonical_json,details_json::text) AS details_canonical_json,
+                previous_hash,event_hash,created_at_unix
+         FROM runtime.project_execution_audit WHERE project_id=$1 ORDER BY ledger_sequence ASC"
+    ).bind(project_id).fetch_all(&mut *tx).await
+        .map_err(|e| format!("Project audit scan failed: {e}"))?;
+    let mut audit_previous: Option<String> = None;
+    let mut audit_last_sequence = 0i64;
+    for row in &audits {
+        let sequence: i64 = row.get("ledger_sequence");
+        let id: String = row.get("id");
+        let event_type: String = row.get("event_type");
+        let resource_id: Option<String> = row.get("resource_id");
+        let actor: String = row.get("actor");
+        let details: String = row.get("details_canonical_json");
+        let stored_previous: Option<String> = row.get("previous_hash");
+        let stored_hash: String = row.get("event_hash");
+        let created: i64 = row.get("created_at_unix");
+        let expected_hash = audit_hash(&id,project_id,&event_type,resource_id.as_deref(),
+            &actor,audit_previous.as_deref(),created,&details);
+        if stored_previous != audit_previous {
+            errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"previous_hash_mismatch"}));
+        }
+        if stored_hash != expected_hash {
+            errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
+        }
+        audit_previous = Some(stored_hash);
+        audit_last_sequence = sequence;
+        if errors.len() >= 100 { break; }
+    }
+    let audit_count = audits.len() as u64;
+    let verified = errors.is_empty();
+    let summary = json!({
+        "schema_version":2,"project_id":project_id,
+        "last_ledger_sequence":last_sequence,"head_hash":cross_head,
+        "source_counts":source_counts,"event_type_counts":type_counts,
+        "event_count":cross_count,"audit_last_ledger_sequence":audit_last_sequence,
+        "audit_head_hash":audit_previous,"audit_event_count":audit_count,
+        "verification_status":if verified {"verified"} else {"failed"},
+        "verification_errors":errors
+    });
+    let checkpoint_hash = hex::encode(Sha256::digest(summary.to_string().as_bytes()));
+    sqlx::query(
+        "INSERT INTO runtime.cross_system_projection_checkpoints(
+            project_id,schema_version,last_ledger_sequence,head_hash,source_counts_json,
+            event_type_counts_json,event_count,audit_last_ledger_sequence,audit_head_hash,
+            audit_event_count,checkpoint_hash,verification_status,verification_errors,updated_at_unix
+         ) VALUES($1,2,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8,$9,$10,$11,$12::jsonb,$13)
+         ON CONFLICT(project_id) DO UPDATE SET schema_version=EXCLUDED.schema_version,
+            last_ledger_sequence=EXCLUDED.last_ledger_sequence,head_hash=EXCLUDED.head_hash,
+            source_counts_json=EXCLUDED.source_counts_json,event_type_counts_json=EXCLUDED.event_type_counts_json,
+            event_count=EXCLUDED.event_count,audit_last_ledger_sequence=EXCLUDED.audit_last_ledger_sequence,
+            audit_head_hash=EXCLUDED.audit_head_hash,audit_event_count=EXCLUDED.audit_event_count,
+            checkpoint_hash=EXCLUDED.checkpoint_hash,verification_status=EXCLUDED.verification_status,
+            verification_errors=EXCLUDED.verification_errors,updated_at_unix=EXCLUDED.updated_at_unix"
+    ).bind(project_id).bind(last_sequence).bind(cross_head)
+        .bind(serde_json::to_string(&source_counts).map_err(|e|e.to_string())?)
+        .bind(serde_json::to_string(&type_counts).map_err(|e|e.to_string())?)
+        .bind(cross_count as i64).bind(audit_last_sequence).bind(audit_previous)
+        .bind(audit_count as i64).bind(&checkpoint_hash)
+        .bind(if verified {"verified"} else {"failed"})
+        .bind(serde_json::to_string(&errors).map_err(|e|e.to_string())?)
+        .bind(now_unix).execute(&mut *tx).await
+        .map_err(|e| format!("Projection checkpoint write failed: {e}"))?;
+    tx.commit().await.map_err(|e| format!("Projection checkpoint commit failed: {e}"))?;
+    Ok(json!({
+        "project_id":project_id,"status":if verified {"verified"} else {"integrity_failed"},
+        "mode":"postgresql_repeatable_read_full_hash_chain_verification",
+        "processed_events":cross_count,"last_ledger_sequence":last_sequence,
+        "head_hash":cross_head,"source_counts":source_counts,"event_type_counts":type_counts,
+        "audit_events":audit_count,"audit_last_ledger_sequence":audit_last_sequence,
+        "audit_head_hash":audit_previous,"checkpoint_hash":checkpoint_hash,
+        "verification_errors":errors,"ledger_mutated":false
+    }))
 }
