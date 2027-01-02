@@ -9881,6 +9881,7 @@ async fn run_additional_action_cycles(
         if next_actions.is_empty() {
             persist_run_feedback_queued(
                 &state.agent_writer,
+                    state.postgres.as_ref(),
                 project_id.clone(),
                 run_id.clone(),
                 feedback.clone(),
@@ -9893,6 +9894,7 @@ async fn run_additional_action_cycles(
             *deferred_actions = true;
             persist_run_feedback_queued(
                 &state.agent_writer,
+                    state.postgres.as_ref(),
                 project_id.clone(),
                 run_id.clone(),
                 feedback.clone(),
@@ -10095,6 +10097,7 @@ async fn run_additional_action_cycles(
         ));
         persist_run_feedback_queued(
             &state.agent_writer,
+                state.postgres.as_ref(),
             project_id.clone(),
             run_id.clone(),
             feedback.clone(),
@@ -11817,10 +11820,25 @@ pub(crate) async fn persist_agent_run_feedback_in_writer_transaction(
 
 async fn persist_run_feedback_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
     tool_feedback: String,
 ) -> Result<(), String> {
+    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_agent_writes {
+        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for feedback persistence".to_owned())?.agent;
+        let updated=sqlx::query(
+            "UPDATE agent.agent_runs SET tool_feedback_text=$3,updated_at_unix=$4
+             WHERE id=$1 AND project_id=$2 AND status='running'"
+        ).bind(&run_id).bind(&project_id).bind(&tool_feedback).bind(now_unix())
+         .execute(pool).await.map_err(|e|format!("Persist PostgreSQL Agent Run feedback: {e}"))?;
+        if updated.rows_affected()!=1 {
+            return Err("Agent Run stopped accepting PostgreSQL tool feedback".into());
+        }
+        return Ok(());
+    }
     let command = PersistAgentRunFeedbackCommand {
         project_id,
         run_id,
@@ -13092,6 +13110,7 @@ pub async fn process_chat_response(
                 if next_actions.is_empty() {
                     if let Err(error) = persist_run_feedback_queued(
                         &state.agent_writer,
+                            state.postgres.as_ref(),
                         project_id.clone(),
                         run_id.clone(),
                         analysis.clone(),
@@ -13110,6 +13129,7 @@ pub async fn process_chat_response(
                 } else if !action_budget_allows(actions.len(), next_actions.len()) {
                     if let Err(error) = persist_run_feedback_queued(
                         &state.agent_writer,
+                            state.postgres.as_ref(),
                         project_id.clone(),
                         run_id.clone(),
                         analysis.clone(),
@@ -15560,6 +15580,7 @@ pub(crate) async fn resume_run_impl(
                     }
                     if let Err(error) = persist_run_feedback_queued(
                         &state.agent_writer,
+                            state.postgres.as_ref(),
                         project_id.to_owned(),
                         run_id.to_owned(),
                         analysis.to_owned(),
@@ -15695,6 +15716,7 @@ pub(crate) async fn resume_run_impl(
                         if next_actions.is_empty() {
                             if let Err(error) = persist_run_feedback_queued(
                                 &state.agent_writer,
+                            state.postgres.as_ref(),
                                 project_id.clone(),
                                 run_id.clone(),
                                 analysis.clone(),
@@ -15772,6 +15794,7 @@ pub(crate) async fn resume_run_impl(
                             deferred_actions = true;
                             if let Err(error) = persist_run_feedback_queued(
                                 &state.agent_writer,
+                            state.postgres.as_ref(),
                                 project_id.clone(),
                                 run_id.clone(),
                                 analysis.clone(),
