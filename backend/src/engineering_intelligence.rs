@@ -3078,147 +3078,87 @@ pub(crate) struct AgentRuntimeEventInput {
 }
 
 pub async fn record_agent_runtime_event(
-    pool:SqlitePool,
-    writer:&crate::sqlite_writer::SqliteWriteQueue,
+    _pool:SqlitePool,
+    _writer:&crate::sqlite_writer::SqliteWriteQueue,
     postgres:Option<&crate::postgres::PostgresPools>,
     input:AgentRuntimeEventInput,
 )->Result<(),String>{
-    let AgentRuntimeEventInput {
-        project_id,
-        run_id,
-        task_id,
-        role,
-        event_type,
-        severity,
-        duration_ms,
-        details,
-    } = input;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled{
-        let pg=postgres.ok_or_else(||"PostgreSQL Engineering Intelligence repository is unavailable".to_owned())?;
-        let run_exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)")
-            .bind(&run_id).bind(&project_id).fetch_one(&pg.agent).await.map_err(|e|e.to_string())?;
-        if !run_exists{return Err("Agent runtime observability run does not belong to this project".into());}
-        if let Some(task_id)=task_id.as_deref(){
-            let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.agent_task_dispatches WHERE project_id=$1 AND agent_run_id=$2 AND task_id=$3)")
-                .bind(&project_id).bind(&run_id).bind(task_id).fetch_one(&pg.agent).await.map_err(|e|e.to_string())?;
-            if !linked{return Err("Agent runtime observability task is not dispatched by the supplied run".into());}
-        }
-    }else{
-        validate_observability_context(pool,project_id.clone(),Some(run_id.clone()),task_id.clone()).await?;
-    }
-    if !matches!(
-        role.as_str(),
-        "Architect" | "Developer" | "Reviewer" | "Tester" | "AssetAgent"
-    ) || !matches!(
-        event_type.as_str(),
-        "request_started" | "request_completed" | "request_failed"
-    ) || !matches!(severity.as_str(), "info" | "warning" | "error")
-        || duration_ms.is_some_and(|value| value < 0)
-        || details.to_string().len() > 16 * 1024
-    {
+    let AgentRuntimeEventInput{project_id,run_id,task_id,role,event_type,severity,duration_ms,details}=input;
+    if !matches!(role.as_str(),"Architect"|"Developer"|"Reviewer"|"Tester"|"AssetAgent")
+        ||!matches!(event_type.as_str(),"request_started"|"request_completed"|"request_failed")
+        ||!matches!(severity.as_str(),"info"|"warning"|"error")
+        ||duration_ms.is_some_and(|value|value<0)||details.to_string().len()>16*1024 {
         return Err("Invalid internal Agent runtime observability event".into());
     }
-    if postgres_enabled{
-        let pg=postgres.ok_or_else(||"PostgreSQL Engineering Intelligence repository is unavailable".to_owned())?;
-        sqlx::query("INSERT INTO agent.engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-            .bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&run_id).bind(&task_id)
-            .bind(format!("agent_runtime.{role}")).bind(&event_type).bind(&severity).bind(duration_ms).bind(&details).bind(now_unix())
-            .execute(&pg.agent).await.map_err(|e|format!("Agent runtime observability PostgreSQL insert failed: {e}"))?;
-        return Ok(());
+    let pg=&postgres.ok_or_else(||"PostgreSQL Engineering Intelligence repository is unavailable".to_owned())?.agent;
+    let run_exists:bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)"
+    ).bind(&run_id).bind(&project_id).fetch_one(pg).await.map_err(|e|e.to_string())?;
+    if !run_exists{return Err("Agent runtime observability run does not belong to this project".into());}
+    if let Some(task_id)=task_id.as_deref(){
+        let linked:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.agent_task_dispatches
+             WHERE project_id=$1 AND agent_run_id=$2 AND task_id=$3)"
+        ).bind(&project_id).bind(&run_id).bind(task_id).fetch_one(pg).await.map_err(|e|e.to_string())?;
+        if !linked{return Err("Agent runtime observability task is not dispatched by the supplied run".into());}
     }
-    writer
-        .execute(
-            "engineering.agent_runtime_event.record",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "INSERT INTO engineering_observability_events(
-                id,project_id,run_id,task_id,component,event_type,severity,
-                duration_ms,details_json,created_at_unix
-             ) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
-                    crate::sqlite_writer::SqliteValue::Text(project_id),
-                    crate::sqlite_writer::SqliteValue::Text(run_id),
-                    task_id
-                        .map(crate::sqlite_writer::SqliteValue::Text)
-                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                    crate::sqlite_writer::SqliteValue::Text(format!("agent_runtime.{role}")),
-                    crate::sqlite_writer::SqliteValue::Text(event_type),
-                    crate::sqlite_writer::SqliteValue::Text(severity),
-                    duration_ms
-                        .map(crate::sqlite_writer::SqliteValue::Integer)
-                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                    crate::sqlite_writer::SqliteValue::Text(details.to_string()),
-                    crate::sqlite_writer::SqliteValue::Integer(now_unix()),
-                ],
-            )
-            .expect_rows_affected(1)],
-        )
-        .await
-        .map_err(|error| format!("Agent runtime observability Writer failed: {error}"))?;
+    sqlx::query(
+        "INSERT INTO agent.engineering_observability_events
+         (id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
+    ).bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&run_id).bind(&task_id)
+      .bind(format!("agent_runtime.{role}")).bind(&event_type).bind(&severity)
+      .bind(duration_ms).bind(&details).bind(now_unix()).execute(pg).await
+      .map_err(|e|format!("Agent runtime observability PostgreSQL insert failed: {e}"))?;
     Ok(())
 }
 
 pub async fn record_engineering_event(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
-    Json(p): Json<EngineeringEventInput>,
-) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    if !bounded_text(&p.component, 64)
-        || !bounded_text(&p.event_type, 128)
-        || !matches!(
-            p.severity.as_str(),
-            "debug" | "info" | "warning" | "error" | "critical"
-        )
-        || p.duration_ms.is_some_and(|v| v < 0)
-        || p.details.to_string().len() > 16 * 1024
-    {
-        return Err(err(StatusCode::BAD_REQUEST, "Invalid observability event"));
+    State(state):State<Arc<AppState>>,
+    Path(project_id):Path<String>,
+    Json(p):Json<EngineeringEventInput>,
+)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if !bounded_text(&p.component,64)||!bounded_text(&p.event_type,128)
+        ||!matches!(p.severity.as_str(),"debug"|"info"|"warning"|"error"|"critical")
+        ||p.duration_ms.is_some_and(|value|value<0)||p.details.to_string().len()>16*1024 {
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid observability event"));
     }
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
+    if let Some(run_id)=p.run_id.as_deref(){
+        let exists:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)"
+        ).bind(run_id).bind(&project_id).fetch_one(pool).await
+          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if !exists{return Err(err(StatusCode::BAD_REQUEST,"Observability run_id does not belong to this project"));}
+    }
+    if let Some(task_id)=p.task_id.as_deref(){
+        let exists:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)"
+        ).bind(task_id).bind(&project_id).fetch_one(pool).await
+          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if !exists{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id does not belong to this project"));}
+    }
+    if let (Some(run_id),Some(task_id))=(p.run_id.as_deref(),p.task_id.as_deref()){
+        let linked:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.agent_task_dispatches
+             WHERE project_id=$1 AND agent_run_id=$2 AND task_id=$3)"
+        ).bind(&project_id).bind(run_id).bind(task_id).fetch_one(pool).await
+          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if !linked{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id is not dispatched by the supplied run_id"));}
+    }
     let id=Uuid::new_v4().to_string();
     let now=now_unix();
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
-        if let Some(run_id)=p.run_id.as_deref(){
-            let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)").bind(run_id).bind(&project_id).fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            if !exists{return Err(err(StatusCode::BAD_REQUEST,"Observability run_id does not belong to this project"));}
-        }
-        if let Some(task_id)=p.task_id.as_deref(){
-            let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)").bind(task_id).bind(&project_id).fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            if !exists{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id does not belong to this project"));}
-        }
-        if let (Some(run_id),Some(task_id))=(p.run_id.as_deref(),p.task_id.as_deref()){
-            let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.agent_task_dispatches WHERE project_id=$1 AND agent_run_id=$2 AND task_id=$3)").bind(&project_id).bind(run_id).bind(task_id).fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            if !linked{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id is not dispatched by the supplied run_id"));}
-        }
-        sqlx::query("INSERT INTO agent.engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-            .bind(&id).bind(&project_id).bind(&p.run_id).bind(&p.task_id).bind(p.component.trim()).bind(p.event_type.trim()).bind(&p.severity).bind(p.duration_ms).bind(&p.details).bind(now)
-            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"id":id,"recorded":true,"created_at_unix":now,"storage":"postgresql"})));
-    }
-    validate_observability_context(state.agent_db.clone(),project_id.clone(),p.run_id.clone(),p.task_id.clone())
-        .await.map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
-    state.agent_writer.execute(
-        "engineering_intelligence.record_observability_event",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                p.run_id.map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                p.task_id.map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                crate::sqlite_writer::SqliteValue::Text(p.component.trim().to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(p.event_type.trim().to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(p.severity.clone()),
-                p.duration_ms.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                crate::sqlite_writer::SqliteValue::Text(p.details.to_string()),
-                crate::sqlite_writer::SqliteValue::Integer(now),
-            ],
-        )],
-    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"id":id,"recorded":true,"created_at_unix":now})))
+    sqlx::query(
+        "INSERT INTO agent.engineering_observability_events
+         (id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
+    ).bind(&id).bind(&project_id).bind(&p.run_id).bind(&p.task_id)
+      .bind(p.component.trim()).bind(p.event_type.trim()).bind(&p.severity)
+      .bind(p.duration_ms).bind(&p.details).bind(now).execute(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id,"recorded":true,"created_at_unix":now,"storage":"postgresql"})))
 }
 
 pub async fn record_scheduler_observation(
@@ -3263,265 +3203,36 @@ pub struct EventQuery {
     severity: Option<String>,
 }
 pub async fn list_engineering_events(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
-    Query(q): Query<EventQuery>,
-) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    if q.severity
-        .as_deref()
-        .is_some_and(|s| !matches!(s, "debug" | "info" | "warning" | "error" | "critical"))
-    {
-        return Err(err(StatusCode::BAD_REQUEST, "Invalid severity filter"));
+    State(state):State<Arc<AppState>>,
+    Path(project_id):Path<String>,
+    Query(q):Query<EventQuery>,
+)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    if q.severity.as_deref().is_some_and(|severity|
+        !matches!(severity,"debug"|"info"|"warning"|"error"|"critical")) {
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid severity filter"));
     }
-    let limit = q.limit.unwrap_or(100).clamp(1, 500) as i64;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let rows=if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
-        sqlx::query("SELECT id,run_id,task_id,component,event_type,severity,duration_ms,details_json::text AS details_json,created_at_unix FROM agent.engineering_observability_events WHERE project_id=$1 AND ($2::text IS NULL OR severity=$2) ORDER BY created_at_unix DESC,id DESC LIMIT $3")
-            .bind(&project_id).bind(q.severity.as_deref()).bind(limit).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    }else{
-        sqlx::query("SELECT id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix FROM engineering_observability_events WHERE project_id=? AND (? IS NULL OR severity=?) ORDER BY created_at_unix DESC,id DESC LIMIT ?")
-            .bind(&project_id).bind(q.severity.as_deref()).bind(q.severity.as_deref()).bind(limit).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    };
-    let items:Vec<Value>=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"run_id":r.get::<Option<String>,_>("run_id"),"task_id":r.get::<Option<String>,_>("task_id"),
-        "component":r.get::<String,_>("component"),"event_type":r.get::<String,_>("event_type"),"severity":r.get::<String,_>("severity"),
-        "duration_ms":r.get::<Option<i64>,_>("duration_ms"),"details":if postgres_enabled {r.get::<Value,_>("details_json")} else {serde_json::from_str::<Value>(&r.get::<String,_>("details_json")).unwrap_or(json!({}))},"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
-    Ok(Json(
-        json!({"project_id":project_id,"items":items,"limit":limit}),
-    ))
+    let limit=q.limit.unwrap_or(100).clamp(1,500) as i64;
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
+    let rows=sqlx::query(
+        "SELECT id,run_id,task_id,component,event_type,severity,duration_ms,
+                details_json,created_at_unix
+         FROM agent.engineering_observability_events
+         WHERE project_id=$1 AND ($2::text IS NULL OR severity=$2)
+         ORDER BY created_at_unix DESC,id DESC LIMIT $3"
+    ).bind(&project_id).bind(q.severity.as_deref()).bind(limit).fetch_all(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let items:Vec<Value>=rows.into_iter().map(|row|json!({
+        "id":row.get::<String,_>("id"),"run_id":row.get::<Option<String>,_>("run_id"),
+        "task_id":row.get::<Option<String>,_>("task_id"),
+        "component":row.get::<String,_>("component"),"event_type":row.get::<String,_>("event_type"),
+        "severity":row.get::<String,_>("severity"),"duration_ms":row.get::<Option<i64>,_>("duration_ms"),
+        "details":row.get::<Value,_>("details_json"),"created_at_unix":row.get::<i64,_>("created_at_unix")
+    })).collect();
+    Ok(Json(json!({"project_id":project_id,"items":items,"limit":limit,"storage":"postgresql"})))
 }
 
-#[derive(Deserialize)]
-pub struct FaultPlanInput {
-    scenario: String,
-    parameters: Value,
-}
-const FAULT_SCENARIOS: &[&str] = &[
-    "worker_crash_before_commit",
-    "lease_expiry_during_execution",
-    "lease_reclaim_fences_old_worker",
-    "duplicate_message_delivery",
-    "stale_evidence_after_patch",
-    "memory_verification_mismatch",
-    "repair_lineage_delete_rejected",
-];
-
-async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
-    match scenario {
-        "worker_crash_before_commit" => {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .map_err(|e| e.to_string())?;
-            sqlx::query("CREATE TABLE durable_state(id INTEGER PRIMARY KEY,value TEXT NOT NULL)")
-                .execute(&pool)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut tx_connection = pool.acquire().await.map_err(|e| e.to_string())?;
-            let mut tx = (*tx_connection).begin().await.map_err(|e| e.to_string())?;
-            sqlx::query("INSERT INTO durable_state(value) VALUES('uncommitted')")
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
-            tx.rollback().await.map_err(|e| e.to_string())?;
-            // Return the single pooled connection before acquiring through the pool again.
-            drop(tx_connection);
-            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM durable_state")
-                .fetch_one(&pool)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(
-                json!({"invariant":"uncommitted_work_is_not_visible_after_crash_rollback","observed_rows":count,"passed":count==0}),
-            )
-        }
-        "duplicate_message_delivery" => {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .map_err(|e| e.to_string())?;
-            sqlx::query("CREATE TABLE deliveries(delivery_key TEXT PRIMARY KEY)")
-                .execute(&pool)
-                .await
-                .map_err(|e| e.to_string())?;
-            for _ in 0..2 {
-                sqlx::query("INSERT INTO deliveries(delivery_key) VALUES('run/task/dispatch/Developer') ON CONFLICT(delivery_key) DO NOTHING").execute(&pool).await.map_err(|e|e.to_string())?;
-            }
-            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deliveries")
-                .fetch_one(&pool)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(
-                json!({"invariant":"idempotency_key_prevents_duplicate_delivery","observed_rows":count,"passed":count==1}),
-            )
-        }
-        "lease_expiry_during_execution" => {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .map_err(|e| e.to_string())?;
-            sqlx::query("CREATE TABLE agent_task_dispatches(id TEXT PRIMARY KEY,project_id TEXT,status TEXT,lease_owner TEXT,lease_epoch INTEGER,lease_expires_at_unix INTEGER)")
-                .execute(&pool).await.map_err(|e|e.to_string())?;
-            sqlx::query(
-                "INSERT INTO agent_task_dispatches VALUES('d1','p','running','old-worker',7,999)",
-            )
-            .execute(&pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            let accepted=sqlx::query("UPDATE agent_task_dispatches SET status='completed' WHERE id='d1' AND project_id='p' AND status='running' AND lease_owner='old-worker' AND lease_epoch=7 AND lease_expires_at_unix>=1000")
-                .execute(&pool).await.map_err(|e|e.to_string())?.rows_affected()==1;
-            let epoch: i64 =
-                sqlx::query_scalar("SELECT lease_epoch FROM agent_task_dispatches WHERE id='d1'")
-                    .fetch_one(&pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            Ok(
-                json!({"invariant":"expired_or_stale_lease_is_rejected","stale_worker_update_accepted":accepted,"lease_epoch":epoch,"passed":!accepted&&epoch==7}),
-            )
-        }
-        "lease_reclaim_fences_old_worker" => {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .map_err(|e| e.to_string())?;
-            sqlx::query(
-                "CREATE TABLE agent_task_dispatches(
-                id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,
-                lease_owner TEXT NOT NULL,lease_epoch INTEGER NOT NULL,
-                lease_expires_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL
-            )",
-            )
-            .execute(&pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            sqlx::query("INSERT INTO agent_task_dispatches VALUES('d1','p','running','worker-old',7,999,900)")
-                .execute(&pool).await.map_err(|e|e.to_string())?;
-            let reclaimed = sqlx::query(
-                "UPDATE agent_task_dispatches
-                 SET lease_owner='worker-new',lease_epoch=lease_epoch+1,
-                     lease_expires_at_unix=2000,updated_at_unix=1000
-                 WHERE id='d1' AND project_id='p' AND status='running'
-                   AND lease_owner='worker-old' AND lease_epoch=7
-                   AND lease_expires_at_unix<1000",
-            )
-            .execute(&pool)
-            .await
-            .map_err(|e| e.to_string())?
-            .rows_affected()
-                == 1;
-            let stale_finalize = sqlx::query(
-                "UPDATE agent_task_dispatches SET status='completed'
-                 WHERE id='d1' AND project_id='p' AND status='running'
-                   AND lease_owner='worker-old' AND lease_epoch=7
-                   AND lease_expires_at_unix>=1000",
-            )
-            .execute(&pool)
-            .await
-            .map_err(|e| e.to_string())?
-            .rows_affected()
-                == 1;
-            let current_finalize = sqlx::query(
-                "UPDATE agent_task_dispatches SET status='completed'
-                 WHERE id='d1' AND project_id='p' AND status='running'
-                   AND lease_owner='worker-new' AND lease_epoch=8
-                   AND lease_expires_at_unix>=1000",
-            )
-            .execute(&pool)
-            .await
-            .map_err(|e| e.to_string())?
-            .rows_affected()
-                == 1;
-            let epoch: i64 =
-                sqlx::query_scalar("SELECT lease_epoch FROM agent_task_dispatches WHERE id='d1'")
-                    .fetch_one(&pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            let status: String =
-                sqlx::query_scalar("SELECT status FROM agent_task_dispatches WHERE id='d1'")
-                    .fetch_one(&pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            Ok(json!({"invariant":"reclaimed_lease_fences_previous_worker",
-                "reclaimed":reclaimed,"stale_worker_finalize_accepted":stale_finalize,
-                "current_worker_finalize_accepted":current_finalize,"lease_epoch":epoch,
-                "status":status,"passed":reclaimed&&!stale_finalize&&current_finalize&&epoch==8&&status=="completed"}))
-        }
-        "stale_evidence_after_patch" => {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .map_err(|e| e.to_string())?;
-            sqlx::raw_sql("CREATE TABLE compiler_checks(id TEXT,project_id TEXT,status TEXT,exit_code INTEGER,timed_out INTEGER,output_limited INTEGER,started_at_unix INTEGER);
-                CREATE TABLE agent_run_verification_checks(check_id TEXT,project_id TEXT,run_id TEXT,attached_at_unix INTEGER);
-                CREATE TABLE project_patch_batches(id TEXT,project_id TEXT,task_id TEXT,status TEXT,updated_at TEXT);
-                CREATE TABLE agent_task_dispatches(project_id TEXT,agent_run_id TEXT,task_id TEXT);
-                INSERT INTO compiler_checks VALUES('c1','p','succeeded',0,0,0,199);
-                INSERT INTO agent_run_verification_checks VALUES('c1','p','r',201);
-                INSERT INTO project_patch_batches VALUES('b1','p','t','applied','1970-01-01 00:03:20');
-                INSERT INTO agent_task_dispatches VALUES('p','r','t');")
-                .execute(&pool).await.map_err(|e|e.to_string())?;
-            let claim = json!({"status":"succeeded","passed":true,"exit_code":0,"timed_out":false,"output_limited":false,"check_id":"c1"});
-            let mut tx_connection = pool.acquire().await.map_err(|e| e.to_string())?;
-            let mut tx = (*tx_connection).begin().await.map_err(|e| e.to_string())?;
-            let accepted = controlled_verification_is_acceptable(
-                &mut tx,
-                "p".to_owned(),
-                "r".to_owned(),
-                Some(claim.clone()),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-            tx.rollback().await.map_err(|e| e.to_string())?;
-            Ok(
-                json!({"invariant":"verification_must_postdate_latest_patch","stale_verification_accepted":accepted,"passed":!accepted}),
-            )
-        }
-        "memory_verification_mismatch" => {
-            let provenance_valid = crate::cognitive_memory::experience_provenance_is_valid(
-                Some("run-a"),
-                Some("run-a"),
-                Some("src/lib.rs"),
-                &"a".repeat(64),
-                "test-runner",
-                Some(100),
-                "verified",
-            );
-            Ok(
-                json!({"invariant":"memory_verifier_must_be_independent_from_source_run","provenance_valid":provenance_valid,"passed":!provenance_valid}),
-            )
-        }
-        "repair_lineage_delete_rejected" => {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .map_err(|e| e.to_string())?;
-            sqlx::raw_sql("CREATE TABLE semantic_repair_lineage(id TEXT PRIMARY KEY,summary TEXT NOT NULL);
-                CREATE TRIGGER trg_semantic_repair_lineage_no_delete BEFORE DELETE ON semantic_repair_lineage
-                BEGIN SELECT RAISE(ABORT,'semantic repair lineage retention is immutable'); END;
-                INSERT INTO semantic_repair_lineage VALUES('lineage-1','retained evidence');")
-                .execute(&pool).await.map_err(|e|e.to_string())?;
-            let delete_accepted =
-                sqlx::query("DELETE FROM semantic_repair_lineage WHERE id='lineage-1'")
-                    .execute(&pool)
-                    .await
-                    .is_ok();
-            let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM semantic_repair_lineage")
-                .fetch_one(&pool)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(
-                json!({"invariant":"repair_lineage_cannot_be_deleted","delete_accepted":delete_accepted,"remaining_rows":remaining,"passed":!delete_accepted&&remaining==1}),
-            )
-        }
-        _ => Err("Unsupported fault scenario".into()),
-    }
-}
 pub async fn run_fault_injection_plan(
     State(state):State<Arc<AppState>>,
     Path((project_id,plan_id)):Path<(String,String)>,
