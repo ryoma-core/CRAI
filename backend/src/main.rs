@@ -1382,6 +1382,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("CRAI PostgreSQL operator import and parity verification completed. SQLite source data was not modified; domain write routing remains unchanged.");
         return Ok(());
     }
+    // Operator-only, read-only preflight for the transactional outbox cutover gate.
+    let outbox_cutover_preflight = std::env::var("CRAI_POSTGRES_OUTBOX_CUTOVER_PREFLIGHT")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if outbox_cutover_preflight {
+        const CONFIRMATION: &str = "PREFLIGHT_CRAI_OUTBOX_CUTOVER";
+        let confirmation = std::env::var("CRAI_POSTGRES_OUTBOX_CUTOVER_CONFIRM").unwrap_or_default();
+        if confirmation != CONFIRMATION {
+            return Err(std::io::Error::other(
+                "Outbox cutover preflight refused: explicit confirmation is required.",
+            ).into());
+        }
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "Outbox cutover preflight requires all PostgreSQL domain write-routing flags disabled.",
+            ).into());
+        }
+        let pools = postgres_pool.as_ref().ok_or_else(|| {
+            std::io::Error::other("Outbox cutover preflight requires verified PostgreSQL pools")
+        })?;
+        let report = postgres::pg_assert_domain_outbox_cutover_ready(&pools.runtime).await
+            .map_err(|error| std::io::Error::other(format!("Outbox cutover preflight failed: {error}")))?;
+        println!("CRAI PostgreSQL Outbox cutover preflight: {report}");
+        if report.get("ready").and_then(Value::as_bool) != Some(true) {
+            return Err(std::io::Error::other(
+                "Outbox cutover blocked: pending/leased events, dead letters, or delivery-contract inconsistencies remain.",
+            ).into());
+        }
+        println!("Outbox cutover preflight passed. This command does not freeze domains or change write routing.");
+        return Ok(());
+    }
     // Read-only operational audit for cross-domain transactional outbox recovery.
     let outbox_audit_requested = std::env::var("CRAI_POSTGRES_OUTBOX_AUDIT")
         .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
