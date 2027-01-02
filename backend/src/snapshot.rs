@@ -43,6 +43,11 @@ struct SnapshotManifest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct RestoreSnapshotRequest {
+    pub confirm: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CreateSnapshotRequest {
     name: Option<String>,
     description: Option<String>,

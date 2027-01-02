@@ -901,6 +901,14 @@ pub async fn request_game_project_directory_registration(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CancelAssetJobCommand {
+    pub job_id: String,
+    pub asset_project_id: String,
+    pub target_project_id: Option<String>,
+    pub timestamp_unix: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimAssetAgentCommand {
     pub device_id: String,
     pub asset_project_id: String,
