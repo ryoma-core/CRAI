@@ -569,31 +569,31 @@ pub fn spawn_cleanup_worker_queued(
                 // PostgreSQL owns Working Memory only after the User write cutover.
                 // Merely configuring a PostgreSQL pool must not disable SQLite cleanup.
                 loop {
-                ticker.tick().await;
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|duration| duration.as_secs().min(i64::MAX as u64) as i64)
-                    .unwrap_or_default();
-                let cleanup = sqlx::query(
-                    "DELETE FROM user_domain.working_memory_entries entry
-                     WHERE entry.expires_at_unix <= $1
-                        OR EXISTS (
-                            SELECT 1 FROM evidence.query_executions execution
-                            WHERE execution.id = entry.run_id
-                              AND execution.status IN ('answered', 'interrupted', 'failed')
-                        )",
-                )
-                .bind(now)
-                .execute(&postgres_pool)
-                .await;
-                match cleanup {
-                    Ok(result) if result.rows_affected() > 0 => eprintln!(
-                        "Working Memory PostgreSQL recovery reclaimed {} terminal/expired run(s).",
-                        result.rows_affected()
-                    ),
-                    Ok(_) => {}
-                    Err(error) => eprintln!("Working Memory PostgreSQL cleanup deferred: {error}"),
-                }
+                    ticker.tick().await;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_secs().min(i64::MAX as u64) as i64)
+                        .unwrap_or_default();
+                    let cleanup = sqlx::query(
+                        "DELETE FROM user_domain.working_memory_entries entry
+                         WHERE entry.expires_at_unix <= $1
+                            OR EXISTS (
+                                SELECT 1 FROM evidence.query_executions execution
+                                WHERE execution.id = entry.run_id
+                                  AND execution.status IN ('answered', 'interrupted', 'failed')
+                            )",
+                    )
+                    .bind(now)
+                    .execute(&postgres_pool)
+                    .await;
+                    match cleanup {
+                        Ok(result) if result.rows_affected() > 0 => eprintln!(
+                            "Working Memory PostgreSQL recovery reclaimed {} terminal/expired run(s).",
+                            result.rows_affected()
+                        ),
+                        Ok(_) => {}
+                        Err(error) => eprintln!("Working Memory PostgreSQL cleanup deferred: {error}"),
+                    }
                 }
             } else {
                 eprintln!("Working Memory PostgreSQL cleanup unavailable while User writes are enabled.");
