@@ -1565,170 +1565,55 @@ fn validate_memory_export_query<'a>(
 /// Exports source-of-truth cognitive memory and its lifecycle/audit history.
 /// Derived hierarchy nodes and similarity edges are rebuildable projections.
 pub async fn export_memories(
-    State(state): State<Arc<AppState>>,
-    Query(query): Query<MemoryExportQuery>,
-    headers: HeaderMap,
-) -> ApiResult {
+    State(state):State<Arc<AppState>>,
+    Query(query):Query<MemoryExportQuery>,
+    headers:HeaderMap,
+)->ApiResult{
     agent_control::require_control_auth(&headers)?;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        agent_control::require_control_auth(&headers)?;
-        let (limit,after_created_at,after_id)=validate_memory_export_query(query.after_created_at.as_deref(),query.after_id.as_deref(),query.limit)
-            .map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let rows=sqlx::query("SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,created_at::text AS created_at,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status FROM agent.cognitive_experiences WHERE ($1::timestamptz IS NULL OR created_at>$1::timestamptz OR (created_at=$1::timestamptz AND id>$2)) ORDER BY created_at,id LIMIT $3")
-            .bind(after_created_at).bind(after_id).bind((limit+1) as i64).fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let has_more=rows.len()>limit;
-        let rows=rows.into_iter().take(limit).collect::<Vec<_>>();
-        let next_cursor=if has_more{rows.last().map(|r|(r.get::<String,_>("created_at"),r.get::<String,_>("id")))}else{None};
-        let next_after_created_at=next_cursor.as_ref().map(|v|v.0.clone());
-        let next_after_id=next_cursor.map(|v|v.1);
-        let mut experiences=Vec::with_capacity(rows.len());
-        for row in rows {
-            let id:String=row.get("id");
-            let events=sqlx::query("SELECT id,state,reason,evidence_json,evaluated_by,created_at_unix FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 51")
-                .bind(&id).fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            let lifecycle_events_truncated=events.len()>50;
-            let lifecycle_events=events.into_iter().take(50).map(|event|json!({
-                "id":event.get::<String,_>("id"),"state":event.get::<String,_>("state"),
-                "reason":event.get::<String,_>("reason"),"evidence":event.get::<Value,_>("evidence_json"),
-                "evaluated_by":event.get::<String,_>("evaluated_by"),"created_at_unix":event.get::<i64,_>("created_at_unix")
-            })).collect::<Vec<_>>();
-            experiences.push(json!({
-                "id":id,"category":row.get::<String,_>("category"),"situation":row.get::<String,_>("situation"),
-                "decision":row.get::<String,_>("decision"),"rationale":row.get::<String,_>("rationale"),
-                "outcome":row.get::<String,_>("outcome"),"tags":row.get::<Value,_>("tags_json"),
-                "confidence":normalize_memory_confidence(row.get("confidence")),"created_at":row.get::<String,_>("created_at"),
-                "source_run_id":row.get::<Option<String>,_>("source_run_id"),
-                "verification_run_id":row.get::<Option<String>,_>("verification_run_id"),
-                "artifact_path":row.get::<Option<String>,_>("artifact_path"),
-                "artifact_sha256":row.get::<String,_>("artifact_sha256"),"verifier_identity":row.get::<String,_>("verifier_identity"),
-                "verified_at_unix":row.get::<Option<i64>,_>("verified_at_unix"),
-                "verification_status":row.get::<String,_>("verification_status"),
-                "lifecycle_events":lifecycle_events,"lifecycle_events_truncated":lifecycle_events_truncated
-            }));
-        }
-        let profile_row=sqlx::query("SELECT personality_json,philosophy_json,communication_json,boundaries_json,updated_at::text AS updated_at FROM agent.cognitive_profiles WHERE id='default'")
-            .fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let profile=profile_row.map(|r|json!({"personality":r.get::<Value,_>("personality_json"),
-            "philosophy":r.get::<Value,_>("philosophy_json"),"communication":r.get::<Value,_>("communication_json"),
-            "boundaries":r.get::<Value,_>("boundaries_json"),"updated_at":r.get::<String,_>("updated_at")}));
-        let deletion_rows=sqlx::query("SELECT id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix FROM agent.cognitive_experience_deletion_audit ORDER BY deleted_at_unix DESC,id DESC LIMIT 1001")
-            .fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let deletion_audit_truncated=deletion_rows.len()>1000;
-        let deletion_audit=deletion_rows.into_iter().take(1000).map(|r|json!({
-            "id":r.get::<String,_>("id"),"experience_id":r.get::<String,_>("experience_id"),
-            "category":r.get::<String,_>("category"),"lifecycle_event_count":r.get::<i64,_>("lifecycle_event_count"),
-            "actor":r.get::<String,_>("actor"),"deleted_at_unix":r.get::<i64,_>("deleted_at_unix")
-        })).collect::<Vec<_>>();
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let exported_at_unix=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-        return Ok(Json(json!({"schema_version":1,"exported_at_unix":exported_at_unix,
-            "scope":"cognitive_memory_source_of_truth","profile":profile,"experiences":experiences,
-            "next_after_created_at":next_after_created_at,"next_after_id":next_after_id,"has_more":has_more,
-            "deletion_audit":deletion_audit,"deletion_audit_truncated":deletion_audit_truncated,
-            "storage":"postgresql","projection_policy":"Hierarchy nodes and similarity relations are rebuildable projections and are not included."})));
-    }
-    let (limit, after_created_at, after_id) = validate_memory_export_query(
-        query.after_created_at.as_deref(),
-        query.after_id.as_deref(),
-        query.limit,
-    )
-    .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
-
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let mut rows = sqlx::query(
-        "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,created_at,
-                source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
-                verified_at_unix,verification_status
-         FROM cognitive_experiences
-         WHERE (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
-         ORDER BY created_at,id
-         LIMIT ?",
-    )
-    .bind(after_created_at)
-    .bind(after_created_at)
-    .bind(after_created_at)
-    .bind(after_id)
-    .bind((limit + 1) as i64)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    let has_more = rows.len() > limit;
-    if has_more {
-        let _ = rows.pop();
-    }
-    let next_cursor = if has_more {
-        rows.last().map(|row| {
-            (
-                row.get::<String, _>("created_at"),
-                row.get::<String, _>("id"),
-            )
-        })
-    } else {
-        None
-    };
-    let next_after_created_at = next_cursor
-        .as_ref()
-        .map(|(created_at, _)| created_at.clone());
-    let next_after_id = next_cursor.map(|(_, id)| id);
-
-    let mut experiences = Vec::with_capacity(rows.len());
+    let (limit,after_created_at,after_id)=validate_memory_export_query(
+        query.after_created_at.as_deref(),query.after_id.as_deref(),query.limit
+    ).map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
+    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let rows=sqlx::query(
+        "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,
+                created_at::text AS created_at,source_run_id,verification_run_id,
+                artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status
+         FROM agent.cognitive_experiences
+         WHERE ($1::timestamptz IS NULL OR created_at>$1::timestamptz
+                OR (created_at=$1::timestamptz AND id>$2))
+         ORDER BY created_at,id LIMIT $3"
+    ).bind(after_created_at).bind(after_id).bind((limit+1) as i64)
+      .fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let has_more=rows.len()>limit;
+    let rows=rows.into_iter().take(limit).collect::<Vec<_>>();
+    let next_cursor=if has_more{rows.last().map(|row|(
+        row.get::<String,_>("created_at"),row.get::<String,_>("id")
+    ))}else{None};
+    let next_after_created_at=next_cursor.as_ref().map(|value|value.0.clone());
+    let next_after_id=next_cursor.map(|value|value.1);
+    let mut experiences=Vec::with_capacity(rows.len());
     for row in rows {
-        let id: String = row.get("id");
-        let tags_json: String = row.get("tags_json");
-        let tags = serde_json::from_str::<Value>(&tags_json).unwrap_or_else(|_| json!([]));
-        let lifecycle_rows = sqlx::query(
-            "SELECT id,state,reason,substr(evidence_json,1,4096) AS evidence_json,
-                    length(evidence_json)>4096 AS evidence_truncated,evaluated_by,created_at_unix
-             FROM cognitive_experience_lifecycle_events
-             WHERE experience_id=?
-             ORDER BY created_at_unix DESC,rowid DESC
-             LIMIT 51",
-        )
-        .bind(&id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let lifecycle_events_truncated = lifecycle_rows.len() > 50;
-        let lifecycle_events = lifecycle_rows
-            .into_iter()
-            .take(50)
-            .map(|event| {
-                let evidence_json: String = event.get("evidence_json");
-                let evidence_truncated: bool = event.get("evidence_truncated");
-                let evidence = if evidence_truncated {
-                    json!({"truncated":true,"raw_prefix":evidence_json})
-                } else {
-                    serde_json::from_str::<Value>(&evidence_json)
-                        .unwrap_or_else(|_| json!({"unparsed":evidence_json}))
-                };
-                json!({
-                    "id":event.get::<String,_>("id"),
-                    "state":event.get::<String,_>("state"),
-                    "reason":event.get::<String,_>("reason"),
-                    "evidence":evidence,
-                    "evidence_truncated":evidence_truncated,
-                    "evaluated_by":event.get::<String,_>("evaluated_by"),
-                    "created_at_unix":event.get::<i64,_>("created_at_unix")
-                })
-            })
-            .collect::<Vec<_>>();
+        let id:String=row.get("id");
+        let events=sqlx::query(
+            "SELECT id,state,reason,evidence_json,evaluated_by,created_at_unix
+             FROM agent.cognitive_experience_lifecycle_events
+             WHERE experience_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 51"
+        ).bind(&id).fetch_all(&mut *tx).await
+          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let lifecycle_events_truncated=events.len()>50;
+        let lifecycle_events=events.into_iter().take(50).map(|event|json!({
+            "id":event.get::<String,_>("id"),"state":event.get::<String,_>("state"),
+            "reason":event.get::<String,_>("reason"),"evidence":event.get::<Value,_>("evidence_json"),
+            "evaluated_by":event.get::<String,_>("evaluated_by"),
+            "created_at_unix":event.get::<i64,_>("created_at_unix")
+        })).collect::<Vec<_>>();
         experiences.push(json!({
-            "id":id,
-            "category":row.get::<String,_>("category"),
-            "situation":row.get::<String,_>("situation"),
-            "decision":row.get::<String,_>("decision"),
-            "rationale":row.get::<String,_>("rationale"),
-            "outcome":row.get::<String,_>("outcome"),
-            "tags":tags,
-            "confidence":normalize_memory_confidence(row.get("confidence")),
+            "id":id,"category":row.get::<String,_>("category"),
+            "situation":row.get::<String,_>("situation"),"decision":row.get::<String,_>("decision"),
+            "rationale":row.get::<String,_>("rationale"),"outcome":row.get::<String,_>("outcome"),
+            "tags":row.get::<Value,_>("tags_json"),"confidence":normalize_memory_confidence(row.get("confidence")),
             "created_at":row.get::<String,_>("created_at"),
             "source_run_id":row.get::<Option<String>,_>("source_run_id"),
             "verification_run_id":row.get::<Option<String>,_>("verification_run_id"),
@@ -1737,181 +1622,86 @@ pub async fn export_memories(
             "verifier_identity":row.get::<String,_>("verifier_identity"),
             "verified_at_unix":row.get::<Option<i64>,_>("verified_at_unix"),
             "verification_status":row.get::<String,_>("verification_status"),
-            "lifecycle_events":lifecycle_events,
-            "lifecycle_events_truncated":lifecycle_events_truncated
+            "lifecycle_events":lifecycle_events,"lifecycle_events_truncated":lifecycle_events_truncated
         }));
     }
-
-    let profile_row = sqlx::query(
-        "SELECT personality_json,philosophy_json,communication_json,boundaries_json,updated_at
-         FROM cognitive_profiles WHERE id='default'",
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let profile = profile_row.map(|row| {
-        let parse = |column: &str| {
-            let raw: String = row.get(column);
-            serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}))
-        };
-        json!({
-            "personality":parse("personality_json"),
-            "philosophy":parse("philosophy_json"),
-            "communication":parse("communication_json"),
-            "boundaries":parse("boundaries_json"),
-            "updated_at":row.get::<String,_>("updated_at")
-        })
-    });
-
-    let deletion_rows = sqlx::query(
+    let profile_row=sqlx::query(
+        "SELECT personality_json,philosophy_json,communication_json,boundaries_json,
+                updated_at::text AS updated_at FROM agent.cognitive_profiles WHERE id='default'"
+    ).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let profile=profile_row.map(|row|json!({
+        "personality":row.get::<Value,_>("personality_json"),
+        "philosophy":row.get::<Value,_>("philosophy_json"),
+        "communication":row.get::<Value,_>("communication_json"),
+        "boundaries":row.get::<Value,_>("boundaries_json"),
+        "updated_at":row.get::<String,_>("updated_at")
+    }));
+    let deletion_rows=sqlx::query(
         "SELECT id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix
-         FROM cognitive_experience_deletion_audit
-         ORDER BY deleted_at_unix DESC,id DESC
-         LIMIT 1001",
-    )
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let deletion_audit_truncated = deletion_rows.len() > 1000;
-    let deletion_audit = deletion_rows
-        .into_iter()
-        .take(1000)
-        .map(|row| {
-            json!({
-                "id":row.get::<String,_>("id"),
-                "experience_id":row.get::<String,_>("experience_id"),
-                "category":row.get::<String,_>("category"),
-                "lifecycle_event_count":row.get::<i64,_>("lifecycle_event_count"),
-                "actor":row.get::<String,_>("actor"),
-                "deleted_at_unix":row.get::<i64,_>("deleted_at_unix")
-            })
-        })
-        .collect::<Vec<_>>();
-
-    tx.commit()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let exported_at_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+         FROM agent.cognitive_experience_deletion_audit
+         ORDER BY deleted_at_unix DESC,id DESC LIMIT 1001"
+    ).fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let deletion_audit_truncated=deletion_rows.len()>1000;
+    let deletion_audit=deletion_rows.into_iter().take(1000).map(|row|json!({
+        "id":row.get::<String,_>("id"),"experience_id":row.get::<String,_>("experience_id"),
+        "category":row.get::<String,_>("category"),
+        "lifecycle_event_count":row.get::<i64,_>("lifecycle_event_count"),
+        "actor":row.get::<String,_>("actor"),"deleted_at_unix":row.get::<i64,_>("deleted_at_unix")
+    })).collect::<Vec<_>>();
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let exported_at_unix=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_secs() as i64;
     Ok(Json(json!({
-        "schema_version":1,
-        "exported_at_unix":exported_at_unix,
-        "scope":"cognitive_memory_source_of_truth",
-        "profile":profile,
-        "experiences":experiences,
-        "next_after_created_at":next_after_created_at,
-        "next_after_id":next_after_id,
-        "has_more":has_more,
-        "deletion_audit":deletion_audit,
-        "deletion_audit_truncated":deletion_audit_truncated,
-        "projection_policy":"Hierarchy nodes and similarity relations are rebuildable projections and are not included in this source-of-truth export."
+        "schema_version":1,"exported_at_unix":exported_at_unix,
+        "scope":"cognitive_memory_source_of_truth","profile":profile,"experiences":experiences,
+        "next_after_created_at":next_after_created_at,"next_after_id":next_after_id,
+        "has_more":has_more,"deletion_audit":deletion_audit,
+        "deletion_audit_truncated":deletion_audit_truncated,"storage":"postgresql",
+        "projection_policy":"Hierarchy nodes and similarity edges are rebuildable projections and are not included."
     })))
 }
 
 pub async fn delete_experience(
-    State(state): State<Arc<AppState>>,
-    Path(experience_id): Path<String>,
-    headers: HeaderMap,
-) -> ApiResult {
+    State(state):State<Arc<AppState>>,
+    Path(experience_id):Path<String>,
+    headers:HeaderMap,
+)->ApiResult{
     agent_control::require_control_auth(&headers)?;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        if experience_id.trim().is_empty()||experience_id.len()>128{return Err(err(StatusCode::BAD_REQUEST,"Invalid experience id"));}
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let row=sqlx::query("SELECT category,(SELECT COUNT(*) FROM agent.cognitive_experience_lifecycle_events lifecycle WHERE lifecycle.experience_id=experience.id) AS lifecycle_event_count FROM agent.cognitive_experiences experience WHERE id=$1 FOR UPDATE")
-            .bind(&experience_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
-        let category:String=row.get("category");
-        let lifecycle_event_count:i64=row.get("lifecycle_event_count");
-        let audit_id=Uuid::new_v4().to_string();
-        let deleted_at_unix=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-        sqlx::query("INSERT INTO agent.cognitive_experience_deletion_audit(id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix) VALUES($1,$2,$3,$4,'control_operator',$5)")
-            .bind(&audit_id).bind(&experience_id).bind(&category).bind(lifecycle_event_count).bind(deleted_at_unix)
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let deleted=sqlx::query("DELETE FROM agent.cognitive_experiences WHERE id=$1").bind(&experience_id)
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if deleted.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Cognitive experience changed during deletion"));}
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"deleted":true,"experience_id":experience_id,"audit_id":audit_id,
-            "lifecycle_event_count":lifecycle_event_count,"deleted_at_unix":deleted_at_unix,
-            "storage":"postgresql","policy":"Deletion is explicit and leaves an immutable audit record."})));
+    if experience_id.trim().is_empty()||experience_id.len()>128 {
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid experience id"));
     }
-    if experience_id.trim().is_empty() || experience_id.len() > 128 {
-        return Err(err(StatusCode::BAD_REQUEST, "Invalid experience id"));
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
+    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let row=sqlx::query(
+        "SELECT category,(SELECT COUNT(*) FROM agent.cognitive_experience_lifecycle_events lifecycle
+         WHERE lifecycle.experience_id=experience.id) AS lifecycle_event_count
+         FROM agent.cognitive_experiences experience WHERE id=$1 FOR UPDATE"
+    ).bind(&experience_id).fetch_optional(&mut *tx).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+      .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
+    let category:String=row.get("category");
+    let lifecycle_event_count:i64=row.get("lifecycle_event_count");
+    let audit_id=Uuid::new_v4().to_string();
+    let deleted_at_unix=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_secs() as i64;
+    sqlx::query(
+        "INSERT INTO agent.cognitive_experience_deletion_audit
+         (id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix)
+         VALUES($1,$2,$3,$4,'control_operator',$5)"
+    ).bind(&audit_id).bind(&experience_id).bind(&category)
+      .bind(lifecycle_event_count).bind(deleted_at_unix).execute(&mut *tx).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let deleted=sqlx::query("DELETE FROM agent.cognitive_experiences WHERE id=$1")
+        .bind(&experience_id).execute(&mut *tx).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if deleted.rows_affected()!=1 {
+        return Err(err(StatusCode::CONFLICT,"Cognitive experience changed during deletion"));
     }
-
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cognitive_experiences WHERE id=?)")
-            .bind(&experience_id)
-            .fetch_one(&state.agent_db)
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if !exists {
-        return Err(err(StatusCode::NOT_FOUND, "Cognitive experience not found"));
-    }
-
-    let audit_id = Uuid::new_v4().to_string();
-    let deleted_at_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    let write_result = state
-        .agent_writer
-        .execute(
-            "cognitive-experience-delete",
-            vec![
-                crate::sqlite_writer::WriteStatement::new(
-                    "INSERT INTO cognitive_experience_deletion_audit
-                     (id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix)
-                     SELECT ?,id,category,
-                         (SELECT COUNT(*) FROM cognitive_experience_lifecycle_events
-                          WHERE experience_id=cognitive_experiences.id),
-                         'control_operator',?
-                     FROM cognitive_experiences WHERE id=?",
-                    vec![
-                        crate::sqlite_writer::SqliteValue::Text(audit_id.clone()),
-                        crate::sqlite_writer::SqliteValue::Integer(deleted_at_unix),
-                        crate::sqlite_writer::SqliteValue::Text(experience_id.clone()),
-                    ],
-                )
-                .expect_rows_affected(1),
-                crate::sqlite_writer::WriteStatement::new(
-                    "DELETE FROM cognitive_experiences WHERE id=?",
-                    vec![crate::sqlite_writer::SqliteValue::Text(
-                        experience_id.clone(),
-                    )],
-                )
-                .expect_rows_affected(1),
-            ],
-        )
-        .await
-        .map_err(|error| {
-            let status = if error.contains("expected 1 affected row") {
-                StatusCode::CONFLICT
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            err(status, error)
-        })?;
-
-    let lifecycle_event_count: i64 = sqlx::query_scalar(
-        "SELECT lifecycle_event_count FROM cognitive_experience_deletion_audit WHERE id=?",
-    )
-    .bind(&audit_id)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    Ok(Json(json!({
-        "id":experience_id,
-        "deleted":true,
-        "lifecycle_events_retained":lifecycle_event_count,
-        "write_request_id":write_result.request_id,
-        "policy":"The source experience and cascading memory projection are deleted; append-only lifecycle history is retained as audit evidence."
-    })))
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"deleted":true,"experience_id":experience_id,"audit_id":audit_id,
+        "lifecycle_event_count":lifecycle_event_count,"deleted_at_unix":deleted_at_unix,
+        "storage":"postgresql","policy":"Deletion is explicit and leaves an immutable audit record."})))
 }
 
 fn independent_verification_runtime_evidence(source: &Value, verifier: &Value) -> bool {
