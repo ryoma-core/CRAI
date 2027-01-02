@@ -119,7 +119,7 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    const REQUIRED_MIGRATION_VERSION: i64 = 74;
+    const REQUIRED_MIGRATION_VERSION: i64 = 75;
     if migration_version < REQUIRED_MIGRATION_VERSION {
         return Err(format!(
             "PostgreSQL migration version {migration_version} is below required version {REQUIRED_MIGRATION_VERSION} (PostgreSQL Cold Archive catalog repository)"
@@ -170,6 +170,7 @@ async fn verify_postgres_foundation(
         ("runtime", "domain_outbox"),
         ("runtime", "domain_outbox_deliveries"),
         ("runtime", "domain_outbox_required_consumers"),
+        ("runtime", "domain_outbox_recovery_audit"),
         ("runtime", "domain_cutover_audit"),
         ("runtime", "runtime_admission_limits"),
         ("runtime", "runtime_admission_waiters"),
