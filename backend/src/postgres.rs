@@ -347,6 +347,53 @@ pub async fn pg_enqueue_domain_outbox(
     Ok(inserted)
 }
 
+
+/// Enqueue an outbox event on an already transaction-scoped PostgreSQL connection.
+/// The caller owns the transaction and must commit or roll it back together with
+/// the aggregate mutation and audit append.
+pub async fn pg_enqueue_domain_outbox_connection(
+    connection: &mut sqlx::PgConnection,
+    event_id: &str,
+    domain: &str,
+    aggregate_type: &str,
+    aggregate_id: &str,
+    event_type: &str,
+    payload: &serde_json::Value,
+    idempotency_key: &str,
+    source_revision: i64,
+) -> Result<bool, sqlx::Error> {
+    let consumer = match domain {
+        "agent" => Some("crai-postgres-agent-event-confirm-v1"),
+        "knowledge" => Some("crai-postgres-knowledge-confirm-v1"),
+        "asset" => Some("crai-postgres-asset-event-confirm-v1"),
+        "evidence" => Some("crai-postgres-evidence-event-confirm-v1"),
+        _ => None,
+    };
+    let required_consumer_count = if consumer.is_some() { 1_i32 } else { 0_i32 };
+    let result = sqlx::query(
+        "INSERT INTO runtime.domain_outbox
+         (event_id,domain,aggregate_type,aggregate_id,event_type,schema_version,payload,idempotency_key,source_revision,required_consumer_count)
+         VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,$9) ON CONFLICT(idempotency_key) DO NOTHING"
+    ).bind(event_id).bind(domain).bind(aggregate_type).bind(aggregate_id)
+     .bind(event_type).bind(payload).bind(idempotency_key).bind(source_revision)
+     .bind(required_consumer_count)
+     .execute(&mut *connection).await?;
+    let inserted = result.rows_affected() == 1;
+    if inserted {
+        if let Some(consumer) = consumer {
+            sqlx::query(
+                "INSERT INTO runtime.domain_outbox_required_consumers(event_id,consumer)
+                 VALUES($1,$2)",
+            )
+            .bind(event_id)
+            .bind(consumer)
+            .execute(&mut *connection)
+            .await?;
+        }
+    }
+    Ok(inserted)
+}
+
 /// Lease ready outbox events without allowing two workers to claim the same row.
 pub async fn pg_claim_domain_outbox(
     pool: &PgPool,

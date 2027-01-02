@@ -3725,7 +3725,7 @@ pub async fn create_patch_batch_postgres_in_transaction(
     .await
     .map_err(|error| format!("Patch Batch audit append failed: {error}"))?;
     let event_id = Uuid::new_v4().to_string();
-    crate::postgres::pg_enqueue_domain_outbox(
+    crate::postgres::pg_enqueue_domain_outbox_connection(
         connection,
         &event_id,
         "agent",
