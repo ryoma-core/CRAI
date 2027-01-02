@@ -8713,9 +8713,10 @@ async fn chat(
             if lease_extended!=1{
                 return Err((StatusCode::CONFLICT,Json(json!({"error":"Task dispatch lease changed before LLM invocation"}))));
             }
-            let span_id = engineering_intelligence::start_agent_execution_span_queued(
-                state.agent_writer.clone(),
-                state.postgres.as_ref().map(|p|&p.agent),
+            let span_id = engineering_intelligence::start_agent_execution_span_postgres(
+                &state.postgres.as_ref().ok_or_else(||(
+                    StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Agent pool is unavailable"}))
+                ))?.agent,
                 engineering_intelligence::AgentExecutionSpanStart {
                     project_id: project_id.to_owned(),
                     task_id: task_id.clone(),
@@ -11467,9 +11468,11 @@ async fn chat(
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) =
             execution_span_binding.as_ref()
         {
-            let _ = engineering_intelligence::finish_agent_execution_span_queued(
-                state.agent_writer.clone(),
-                state.postgres.as_ref().map(|p|&p.agent),
+            let _ = engineering_intelligence::finish_agent_execution_span_postgres(
+                &state.postgres.as_ref().ok_or_else(||(
+                    StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Agent pool is unavailable"}))
+                ))?.agent,
+                
                 span_id.clone(),
                 dispatch_id.clone(),
                 lease_owner.clone(),
@@ -11739,9 +11742,11 @@ async fn chat(
 
     if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref()
     {
-        let finalized = engineering_intelligence::finish_agent_execution_span_queued(
-            state.agent_writer.clone(),
-            state.postgres.as_ref().map(|p|&p.agent),
+        let finalized = engineering_intelligence::finish_agent_execution_span_postgres(
+            &state.postgres.as_ref().ok_or_else(||(
+                StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Agent pool is unavailable"}))
+            ))?.agent,
+            
             span_id.clone(),
             dispatch_id.clone(),
             lease_owner.clone(),
