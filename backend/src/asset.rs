@@ -3215,7 +3215,7 @@ pub async fn create_asset_revision(
     Json(request): Json<CreateAssetRevision>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let target_project_id = require_asset_project_write(&state, &project_id).await?;
+    let target_project_id = require_asset_project_write_postgres(&state, &project_id).await?;
     let brief = request.brief.trim();
     if brief.is_empty() || brief.len() > 4000 {
         return Err(err(
@@ -3223,7 +3223,7 @@ pub async fn create_asset_revision(
             "Revision brief must contain 1 to 4000 characters",
         ));
     }
-    if postgres_asset_enabled() {
+    {
         let pool=&state.postgres.as_ref().ok_or_else(||err(
             StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"
         ))?.agent;
@@ -3294,168 +3294,8 @@ pub async fn create_asset_revision(
         })?;
         return Ok(Json(response));
     }
-    let parent = sqlx::query(
-        "SELECT title,job_type,status,result_json,parameters_json
-         FROM asset_jobs WHERE id=? AND asset_project_id=?",
-    )
-    .bind(&parent_job_id)
-    .bind(&project_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Source Asset Job was not found"))?;
-    if parent.get::<String, _>("status") != "succeeded" {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "A revision can only start from a succeeded Asset Job",
-        ));
-    }
-    let parent_type: String = parent.get("job_type");
-    if !matches!(
-        parent_type.as_str(),
-        "static_prop"
-            | "humanoid_character"
-            | "image_to_3d"
-            | "modular_environment"
-            | "animation_authoring"
-            | "rig_retargeting"
-            | "facial_animation"
-            | "texture_atlas"
-            | "lod_generation"
-            | "asset_pipeline_e2e"
-    ) {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "This Job type cannot produce an Asset revision",
-        ));
-    }
-    let parent_title: String = parent.get("title");
-    let result: Value = parent
-        .get::<Option<String>, _>("result_json")
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .ok_or_else(|| {
-            err(
-                StatusCode::CONFLICT,
-                "The source Job has no structured result",
-            )
-        })?;
-    let expected_glb = format!(".crai/jobs/{parent_job_id}/asset.glb");
-    if !result
-        .get("output_files")
-        .and_then(Value::as_array)
-        .is_some_and(|files| {
-            files
-                .iter()
-                .any(|file| file.as_str() == Some(expected_glb.as_str()))
-        })
-    {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "The source Job did not publish its expected GLB",
-        ));
-    }
-    let artifact = sqlx::query(
-        "SELECT sha256,size_bytes FROM asset_artifacts
-         WHERE asset_project_id=? AND job_id=? AND filename='asset.glb'",
-    )
-    .bind(&project_id)
-    .bind(&parent_job_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| err(StatusCode::CONFLICT, "The source GLB artifact is missing"))?;
-    let source_digest: String = artifact.get("sha256");
-    let source_size: i64 = artifact.get("size_bytes");
-    if !(20..=128 * 1024 * 1024).contains(&source_size) {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "The source GLB is outside the revision size policy",
-        ));
-    }
-    let source_blend = format!(".crai/jobs/{parent_job_id}/asset.blend");
-    let has_blend = result
-        .get("output_files")
-        .and_then(Value::as_array)
-        .is_some_and(|files| {
-            files
-                .iter()
-                .any(|file| file.as_str() == Some(source_blend.as_str()))
-        });
-    let mut parameters: Value = parent
-        .get::<String, _>("parameters_json")
-        .parse::<Value>()
-        .unwrap_or_else(|_| json!({}));
-    if !parameters.is_object() {
-        parameters = json!({});
-    }
-    if matches!(
-        parent_type.as_str(),
-        "animation_authoring"
-            | "rig_retargeting"
-            | "facial_animation"
-            | "texture_atlas"
-            | "lod_generation"
-    ) && !has_blend
-    {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "This revision type requires the source .blend checkpoint, which is missing",
-        ));
-    }
-    if has_blend {
-        parameters["source_blend"] = json!(source_blend);
-    }
-    parameters["_crai_revision"] = json!({
-        "schema_version":1,
-        "parent_job_id":parent_job_id,
-        "source_glb":expected_glb,
-        "source_glb_sha256":source_digest,
-        "source_glb_size_bytes":source_size,
-        "source_blend_available":has_blend,
-        "instruction_policy":"revision brief is a requested change; parent artifact is immutable input"
-    });
-
-    // Revisions are durable Asset Jobs too. Keep them behind the same global
-    // class/type/approval/parameter-size admission policy as first-generation jobs.
-    crate::cross_system_ledger::global_policy::evaluate_job_creation(
-        "asset",
-        &parent_type,
-        true,
-        parameters.to_string().len(),
-    )
-    .map_err(|message| err(StatusCode::UNPROCESSABLE_ENTITY, message))?;
-
-    let id = Uuid::new_v4().to_string();
-    let timestamp = now();
-    let command = CreateAssetRevisionCommand {
-        id: id.clone(),
-        asset_project_id: project_id.clone(),
-        parent_job_id: parent_job_id.clone(),
-        job_type: parent_type.clone(),
-        parent_title: parent_title.clone(),
-        brief: brief.to_owned(),
-        parameters_json: parameters.to_string(),
-        target_project_id,
-        source_glb_sha256: source_digest.clone(),
-        source_glb: expected_glb.clone(),
-        source_blend_available: has_blend,
-        timestamp_unix: timestamp,
-    };
-    let task = crate::workspace::workspace_writer_task("asset.revision.create");
-    let ticket = state
-        .agent_writer
-        .submit_create_asset_revision_task(&task, command)
-        .await
-        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket
-        .wait()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(response))
+    let parent = sqlx::quer
 }
-
 pub async fn list_jobs(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
