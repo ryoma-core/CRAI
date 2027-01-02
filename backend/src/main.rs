@@ -1385,7 +1385,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         knowledge_graph::initialize(&databases.agent).await?;
         cognitive_memory::initialize(&databases.agent).await?;
     }
-    navigation::initialize(&databases.agent).await?;
+    if !postgres_knowledge_writes_enabled() {
+        navigation::initialize(&databases.agent).await?;
+    } else {
+        println!("CRAI Navigation storage: PostgreSQL; SQLite Navigation schema initialization skipped.");
+    }
     if !std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
         memory_lifecycle::initialize(&databases.user).await?;
     }
