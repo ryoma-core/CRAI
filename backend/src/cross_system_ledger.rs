@@ -787,6 +787,55 @@ pub async fn ingest_event(
             Json(json!({"error":message})),
         )
     })?;
+
+    if let Some(pools) = state.postgres.as_ref() {
+        let mut tx = pools.runtime.begin().await.map_err(|error| (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL ledger transaction could not start","details":error.to_string()}))
+        ))?;
+        let event_result = postgres_integrity::append_cross_system_event(
+            &mut *tx, &project_id, request, received_at
+        ).await.map_err(|error| (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":"PostgreSQL cross-system event append failed","details":error}))
+        ))?;
+        postgres_integrity::append_project_audit(
+            &mut *tx,
+            &project_id,
+            "cross_system.event_ingested",
+            event_result.get("id").and_then(Value::as_str),
+            "system:cross-system-ingest",
+            json!({
+                "source":validated.source,
+                "event_type":validated.event_type,
+                "external_event_id":validated.external_event_id,
+                "event_id":event_result.get("id"),
+                "event_hash":event_result.get("event_hash"),
+                "payload_sha256":validated.payload_sha256
+            }),
+            received_at
+        ).await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"PostgreSQL project audit append failed","details":error}))
+        ))?;
+        tx.commit().await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"PostgreSQL ledger transaction commit failed","details":error.to_string()}))
+        ))?;
+        return Ok(Json(json!({
+            "success":true,
+            "id":event_result.get("id"),
+            "event_hash":event_result.get("event_hash"),
+            "payload_sha256":validated.payload_sha256,
+            "previous_hash":event_result.get("previous_hash"),
+            "causation_id":event_result.get("causation_id"),
+            "idempotent_replay":event_result.get("idempotent_replay").and_then(Value::as_bool).unwrap_or(false),
+            "append_only":true,
+            "projection_consumer":{"status":"pending","reason":"PostgreSQL projection consumer migration remains pending"},
+            "replay_available":false,
+            "storage":"postgresql"
+        })));
+    }
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| {
