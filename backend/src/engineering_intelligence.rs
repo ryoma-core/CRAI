@@ -2645,21 +2645,63 @@ pub async fn attach_acceptance_evidence_in_transaction(
     }))
 }
 
+async fn attach_acceptance_evidence_postgres(
+    pool:&PgPool,command:&AcceptanceEvidenceCommand
+)->ApiResult{
+    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let link=sqlx::query("SELECT test_kind,test_ref FROM agent.acceptance_test_links WHERE id=$1 AND project_id=$2 AND task_id=$3 FOR UPDATE")
+        .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id).fetch_optional(&mut *tx).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::NOT_FOUND,"Acceptance-test mapping not found"))?;
+    let test_kind:String=link.get("test_kind");let test_ref:String=link.get("test_ref");
+    let expected_command=match test_kind.as_str(){
+        "compiler_check"=>"cargo check --locked --message-format=json",
+        "cargo_test"=>"cargo test --locked --all-targets --no-fail-fast",
+        "integration_test"=>return Err(err(StatusCode::BAD_REQUEST,"Integration test evidence must use its dedicated allowlisted execution adapter")),
+        _=>return Err(err(StatusCode::BAD_REQUEST,"This acceptance mapping requires a dedicated trusted evidence adapter"))
+    };
+    if test_ref!=expected_command{return Err(err(StatusCode::CONFLICT,"Acceptance mapping does not match its allowlisted test command"));}
+    let check=sqlx::query("SELECT status,exit_code,timed_out,output_limited,command,started_at_unix FROM agent.compiler_checks WHERE id=$1 AND project_id=$2")
+        .bind(&command.check_id).bind(&command.project_id).fetch_optional(&mut *tx).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::NOT_FOUND,"Compiler or Cargo Test execution not found"))?;
+    let actual_command:String=check.get("command");
+    if actual_command!=expected_command{return Err(err(StatusCode::CONFLICT,"Execution command does not match this acceptance mapping"));}
+    let status:String=check.get("status");let exit:Option<i64>=check.get("exit_code");
+    let timed:bool=check.get("timed_out");let limited:bool=check.get("output_limited");let started_at:i64=check.get("started_at_unix");
+    let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM updated_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'")
+        .bind(&command.project_id).bind(&command.task_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let fresh=acceptance_evidence_is_fresh(started_at,latest_patch_at);
+    let succeeded=status=="succeeded"&&exit==Some(0)&&!timed&&!limited;
+    let evidence_status=acceptance_evidence_status(succeeded,fresh);
+    let evidence=json!({"check_id":command.check_id,"execution_kind":test_kind,"command":actual_command,"status":status,
+        "exit_code":exit,"timed_out":timed,"output_limited":limited,"started_at_unix":started_at,
+        "latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":fresh});
+    let updated=sqlx::query("UPDATE agent.acceptance_test_links SET status=$1,compiler_check_id=$2,evidence_json=$3,updated_at_unix=$4 WHERE id=$5 AND project_id=$6 AND task_id=$7 AND test_kind=$8")
+        .bind(evidence_status).bind(&command.check_id).bind(&evidence).bind(now_unix())
+        .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id).bind(&test_kind)
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Acceptance mapping changed while evidence was attached"));}
+    let linked_batches=sqlx::query_scalar::<_,String>("SELECT id FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied' ORDER BY created_at,id")
+        .bind(&command.project_id).bind(&command.task_id).fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    crate::postgres_integrity::append_project_audit(&mut tx,&command.project_id,"acceptance.test_evidence_attached",Some(&command.link_id),"agent_control",
+        json!({"task_id":command.task_id,"check_id":command.check_id,"execution_kind":test_kind,"status":evidence_status,
+            "fresh_after_latest_patch":fresh,"linked_patch_batch_ids":linked_batches}),now_unix())
+        .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"link_id":command.link_id,"execution_kind":test_kind,"status":evidence_status,"evidence":evidence,"storage":"postgresql"})))
+}
+
 pub async fn attach_acceptance_evidence(
     State(state): State<Arc<AppState>>,
     Path((project_id, task_id, link_id)): Path<(String, String, String)>,
     Json(p): Json<AcceptanceEvidenceInput>,
 ) -> ApiResult {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let command=AcceptanceEvidenceCommand{project_id,task_id,link_id,check_id:p.check_id};
+    if postgres_enabled{
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
+        return attach_acceptance_evidence_postgres(pool,&command).await;
     }
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let command = AcceptanceEvidenceCommand {
-        project_id,
-        task_id,
-        link_id,
-        check_id: p.check_id,
-    };
     let task = engineering_writer_task("engineering.acceptance.evidence", 30_000);
     let ticket = state
         .agent_writer
