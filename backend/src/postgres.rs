@@ -288,8 +288,9 @@ pub async fn pg_enqueue_domain_outbox(
     idempotency_key: &str,
     source_revision: i64,
 ) -> Result<bool, sqlx::Error> {
-    // These identities match the concrete projection workers in main.rs.
-    // The consumer contract is inserted in the caller's aggregate transaction.
+    // Durable Agent, Knowledge and Asset records remain in PostgreSQL.
+    // These workers confirm the committed outbox event or perform the explicit
+    // PostgreSQL archive side effect; they do not create permanent ES copies.
     let consumer = match domain {
         "agent" => Some("crai-postgres-agent-event-confirm-v1"),
         "knowledge" => Some("crai-postgres-knowledge-confirm-v1"),
