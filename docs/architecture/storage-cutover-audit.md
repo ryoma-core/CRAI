@@ -354,3 +354,25 @@ A consolidated Windows CI run is requested for the current PostgreSQL cutover ch
 - Fixed the HNSW full-build report to return the source embedding fingerprint captured by the build preflight. The previous expression referenced `current_hash`, which was not defined in the full-build function; this was a source-level compile defect.
 - HNSW graph/data payload checksum fields remain unpopulated and full payload integrity verification remains outstanding. Do not claim the ANN artifact integrity gate is complete.
 - These changes are implementation changes only. No PostgreSQL migration was applied to the user's local database, and no Build/Test/CI or data-parity result is claimed.
+
+
+## 10. Universal Agent/LLM Workspace migration gap
+
+The Architecture Constitution and `docs/EPHEMERAL_COGNITIVE_WORKSPACE.md` now define Elasticsearch as the shared, disposable working surface for every Agent/LLM reasoning execution. Source inspection confirms this contract is **not yet universal**:
+
+- `backend/src/agent_execution.rs` still contains a legacy task-scoped shared workspace projection through `workspace_manager::persist_shared_agent_workspace`.
+- `backend/src/workspace_manager.rs` writes `_agent_workspace` into `project_tasks.details_json` through a SQLite transaction. This persists transient role/stage summaries and handoff state in the wrong store.
+- Agent execution context construction still reads `_agent_workspace` from PostgreSQL task details in at least one PostgreSQL-backed path.
+- Agent action results are staged into ES for executions with a resolved Cognitive Workspace, but the helper returns zero records when no workspace is found. Some callsites log and continue, so this is not yet a guaranteed universal workspace contract.
+- Legacy Agent execution has both PostgreSQL and SQLite branches. Migrating the workspace projection requires a durable task-to-execution/workspace identity and ES lifecycle integration, not a direct replacement of the SQL UPDATE alone.
+
+Required implementation sequence:
+
+1. Define and persist the minimal task-to-run/execution identity and workspace lifecycle metadata in PostgreSQL.
+2. Ensure every Agent run and child role execution creates or joins the correct ES Workspace before reasoning begins.
+3. Replace `persist_shared_agent_workspace` with ES workspace record writes and reads, including handoff/revision/status projection.
+4. Remove `_agent_workspace` reads/writes from `project_tasks.details_json` and update tests to assert ES behavior and durable PG control metadata separately.
+5. Make missing/unavailable workspace a defined execution failure/recovery state for reasoning paths; do not silently skip staging.
+6. Route all LLM/Agent context construction through bounded workspace retrieval, then delete workspace records on terminal execution with crash/TTL recovery.
+
+Do not remove the existing SQLite Agent execution path until its callers and durable state transitions are migrated coherently. This audit entry is based on source inspection; it is not a Build/Test/CI result.
