@@ -1356,6 +1356,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "CRAI PostgreSQL Runtime telemetry import: samples={}, layers={}, source_count={}, target_count={}",
             telemetry_import.0, telemetry_import.1, telemetry_source_count, telemetry_target_count
         );
+        let telemetry_parity = postgres::verify_native_runtime_telemetry_parity(
+            &databases.agent,
+            &pools.telemetry,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("PostgreSQL Runtime telemetry content parity failed: {error}"))
+        })?;
+        for item in telemetry_parity {
+            println!("CRAI PostgreSQL Runtime telemetry parity: {item}");
+        }
         let archive_tables_exist: bool = sqlx::query_scalar(
             "SELECT COUNT(*)=3 FROM sqlite_master WHERE type='table' AND name IN ('cold_archives','cold_archive_conversations','cold_archive_terms')",
         ).fetch_one(&databases.user).await?;
