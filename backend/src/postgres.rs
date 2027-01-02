@@ -4644,8 +4644,8 @@ pub async fn pg_claim_agent_run_resume(pool:&PgPool,project_id:&str,run_id:&str,
          WHERE id=$1 AND project_id=$2 AND status IN ('failed','awaiting_approval') AND cancel_requested_at_unix IS NULL"
     ).bind(run_id).bind(project_id).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     if updated.rows_affected()!=1{return Ok(false);}
-    // Repair lifecycle remains a separate repository; do not issue writes
-    // against an Agent schema table that is not part of the PG migration set.
+    sqlx::query("UPDATE agent.agent_repair_runs SET status='active',updated_at_unix=$3 WHERE project_id=$1 AND run_id=$2 AND status IN ('interrupted','awaiting_approval')")
+        .bind(project_id).bind(run_id).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     let payload=serde_json::json!({"run_id":run_id,"repair_budget_exhausted":repair_budget_exhausted});
     pg_enqueue_domain_outbox(&mut tx,&uuid::Uuid::new_v4().to_string(),"agent","agent_run",run_id,
         "agent.run.resumed",&payload,&format!("agent.run.resumed:{run_id}:{now}"),now).await?;
