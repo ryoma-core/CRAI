@@ -1178,19 +1178,22 @@ pub fn require_permission(
                         evidence_refs:vec![format!("permission-grant:{grant_id}")],
                     },consumed_at).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
             }
-                crate::postgres::pg_enqueue_domain_outbox(
-                    &mut tx,
-                    &Uuid::new_v4().to_string(),
-                    "agent",
-                    "project_permission_grant",
-                    &grant_id,
-                    "agent.project_permission.consumed",
-                    &json!({"grant_id":grant_id,"project_id":command.project_id,
-                        "capability":command.capability,"resource":command.resource,
-                        "consumed_at_unix":consumed_at}),
-                    &format!("permission-grant:{grant_id}:consumed"),
-                    consumed_at,
-                ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                if one_time {
+                    crate::postgres::pg_enqueue_domain_outbox(
+                        &mut tx,
+                        &Uuid::new_v4().to_string(),
+                        "agent",
+                        "project_permission_grant",
+                        &grant_id,
+                        "agent.project_permission.consumed",
+                        &json!({"grant_id":grant_id,"project_id":command.project_id,
+                            "capability":command.capability,"resource":command.resource,
+                            "consumed_at_unix":consumed_at}),
+                        &format!("permission-grant:{grant_id}:consumed"),
+                        consumed_at,
+                    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    
+                }
             tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
             return Ok(());
         }
