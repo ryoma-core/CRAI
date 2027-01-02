@@ -4646,6 +4646,26 @@ pub async fn create_patch_batch_postgres_in_transaction(
             "unified_diff":proposal.unified_diff
         }));
     }
+    // Persist the Agent Run link in the same transaction as the Batch and
+    // proposal rows. The action key is emitted by Agent execution as
+    // "{run_id}:{action_round}:{action_index}".
+    if let Some(action_key)=command.agent_action_key.as_deref() {
+        let parts:Vec<&str>=action_key.split(':').collect();
+        if parts.len()==3 {
+            if let (Ok(action_round),Ok(action_index))=(parts[1].parse::<i32>(),parts[2].parse::<i32>()) {
+                if (1..=2).contains(&action_round) && action_index>=0 {
+                    sqlx::query(
+                        "INSERT INTO agent.agent_run_patch_batches
+                         (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
+                         VALUES($1,$2,$3,$4,$5,$6)"
+                    ).bind(parts[0]).bind(&command.project_id).bind(&command.batch_id)
+                     .bind(action_round).bind(action_index).bind(chrono::Utc::now().timestamp())
+                     .execute(&mut *connection).await
+                     .map_err(|error|format!("Agent Run Patch Batch link insert failed: {error}"))?;
+                }
+            }
+        }
+    }
     crate::postgres_integrity::append_project_audit(
         connection,&command.project_id,"patch_batch.proposed",Some(&command.batch_id),"local_user",
         json!({"title":command.title,"file_count":previews.len(),"total_bytes":command.total_bytes}),
