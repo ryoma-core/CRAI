@@ -16008,16 +16008,19 @@ pub(crate) async fn resume_run_impl(
         "action_rounds":action_rounds,"additional_actions_deferred":deferred_actions
     }));
 
-    let (has_patch_links, pending_patch, applied_patch, rejected_patch) =
-        match agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
-            .await
-        {
-            Ok(state) => state,
-            Err(error) => {
-                results.push(json!({"type":"patch_lifecycle","status":"failed","error":error}));
-                (false, false, false, false)
-            }
-        };
+    let final_patch_state=if postgres_agent_writes {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+        crate::postgres::pg_agent_run_patch_state(pool,&project_id,&run_id).await
+    }else{
+        agent_run_patch_state(state.agent_db.clone(),project_id.clone(),run_id.clone()).await
+    };
+    let (has_patch_links,pending_patch,applied_patch,rejected_patch)=match final_patch_state{
+        Ok(state)=>state,
+        Err(error)=>{
+            results.push(json!({"type":"patch_lifecycle","status":"failed","error":error}));
+            (false,false,false,false)
+        }
+    };
     let awaiting_approval = if has_patch_links {
         pending_patch
     } else {
