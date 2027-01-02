@@ -293,6 +293,9 @@ pub async fn consolidate_memories(
     State(state): State<Arc<AppState>>,
     Json(request): Json<MemoryConsolidationRequest>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Cognitive Memory operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     let limit = request.limit.unwrap_or(256).clamp(1, 500);
     validate_consolidation_cursor(
         request.after_created_at.as_deref(),
@@ -696,6 +699,9 @@ pub async fn memory_hierarchy(
     State(state): State<Arc<AppState>>,
     Query(query): Query<MemoryHierarchyQuery>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Cognitive Memory operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     let (page_limit, page_offset) = memory_hierarchy_page_bounds(query.limit, query.offset)
         .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
     let rows = sqlx::query(
