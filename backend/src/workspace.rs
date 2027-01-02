@@ -1087,19 +1087,6 @@ pub async fn approve_patch_batch_in_transaction(
     }))
 }
 
-async fn release_patch_lock(state: &AppState, patch_id: &str) {
-    let _ = state
-        .agent_writer
-        .execute(
-            "workspace.release_patch_lock",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM project_patch_locks WHERE proposal_id = ?",
-                vec![crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned())],
-            )],
-        )
-        .await;
-}
-
 pub async fn apply_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
