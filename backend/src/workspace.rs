@@ -2422,7 +2422,7 @@ pub async fn connect_project(
         }
         conversation_id
     } else {
-        let conversation_id = Uuid::new_v4().to_string();
+        let conversation_id = format!("project-archive-{id}");
         let title = format!("{project_name} 프로젝트");
         if postgres_user_enabled {
             let pools = state.postgres.as_ref().ok_or_else(|| {
