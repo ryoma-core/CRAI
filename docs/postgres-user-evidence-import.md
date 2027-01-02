@@ -34,12 +34,12 @@ The executable exits after import and parity verification. It does not start HTT
 ## Success criteria
 
 The process must print import counts and successful parity results for:
-- User conversations, messages, and attachments (identity/count parity).
+- User conversations, messages, and attachments (full row-payload parity).
 - Evidence query executions and retrieval runs (full parent payload parity).
 - Evidence retrieval channel hits and fallbacks (full child payload parity).
 - Cold Archive catalog content, when the source catalog tables exist.
 
-The User-domain verifier currently checks identity/count parity for conversations, messages, and attachments; it does not yet perform full User row-payload parity. Treat this as an explicit remaining verification gap, not as proof of full User content equivalence.
+The User-domain verifier compares full row payloads for conversations, messages, and attachments, including ownership references, content, Evidence Envelope JSON, metadata, sequence numbers, and normalized timestamps. Cold Archive catalog content is verified separately when its source tables exist.
 
 ## After the operation
 
