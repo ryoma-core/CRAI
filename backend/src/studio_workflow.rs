@@ -2322,100 +2322,99 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
     }
 
     tokio::spawn(async move {
-        let worker_db = state.agent_db.clone();
+        let worker_db = state.agent_db.clone(); // Legacy failed-dispatch resume scan remains to be migrated.
+        let worker_pool = match state.postgres.as_ref() {
+            Some(pools) => pools.agent.clone(),
+            None => {
+                eprintln!("Persistent DAG worker requires the PostgreSQL Agent pool");
+                return;
+            }
+        };
         let worker_id = format!("crai-dag-worker-{}", std::process::id());
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // Keep a keyset cursor in memory. Updating second-resolution timestamps
-        // cannot distinguish hundreds of projects scanned in one worker tick.
         let mut project_scan_cursor = String::new();
 
         loop {
             ticker.tick().await;
-            let mut scan_connection = match acquire_scheduler_connection(worker_db.clone()).await {
-                Ok(connection) => connection,
-                Err(error) => {
-                    eprintln!("Persistent DAG worker could not acquire scan connection: {error}");
-                    continue;
-                }
-            };
             let deactivation_now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            if let Err(error) = state.agent_writer.execute(
-                "dag-worker-deactivate-idle-schedulers",
-                vec![crate::sqlite_writer::WriteStatement::new(
-                    "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
-                     WHERE enabled=1 AND NOT EXISTS (
-                        SELECT 1 FROM project_tasks
-                        WHERE project_tasks.project_id=agent_project_dag_schedulers.project_id
-                          AND project_tasks.status IN ('planned','in_progress')
-                     )
-                     AND NOT EXISTS (
-                        SELECT 1 FROM agent_task_dispatches
-                        WHERE agent_task_dispatches.project_id=agent_project_dag_schedulers.project_id
-                          AND agent_task_dispatches.status='failed'
-                          AND agent_task_dispatches.agent_run_id IS NOT NULL
-                          AND agent_task_dispatches.attempt<7
-                     )",
-                    vec![crate::sqlite_writer::SqliteValue::Integer(deactivation_now)],
-                )],
-            ).await {
-                eprintln!("Persistent DAG worker could not deactivate idle schedulers: {error}");
-            }
-            let projects = sqlx::query_as::<_, (String, i64)>(
-                "SELECT scheduler.project_id,scheduler.max_parallelism
-                 FROM agent_project_dag_schedulers AS scheduler
-                 WHERE scheduler.enabled=1 AND scheduler.project_id>?
-                 ORDER BY scheduler.project_id LIMIT 256",
+            if let Err(error) = sqlx::query(
+                "UPDATE agent.project_dag_schedulers AS scheduler
+                 SET enabled=FALSE,updated_at_unix=$1
+                 WHERE scheduler.enabled=TRUE
+                   AND NOT EXISTS (
+                     SELECT 1 FROM agent.project_tasks task
+                     WHERE task.project_id=scheduler.project_id
+                       AND task.status IN ('planned','in_progress')
+                   )
+                   AND NOT EXISTS (
+                     SELECT 1 FROM agent.agent_task_dispatches dispatch
+                     WHERE dispatch.project_id=scheduler.project_id
+                       AND dispatch.status='failed'
+                       AND dispatch.agent_run_id IS NOT NULL
+                       AND dispatch.attempt<7
+                   )",
             )
-            .bind(project_scan_cursor.clone())
-            .fetch_all(&mut *scan_connection)
-            .await;
+            .bind(deactivation_now)
+            .execute(&worker_pool)
+            .await
+            {
+                eprintln!("Persistent PostgreSQL DAG worker could not deactivate idle schedulers: {error}");
+            }
 
-            let mut projects = match projects {
+            let mut projects = match sqlx::query_as::<_, (String,i64)>(
+                "SELECT project_id,max_parallelism
+                 FROM agent.project_dag_schedulers
+                 WHERE enabled=TRUE AND project_id>$1
+                 ORDER BY project_id LIMIT 256",
+            )
+            .bind(&project_scan_cursor)
+            .fetch_all(&worker_pool)
+            .await {
                 Ok(projects) => projects,
                 Err(error) => {
-                    eprintln!("Persistent DAG worker project scan failed: {error}");
+                    eprintln!("Persistent PostgreSQL DAG worker project scan failed: {error}");
                     continue;
                 }
             };
             if projects.is_empty() && !project_scan_cursor.is_empty() {
-                // Wrap immediately so the recovery scan still runs on this tick.
                 project_scan_cursor.clear();
-                projects = match sqlx::query_as::<_, (String, i64)>(
-                    "SELECT scheduler.project_id,scheduler.max_parallelism
-                     FROM agent_project_dag_schedulers AS scheduler
-                     WHERE scheduler.enabled=1 AND scheduler.project_id>?
-                     ORDER BY scheduler.project_id LIMIT 256",
+                projects = match sqlx::query_as::<_, (String,i64)>(
+                    "SELECT project_id,max_parallelism
+                     FROM agent.project_dag_schedulers
+                     WHERE enabled=TRUE AND project_id>$1
+                     ORDER BY project_id LIMIT 256",
                 )
-                .bind(project_scan_cursor.clone())
-                .fetch_all(&mut *scan_connection)
-                .await
-                {
+                .bind(&project_scan_cursor)
+                .fetch_all(&worker_pool)
+                .await {
                     Ok(projects) => projects,
                     Err(error) => {
-                        eprintln!("Persistent DAG worker wrapped project scan failed: {error}");
+                        eprintln!("Persistent PostgreSQL DAG worker wrapped scan failed: {error}");
                         continue;
                     }
                 };
             }
-            drop(scan_connection);
-            if let Some((last_project_id, _)) = projects.last() {
+            if let Some((last_project_id,_)) = projects.last() {
                 project_scan_cursor = last_project_id.clone();
             }
 
             for (project_id, max_parallelism) in projects {
-                if let Err(error) = crate::agent_execution::recover_stale_agent_runs_queued(
-                    &state.agent_writer,
-                    project_id.clone(),
-                )
-                .await
-                {
-                    eprintln!(
-                        "Persistent DAG worker stale-run recovery failed for {project_id}: {error}"
-                    );
+                let recovery_now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as i64;
+                if let Err(error) = crate::postgres::pg_recover_stale_agent_runs(
+                    &worker_pool,
+                    &project_id,
+                    recovery_now.saturating_sub(crate::agent_execution::MAX_AGENT_RUN_DURATION_SECONDS + 300),
+                    recovery_now,
+                    500,
+                ).await {
+                    eprintln!("Persistent PostgreSQL DAG worker stale Agent Run recovery failed for {project_id}: {error}");
                     continue;
                 }
                 let payload = json!({
