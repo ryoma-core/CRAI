@@ -3809,26 +3809,20 @@ async fn review_knowledge_claim(
     axum::extract::Path(claim_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let postgres_knowledge=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|
-        matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let (claim_text,evidence_reference,artifact_content):(String,Option<String>,String)=if postgres_knowledge {
-        let pool=&state.postgres.as_ref().ok_or_else(||(
-            StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
-        ))?.knowledge;
-        let row=sqlx::query("SELECT c.claim_text,c.evidence_reference,a.content
-            FROM knowledge.claims c JOIN knowledge.artifacts a ON a.id=c.artifact_id WHERE c.id=$1")
-            .bind(&claim_id).fetch_optional(pool).await.map_err(|e|(
-                StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Claim review lookup failed","details":e.to_string()}))
-            ))?.ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge claim was not found"}))))?;
-        (sqlx::Row::get(&row,"claim_text"),sqlx::Row::get(&row,"evidence_reference"),sqlx::Row::get(&row,"content"))
-    } else {
-        let row=sqlx::query("SELECT c.claim_text,c.evidence_reference,a.content
-            FROM knowledge_claims c JOIN knowledge_artifacts a ON a.id=c.artifact_id WHERE c.id=?")
-            .bind(&claim_id).fetch_optional(&state.agent_db).await.map_err(|e|(
-                StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Claim review lookup failed","details":e.to_string()}))
-            ))?.ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge claim was not found"}))))?;
-        (sqlx::Row::get(&row,"claim_text"),sqlx::Row::get(&row,"evidence_reference"),sqlx::Row::get(&row,"content"))
-    };
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    let row=sqlx::query(
+        "SELECT c.claim_text,c.evidence_reference,a.content
+         FROM knowledge.claims c JOIN knowledge.artifacts a ON a.id=c.artifact_id
+         WHERE c.id=$1"
+    ).bind(&claim_id).fetch_optional(pool).await.map_err(|error|(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Claim review lookup failed","details":error.to_string()}))
+    ))?.ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge claim was not found"}))))?;
+    let claim_text:String=sqlx::Row::get(&row,"claim_text");
+    let evidence_reference:Option<String>=sqlx::Row::get(&row,"evidence_reference");
+    let artifact_content:String=sqlx::Row::get(&row,"content");
     let evidence: Value = evidence_reference
         .as_deref()
         .and_then(|value| serde_json::from_str(value).ok())
@@ -3975,33 +3969,18 @@ async fn review_knowledge_claim(
     }
     let review_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    if postgres_knowledge {
-        let pool=&state.postgres.as_ref().ok_or_else(||(
-            StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
-        ))?.knowledge;
-        let inserted=sqlx::query("INSERT INTO knowledge.claim_reviews(id,claim_id,reviewer,assessment,rationale,evidence_quote,created_at_unix) VALUES($1,$2,'local_llm',$3,$4,$5,$6)")
-            .bind(&review_id).bind(&claim_id).bind(assessment).bind(rationale)
-            .bind(if evidence_quote.is_empty(){None}else{Some(evidence_quote)}).bind(now)
-            .execute(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Claim review could not be persisted","details":e.to_string()}))))?;
-        if inserted.rows_affected()!=1 { return Err((StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Claim review insert did not persist"})))); }
-    } else {
-        state.agent_writer.execute(
-            "knowledge.persist_claim_review",
-            vec![sqlite_writer::WriteStatement::new(
-                "INSERT INTO knowledge_claim_reviews (id, claim_id, reviewer, assessment, rationale, evidence_quote, created_at_unix) VALUES (?, ?, 'local_llm', ?, ?, ?, ?)",
-                vec![
-                    sqlite_writer::SqliteValue::Text(review_id.clone()),
-                    sqlite_writer::SqliteValue::Text(claim_id.clone()),
-                    sqlite_writer::SqliteValue::Text(assessment.to_owned()),
-                    sqlite_writer::SqliteValue::Text(rationale.to_owned()),
-                    if evidence_quote.is_empty() { sqlite_writer::SqliteValue::Null } else { sqlite_writer::SqliteValue::Text(evidence_quote.to_owned()) },
-                    sqlite_writer::SqliteValue::Integer(now),
-                ],
-            )],
-        ).await.map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Claim review could not be persisted", "details": error })),
-        ))?;
+    let inserted=sqlx::query(
+        "INSERT INTO knowledge.claim_reviews
+         (id,claim_id,reviewer,assessment,rationale,evidence_quote,created_at_unix)
+         VALUES($1,$2,'local_llm',$3,$4,$5,$6)"
+    ).bind(&review_id).bind(&claim_id).bind(assessment).bind(rationale)
+      .bind(if evidence_quote.is_empty(){None}else{Some(evidence_quote)})
+      .bind(now).execute(pool).await.map_err(|error|(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Claim review could not be persisted","details":error.to_string()}))
+    ))?;
+    if inserted.rows_affected()!=1 {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Claim review insert did not persist"}))));
     }
     Ok(Json(json!({
         "review_id": review_id,
