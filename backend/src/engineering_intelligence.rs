@@ -3913,8 +3913,6 @@ pub(crate) struct AgentRuntimeEventInput {
 }
 
 pub async fn record_agent_runtime_event(
-    _pool: SqlitePool,
-    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     input: AgentRuntimeEventInput,
 ) -> Result<(), String> {
@@ -4995,94 +4993,26 @@ mod observability_provenance_tests {
 mod agent_runtime_observability_tests {
     use super::{record_agent_runtime_event, AgentRuntimeEventInput};
     use serde_json::json;
-    use sqlx::{sqlite::SqlitePoolOptions, Row};
 
     #[tokio::test]
-    async fn role_runtime_events_are_linked_to_the_dispatched_task() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::raw_sql(
-            "CREATE TABLE agent_runs(id TEXT,project_id TEXT);
-             CREATE TABLE project_tasks(id TEXT,project_id TEXT);
-             CREATE TABLE agent_task_dispatches(project_id TEXT,agent_run_id TEXT,task_id TEXT);
-             CREATE TABLE engineering_observability_events(
-                id TEXT PRIMARY KEY,project_id TEXT,run_id TEXT,task_id TEXT,component TEXT,
-                event_type TEXT,severity TEXT,duration_ms INTEGER,details_json TEXT,created_at_unix INTEGER);
-             INSERT INTO agent_runs VALUES('run-1','p1');
-             INSERT INTO project_tasks VALUES('task-1','p1');
-             INSERT INTO agent_task_dispatches VALUES('p1','run-1','task-1');"
-        ).execute(&pool).await.unwrap();
-
-        let writer = crate::sqlite_writer::SqliteWriteQueue::start(
-            pool.clone(),
-            "engineering-observability-test",
-        )
-        .await
-        .unwrap();
-        record_agent_runtime_event(
-            pool.clone(),
-            &writer,
+    async fn rejects_invalid_role_before_resolving_postgres_pool() {
+        let result = record_agent_runtime_event(
+            None,
             AgentRuntimeEventInput {
                 project_id: "p1".to_owned(),
                 run_id: "run-1".to_owned(),
-                task_id: Some("task-1".to_owned()),
-                role: "Reviewer".to_owned(),
+                task_id: None,
+                role: "UnknownRole".to_owned(),
                 event_type: "request_started".to_owned(),
                 severity: "info".to_owned(),
                 duration_ms: None,
-                details: json!({"model":"reviewer-model"}),
-            },
-        )
-        .await
-        .unwrap();
-        record_agent_runtime_event(
-            pool.clone(),
-            &writer,
-            AgentRuntimeEventInput {
-                project_id: "p1".to_owned(),
-                run_id: "run-1".to_owned(),
-                task_id: Some("task-1".to_owned()),
-                role: "Reviewer".to_owned(),
-                event_type: "request_completed".to_owned(),
-                severity: "info".to_owned(),
-                duration_ms: Some(1250),
-                details: json!({"http_status":200}),
-            },
-        )
-        .await
-        .unwrap();
-
-        let rows=sqlx::query("SELECT component,event_type,duration_ms FROM engineering_observability_events ORDER BY created_at_unix,rowid")
-            .fetch_all(&pool).await.unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(
-            rows[0].get::<String, _>("component"),
-            "agent_runtime.Reviewer"
-        );
-        assert_eq!(rows[0].get::<String, _>("event_type"), "request_started");
-        assert_eq!(rows[1].get::<String, _>("event_type"), "request_completed");
-        assert_eq!(rows[1].get::<Option<i64>, _>("duration_ms"), Some(1250));
-
-        assert!(record_agent_runtime_event(
-            pool.clone(),
-            &writer,
-            AgentRuntimeEventInput {
-                project_id: "p1".to_owned(),
-                run_id: "run-1".to_owned(),
-                task_id: Some("task-foreign".to_owned()),
-                role: "Reviewer".to_owned(),
-                event_type: "request_completed".to_owned(),
-                severity: "info".to_owned(),
-                duration_ms: Some(1),
                 details: json!({}),
             },
         )
-        .await
-        .is_err());
-        writer.shutdown().await.unwrap();
+        .await;
+        assert!(result
+            .unwrap_err()
+            .contains("Invalid internal Agent runtime observability event"));
     }
 }
 
