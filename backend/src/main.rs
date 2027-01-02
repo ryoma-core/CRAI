@@ -1734,6 +1734,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     }
 
+    // Explicit operator-only cleanup of legacy durable-domain Elasticsearch
+    // projections. This runs before maintenance workers and never touches
+    // execution-scoped workspace documents or whole indices.
+    let purge_legacy_es_requested = std::env::var("CRAI_ELASTICSEARCH_PURGE_LEGACY_DOMAIN_PROJECTIONS")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if purge_legacy_es_requested {
+        let confirmation = std::env::var("CRAI_ELASTICSEARCH_PURGE_CONFIRM").unwrap_or_default();
+        if confirmation != "PURGE_LEGACY_DOMAIN_PROJECTIONS" {
+            return Err(std::io::Error::other(
+                "Legacy Elasticsearch cleanup refused: set CRAI_ELASTICSEARCH_PURGE_CONFIRM=PURGE_LEGACY_DOMAIN_PROJECTIONS explicitly.",
+            ).into());
+        }
+        let inventory = workspace_manager.inspect_legacy_domain_projections().await
+            .map_err(|error| std::io::Error::other(format!("Legacy Elasticsearch projection inventory failed: {error}")))?;
+        println!("CRAI legacy Elasticsearch durable-domain projection inventory: {inventory}");
+        let result = workspace_manager.purge_legacy_domain_projections(&confirmation).await
+            .map_err(|error| std::io::Error::other(format!("Legacy Elasticsearch projection cleanup failed: {error}")))?;
+        println!("CRAI legacy Elasticsearch durable-domain projection cleanup: {result}");
+        println!("Only explicitly enumerated legacy record_kind values were targeted; no index or execution-scoped workspace was deleted.");
+        return Ok(());
+    }
+
     workspace_manager.spawn_maintenance_worker();
 
     let postgres_agent_writes_enabled = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
