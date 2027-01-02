@@ -290,66 +290,20 @@ async fn prune_inactive_memory_projection(
 /// Materializes the current experience hierarchy without promoting unverified
 /// success claims into semantic or procedural memory.
 pub async fn consolidate_memories(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<MemoryConsolidationRequest>,
-) -> ApiResult {
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<MemoryConsolidationRequest>,
+)->ApiResult{
     let limit=request.limit.unwrap_or(256).clamp(1,500);
     validate_consolidation_cursor(
-        request.after_created_at.as_deref(),
-        request.after_id.as_deref(),
-    )
-    .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
-    let command=MemoryConsolidationCommand{limit,after_created_at:request.after_created_at,after_id:request.after_id};
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
-        let value=consolidate_memories_postgres(pool,&command).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(value));
-    }
-    let task_id = Uuid::new_v4().to_string();
-    let created_at_unix_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(i64::MAX as u128) as i64;
-    let task = crate::task_protocol::TaskEnvelope {
-        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
-        task_id: task_id.clone(),
-        correlation_id: task_id,
-        requester_id: "backend.cognitive_memory".into(),
-        target_id: "sqlite_writer.agent".into(),
-        task_type: "sqlite_writer".into(),
-        operation: "cognitive_memory.consolidate".into(),
-        payload: None,
-        payload_ref: None,
-        status: crate::task_protocol::TaskStatus::Pending,
-        created_at_unix_ms,
-        deadline_at_unix_ms: created_at_unix_ms.saturating_add(120_000),
-        attempt: 1,
-        max_attempts: 3,
-        lease_owner: None,
-        lease_expires_at_unix_ms: None,
-        error: None,
-        cancel_requested_at_unix_ms: None,
-        acknowledged_at_unix_ms: None,
+        request.after_created_at.as_deref(),request.after_id.as_deref()
+    ).map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
+    let command=MemoryConsolidationCommand{
+        limit,after_created_at:request.after_created_at,after_id:request.after_id
     };
-    let ticket = state
-        .agent_writer
-        .submit_cognitive_memory_consolidate_task(&task, command)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket
-        .wait()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let payload = result.returned_text.as_deref().ok_or_else(|| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Cognitive consolidation result is missing",
-        )
-    })?;
-    let value = serde_json::from_str::<Value>(payload)
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
+    let value=consolidate_memories_postgres(pool,&command).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(value))
 }
 
