@@ -14381,31 +14381,31 @@ fn agent_run_cancel_requested_selected(
     postgres: Option<crate::postgres::PostgresPools>,
     project_id: &str,
     run_id: &str,
-) -> impl std::future::Future<Output = Result<bool, String>> + Send + 'static {
-    // The cancellation probe is used by spawned Agent workers. Capture an owned
-    // pool and identifiers so SQLx does not retain borrowed executor inputs.
-    let pool = pool.clone();
-    let project_id = project_id.to_owned();
-    let run_id = run_id.to_owned();
+) -> impl std::future::Future<Output=Result<bool,String>>+Send+'static {
+    let pool=pool.clone();
+    let project_id=project_id.to_owned();
+    let run_id=run_id.to_owned();
     async move {
-        let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-            .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-        if postgres_agent_writes {
-            let pools = postgres.ok_or_else(|| "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
-            return crate::postgres::pg_agent_run_cancel_requested(&pools.agent,&project_id,&run_id).await;
+        if let Some(pools)=postgres {
+            return crate::postgres::pg_agent_run_cancel_requested(
+                &pools.agent,&project_id,&run_id
+            ).await;
         }
-        let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
-        let requested: Option<Option<i64>> = sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?",
-        )
-        .bind(run_id.to_owned())
-        .bind(project_id)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|error| error.to_string())?;
-        let requested = requested
-            .ok_or_else(|| "Agent Run disappeared while checking cancellation".to_string())?;
-        Ok(requested.is_some())
+        #[cfg(test)]
+        {
+            let mut connection=pool.acquire().await.map_err(|e|e.to_string())?;
+            let requested:Option<Option<i64>>=sqlx::query_scalar::<_,Option<i64>>(
+                "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?"
+            ).bind(&run_id).bind(&project_id).fetch_optional(&mut *connection).await
+              .map_err(|e|e.to_string())?;
+            return requested.map(|value|value.is_some())
+                .ok_or_else(||"Agent Run disappeared while checking cancellation".to_owned());
+        }
+        #[cfg(not(test))]
+        {
+            let _=pool;
+            Err("PostgreSQL Agent pool is unavailable for cancellation checks; SQLite fallback is disabled".to_owned())
+        }
     }
 }
 
