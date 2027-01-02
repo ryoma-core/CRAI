@@ -3199,6 +3199,125 @@ pub async fn pg_record_native_runtime_telemetry(
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(true)
 }
+
+/// Import historical native Runtime telemetry from the Agent SQLite database.
+/// The source must be quiesced for the duration of this operator-only operation.
+pub async fn import_native_runtime_telemetry_from_sqlite(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+) -> Result<(u64, u64), String> {
+    use sqlx::Row;
+    let mut source = sqlite.begin().await.map_err(|e| e.to_string())?;
+    let mut target = postgres.begin().await.map_err(|e| e.to_string())?;
+    let mut samples = 0_u64;
+    let mut layers = 0_u64;
+    let mut offset = 0_i64;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id,project_id,runtime_instance_id,model_fingerprint,process_id,observed_at_unix_ms,
+             kv_capacity_bytes,kv_used_bytes,kv_occupied_cells,kv_total_cells,kv_type_k,kv_type_v,
+             moe_cache_capacity_bytes,moe_cache_resident_bytes,moe_cache_hits,moe_cache_misses,
+             moe_cache_evictions,moe_cpu_fallbacks,moe_transfer_bytes,moe_transfer_duration_us,
+             moe_prefetch_hits,moe_prefetch_misses,layer_count,created_at_unix
+             FROM native_runtime_telemetry ORDER BY id LIMIT 500 OFFSET ?"
+        ).bind(offset).fetch_all(&mut *source).await.map_err(|e| format!("SQLite native telemetry page: {e}"))?;
+        if rows.is_empty() { break; }
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let project: String = row.try_get("project_id").map_err(|e| e.to_string())?;
+            let runtime: String = row.try_get("runtime_instance_id").map_err(|e| e.to_string())?;
+            let fingerprint: String = row.try_get("model_fingerprint").map_err(|e| e.to_string())?;
+            let process: i64 = row.try_get("process_id").map_err(|e| e.to_string())?;
+            let observed: i64 = row.try_get("observed_at_unix_ms").map_err(|e| e.to_string())?;
+            let kv_capacity: Option<i64> = row.try_get("kv_capacity_bytes").map_err(|e| e.to_string())?;
+            let kv_used: Option<i64> = row.try_get("kv_used_bytes").map_err(|e| e.to_string())?;
+            let kv_occupied: Option<i64> = row.try_get("kv_occupied_cells").map_err(|e| e.to_string())?;
+            let kv_total: Option<i64> = row.try_get("kv_total_cells").map_err(|e| e.to_string())?;
+            let kv_k: Option<String> = row.try_get("kv_type_k").map_err(|e| e.to_string())?;
+            let kv_v: Option<String> = row.try_get("kv_type_v").map_err(|e| e.to_string())?;
+            let moe_capacity: Option<i64> = row.try_get("moe_cache_capacity_bytes").map_err(|e| e.to_string())?;
+            let moe_resident: Option<i64> = row.try_get("moe_cache_resident_bytes").map_err(|e| e.to_string())?;
+            let moe_hits: Option<i64> = row.try_get("moe_cache_hits").map_err(|e| e.to_string())?;
+            let moe_misses: Option<i64> = row.try_get("moe_cache_misses").map_err(|e| e.to_string())?;
+            let moe_evictions: Option<i64> = row.try_get("moe_cache_evictions").map_err(|e| e.to_string())?;
+            let cpu_fallbacks: Option<i64> = row.try_get("moe_cpu_fallbacks").map_err(|e| e.to_string())?;
+            let transfer_bytes: Option<i64> = row.try_get("moe_transfer_bytes").map_err(|e| e.to_string())?;
+            let transfer_us: Option<i64> = row.try_get("moe_transfer_duration_us").map_err(|e| e.to_string())?;
+            let prefetch_hits: Option<i64> = row.try_get("moe_prefetch_hits").map_err(|e| e.to_string())?;
+            let prefetch_misses: Option<i64> = row.try_get("moe_prefetch_misses").map_err(|e| e.to_string())?;
+            let layer_count: i64 = row.try_get("layer_count").map_err(|e| e.to_string())?;
+            let created: i64 = row.try_get("created_at_unix").map_err(|e| e.to_string())?;
+            let inserted = sqlx::query(
+                "INSERT INTO telemetry.native_runtime_telemetry
+                 (id,project_id,runtime_instance_id,model_fingerprint,process_id,observed_at_unix_ms,
+                  kv_capacity_bytes,kv_used_bytes,kv_occupied_cells,kv_total_cells,kv_type_k,kv_type_v,
+                  moe_cache_capacity_bytes,moe_cache_resident_bytes,moe_cache_hits,moe_cache_misses,
+                  moe_cache_evictions,moe_cpu_fallbacks,moe_transfer_bytes,moe_transfer_duration_us,
+                  moe_prefetch_hits,moe_prefetch_misses,layer_count,created_at_unix)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+                 ON CONFLICT(id) DO UPDATE SET
+                  project_id=EXCLUDED.project_id,runtime_instance_id=EXCLUDED.runtime_instance_id,
+                  model_fingerprint=EXCLUDED.model_fingerprint,process_id=EXCLUDED.process_id,
+                  observed_at_unix_ms=EXCLUDED.observed_at_unix_ms,kv_capacity_bytes=EXCLUDED.kv_capacity_bytes,
+                  kv_used_bytes=EXCLUDED.kv_used_bytes,kv_occupied_cells=EXCLUDED.kv_occupied_cells,
+                  kv_total_cells=EXCLUDED.kv_total_cells,kv_type_k=EXCLUDED.kv_type_k,kv_type_v=EXCLUDED.kv_type_v,
+                  moe_cache_capacity_bytes=EXCLUDED.moe_cache_capacity_bytes,
+                  moe_cache_resident_bytes=EXCLUDED.moe_cache_resident_bytes,moe_cache_hits=EXCLUDED.moe_cache_hits,
+                  moe_cache_misses=EXCLUDED.moe_cache_misses,moe_cache_evictions=EXCLUDED.moe_cache_evictions,
+                  moe_cpu_fallbacks=EXCLUDED.moe_cpu_fallbacks,moe_transfer_bytes=EXCLUDED.moe_transfer_bytes,
+                  moe_transfer_duration_us=EXCLUDED.moe_transfer_duration_us,moe_prefetch_hits=EXCLUDED.moe_prefetch_hits,
+                  moe_prefetch_misses=EXCLUDED.moe_prefetch_misses,layer_count=EXCLUDED.layer_count,
+                  created_at_unix=EXCLUDED.created_at_unix
+                 WHERE telemetry.native_runtime_telemetry.project_id=EXCLUDED.project_id
+                   AND telemetry.native_runtime_telemetry.runtime_instance_id=EXCLUDED.runtime_instance_id
+                   AND telemetry.native_runtime_telemetry.observed_at_unix_ms=EXCLUDED.observed_at_unix_ms"
+            ).bind(&id).bind(&project).bind(&runtime).bind(&fingerprint).bind(process).bind(observed)
+             .bind(kv_capacity).bind(kv_used).bind(kv_occupied).bind(kv_total).bind(kv_k).bind(kv_v)
+             .bind(moe_capacity).bind(moe_resident).bind(moe_hits).bind(moe_misses).bind(moe_evictions)
+             .bind(cpu_fallbacks).bind(transfer_bytes).bind(transfer_us).bind(prefetch_hits).bind(prefetch_misses)
+             .bind(layer_count).bind(created).execute(&mut *target).await.map_err(|e| e.to_string())?;
+            if inserted.rows_affected() == 0 {
+                return Err(format!("TELEMETRY_IMPORT_IDENTITY_CONFLICT: id={id}"));
+            }
+            let layer_rows = sqlx::query(
+                "SELECT layer_index,expert_count,resident_expert_count,invocation_count,cache_hit_count,
+                 cache_miss_count,eviction_count,transfer_bytes,transfer_duration_us,cpu_fallback_count
+                 FROM native_moe_layer_telemetry WHERE telemetry_id=? ORDER BY layer_index"
+            ).bind(&id).fetch_all(&mut *source).await.map_err(|e| e.to_string())?;
+            if layer_rows.len() as i64 != layer_count {
+                return Err(format!("TELEMETRY_IMPORT_LAYER_COUNT_MISMATCH: id={id} declared={layer_count} actual={}", layer_rows.len()));
+            }
+            sqlx::query("DELETE FROM telemetry.native_moe_layer_telemetry WHERE telemetry_id=$1")
+                .bind(&id).execute(&mut *target).await.map_err(|e| e.to_string())?;
+            for layer in layer_rows {
+                sqlx::query(
+                    "INSERT INTO telemetry.native_moe_layer_telemetry
+                     (telemetry_id,layer_index,expert_count,resident_expert_count,invocation_count,
+                      cache_hit_count,cache_miss_count,eviction_count,transfer_bytes,transfer_duration_us,cpu_fallback_count)
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"
+                ).bind(&id)
+                 .bind(layer.try_get::<i64,_>("layer_index").map_err(|e| e.to_string())?)
+                 .bind(layer.try_get::<i64,_>("expert_count").map_err(|e| e.to_string())?)
+                 .bind(layer.try_get::<i64,_>("resident_expert_count").map_err(|e| e.to_string())?)
+                 .bind(layer.try_get::<i64,_>("invocation_count").map_err(|e| e.to_string())?)
+                 .bind(layer.try_get::<i64,_>("cache_hit_count").map_err(|e| e.to_string())?)
+                 .bind(layer.try_get::<i64,_>("cache_miss_count").map_err(|e| e.to_string())?)
+                 .bind(layer.try_get::<i64,_>("eviction_count").map_err(|e| e.to_string())?)
+                 .bind(layer.try_get::<i64,_>("transfer_bytes").map_err(|e| e.to_string())?)
+                 .bind(layer.try_get::<i64,_>("transfer_duration_us").map_err(|e| e.to_string())?)
+                 .bind(layer.try_get::<i64,_>("cpu_fallback_count").map_err(|e| e.to_string())?)
+                 .execute(&mut *target).await.map_err(|e| e.to_string())?;
+                layers += 1;
+            }
+            samples += 1;
+        }
+        offset += 500;
+    }
+    target.commit().await.map_err(|e| e.to_string())?;
+    source.commit().await.map_err(|e| e.to_string())?;
+    Ok((samples, layers))
+}
+
 #[derive(Debug,Clone)]
 pub struct PgKnowledgeArtifactTerm {
     pub section_index:i64,
