@@ -10825,11 +10825,30 @@ pub(crate) async fn record_repair_strategy_outcomes_in_writer_transaction(
 
 async fn record_repair_strategy_outcomes_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
     results: Vec<Value>,
     run_status: String,
 ) -> Result<(), String> {
+    let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_agent_writes {
+        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for repair outcome persistence".to_owned())?.agent;
+        let outcome=repair_outcome(&results,&run_status);
+        let summary=truncate_text(&results.iter().rev().take(8).map(Value::to_string).collect::<Vec<_>>().join(" | "),1200);
+        let evidence=if outcome=="verified_success"{repair_verification_evidence(&results)}else{Vec::new()};
+        if outcome=="verified_success"&&evidence.is_empty(){return Err("Verified repair outcome has no structured post-failure evidence".into());}
+        let evidence_json=Value::Array(evidence);
+        let digest=crate::patch_engine::sha256_hex(evidence_json.to_string().as_bytes());
+        let repair_status=match outcome{
+            "verified_success"=>"verified_success","unresolved"=>"unresolved",
+            "awaiting_user_verification"|"unverified"=>"awaiting_verification",
+            "pending" if run_status=="awaiting_approval"=>"awaiting_approval",_=>"active"
+        };
+        crate::postgres::pg_record_agent_repair_outcome(pool,&project_id,&run_id,outcome,&summary,&evidence_json,&digest,repair_status,now_unix()).await?;
+        return Ok(());
+    }
     let command = RecordRepairStrategyOutcomesCommand {
         project_id,
         run_id,
@@ -13574,6 +13593,7 @@ pub async fn process_chat_response(
     }
     let repair_strategy_memory_warning = record_repair_strategy_outcomes_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         project_id.clone(),
         run_id.clone(),
         results.clone(),
@@ -14102,6 +14122,7 @@ pub async fn attach_verification(
 
     let repair_memory_result = record_repair_strategy_outcomes_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         project_id.to_owned(),
         run_id.to_owned(),
         results.as_array().cloned().unwrap_or_default(),
@@ -16118,6 +16139,7 @@ pub(crate) async fn resume_run_impl(
     };
     let repair_strategy_memory_warning = record_repair_strategy_outcomes_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         project_id.clone(),
         run_id.clone(),
         results.clone(),
