@@ -673,35 +673,51 @@ pub async fn reconcile_events(
                 Json(json!({"error":message})),
             )
         })?;
-    let placeholders = vec!["?"; expected_events.len()].join(",");
-    let statement = format!(
-        "SELECT external_event_id,id,event_hash,event_type,payload_json,evidence_refs_json
-         FROM cross_system_events
-         WHERE project_id=? AND source=? AND external_event_id IN ({placeholders})
-         ORDER BY external_event_id"
-    );
-    let mut query = sqlx::query(&statement).bind(&project_id).bind(&source);
-    for expected in &expected_events {
-        query = query.bind(&expected.external_event_id);
-    }
-    let rows = query.fetch_all(&state.agent_db).await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })?;
+    let rows: Vec<(String,String,String,String,String,String)> =
+        if let Some(pools) = state.postgres.as_ref() {
+            let placeholders = (1..=expected_events.len()).map(|i| format!("${}", i + 2)).collect::<Vec<_>>().join(",");
+            let statement = format!(
+                "SELECT external_event_id,id,event_hash,event_type,payload_json::text AS payload_json,
+                        evidence_refs_json::text AS evidence_refs_json
+                 FROM runtime.cross_system_events
+                 WHERE project_id=$1 AND source=$2 AND external_event_id IN ({placeholders})
+                 ORDER BY external_event_id"
+            );
+            let mut query = sqlx::query(&statement).bind(&project_id).bind(&source);
+            for expected in &expected_events { query = query.bind(&expected.external_event_id); }
+            query.fetch_all(&pools.runtime).await
+                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?
+                .into_iter().map(|row| (
+                    row.get("external_event_id"),row.get("id"),row.get("event_hash"),
+                    row.get("event_type"),row.get("payload_json"),row.get("evidence_refs_json")
+                )).collect()
+        } else {
+            let placeholders = vec!["?"; expected_events.len()].join(",");
+            let statement = format!(
+                "SELECT external_event_id,id,event_hash,event_type,payload_json,evidence_refs_json
+                 FROM cross_system_events
+                 WHERE project_id=? AND source=? AND external_event_id IN ({placeholders})
+                 ORDER BY external_event_id"
+            );
+            let mut query = sqlx::query(&statement).bind(&project_id).bind(&source);
+            for expected in &expected_events { query = query.bind(&expected.external_event_id); }
+            query.fetch_all(&state.agent_db).await
+                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?
+                .into_iter().map(|row| (
+                    row.get("external_event_id"),row.get("id"),row.get("event_hash"),
+                    row.get("event_type"),row.get("payload_json"),row.get("evidence_refs_json")
+                )).collect()
+        };
     let mut present_by_id = BTreeMap::<String, Value>::new();
-    for row in rows {
-        let external_id: String = row.get("external_event_id");
-        present_by_id.insert(
-            external_id.clone(),
-            json!({
-                "external_event_id":external_id,
-                "event_id":row.get::<String,_>("id"),
-                "event_hash":row.get::<String,_>("event_hash"),
-                "event_type":row.get::<String,_>("event_type"),
-            }),
-        );
+    for (external_id,event_id,event_hash,event_type,payload_json,evidence_refs_json) in rows {
+        let payload_digest = event_payload_sha256(&payload_json, &evidence_refs_json);
+        present_by_id.insert(external_id.clone(), json!({
+            "external_event_id":external_id,
+            "event_id":event_id,
+            "event_hash":event_hash,
+            "event_type":event_type,
+            "payload_sha256":payload_digest
+        }));
     }
     let mut missing = Vec::new();
     let mut mismatched = Vec::new();
@@ -714,8 +730,19 @@ pub async fn reconcile_events(
             .get("event_type")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if let Some(mismatch) = reconciliation_mismatch(expected, actual_type) {
+        let digest_mismatch = expected.payload_sha256.as_deref().is_some_and(|digest|
+            actual.get("payload_sha256").and_then(Value::as_str).is_none_or(|actual_digest| !digest.eq_ignore_ascii_case(actual_digest))
+        );
+        if let Some(mut mismatch) = reconciliation_mismatch(expected, actual_type) {
+            if let Some(object) = mismatch.as_object_mut() { object.insert("payload_sha256_mismatch".into(), Value::Bool(digest_mismatch)); }
             mismatched.push(mismatch);
+        } else if digest_mismatch {
+            mismatched.push(json!({
+                "external_event_id":expected.external_event_id,
+                "expected_payload_sha256":expected.payload_sha256,
+                "actual_payload_sha256":actual.get("payload_sha256"),
+                "payload_sha256_mismatch":true
+            }));
         }
     }
     let present = expected_events
@@ -735,7 +762,7 @@ pub async fn reconcile_events(
         "present_events":present,
         "missing_external_event_ids":missing,
         "mismatched_events":mismatched,
-        "verification_scope":"external_id_and_optional_event_type",
+        "verification_scope":"external_id_optional_event_type_and_payload_sha256",
         "policy":"read_only_producer_reconciliation"
     })))
 }
