@@ -2790,7 +2790,7 @@ async fn persist_agent_role_state_fenced_queued(
                     crate::cognitive_workspace::WorkspaceIndex::AgentResults,
                     &binding.root_execution_id,
                     vec![json!({
-                        "id": record_id,
+                        "source_id": record_id,
                         "record_kind": "agent_role_output",
                         "execution_id": run_id,
                         "root_execution_id": binding.root_execution_id,
