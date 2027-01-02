@@ -1191,8 +1191,9 @@ pub fn require_permission(
                             "consumed_at_unix":consumed_at}),
                         &format!("permission-grant:{grant_id}:consumed"),
                         consumed_at,
-                    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    
+                    )
+                    .await
+                    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
                 }
             tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
             return Ok(());
