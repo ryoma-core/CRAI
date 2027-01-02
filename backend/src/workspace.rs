@@ -1826,28 +1826,43 @@ pub async fn create_project(
 
     // Every project owns one persistent archive conversation from creation.
     let conversation_id = Uuid::new_v4().to_string();
-    let archive_result = state
-        .user_writer
-        .execute(
+    let archive_title = format!("{} 프로젝트", name);
+    let postgres_user_enabled = postgres_user_writes_enabled();
+    let archive_result: Result<(), String> = if postgres_user_enabled {
+        match state.postgres.as_ref() {
+            Some(pools) => sqlx::query(
+                "INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)",
+            ).bind(&conversation_id).bind(&id).bind(&archive_title)
+             .execute(&pools.user).await.map(|_| ()).map_err(|error| error.to_string()),
+            None => Err("PostgreSQL User pool is unavailable".into()),
+        }
+    } else {
+        state.user_writer.execute(
             "workspace.create_project_archive_conversation",
             vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO conversations (id, project_id, title, is_archived) VALUES (?, ?, ?, 1)",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(format!("{} 프로젝트", name)),
-            ],
-        )],
-        )
-        .await;
+                "INSERT INTO conversations (id, project_id, title, is_archived) VALUES (?, ?, ?, 1)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(archive_title),
+                ],
+            )],
+        ).await.map(|_| ()).map_err(|error| error.to_string())
+    };
 
     if let Err(archive_error) = archive_result {
-        // The archive INSERT outcome may be ambiguous. Reconcile the User DB
-        // first and do not remove the Agent DB project while an owned archive
-        // row may still exist. This preserves referential ownership on failure.
-        let cleanup_result = state
-            .user_writer
-            .execute(
+        // Compensate in the same authoritative User store, then remove the
+        // Agent project only after proving that no owned conversation remains.
+        let cleanup_result: Result<(), String> = if postgres_user_enabled {
+            match state.postgres.as_ref() {
+                Some(pools) => sqlx::query(
+                    "DELETE FROM user_domain.conversations WHERE id=$1 AND project_id=$2",
+                ).bind(&conversation_id).bind(&id).execute(&pools.user).await
+                 .map(|_| ()).map_err(|error| error.to_string()),
+                None => Err("PostgreSQL User pool is unavailable".into()),
+            }
+        } else {
+            state.user_writer.execute(
                 "workspace.compensate_project_archive_conversation",
                 vec![crate::sqlite_writer::WriteStatement::new(
                     "DELETE FROM conversations WHERE id = ? AND project_id = ?",
@@ -1856,48 +1871,56 @@ pub async fn create_project(
                         crate::sqlite_writer::SqliteValue::Text(id.clone()),
                     ],
                 )],
-            )
-            .await;
-
-        let remaining = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM conversations WHERE id = ? AND project_id = ?",
-        )
-        .bind(&conversation_id)
-        .bind(&id)
-        .fetch_one(&state.user_db)
-        .await;
+            ).await.map(|_| ()).map_err(|error| error.to_string())
+        };
+        let remaining: Result<i64, String> = if postgres_user_enabled {
+            match state.postgres.as_ref() {
+                Some(pools) => sqlx::query_scalar(
+                    "SELECT COUNT(*)::BIGINT FROM user_domain.conversations WHERE id=$1 AND project_id=$2",
+                ).bind(&conversation_id).bind(&id).fetch_one(&pools.user).await
+                 .map_err(|error| error.to_string()),
+                None => Err("PostgreSQL User pool is unavailable".into()),
+            }
+        } else {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM conversations WHERE id = ? AND project_id = ?",
+            ).bind(&conversation_id).bind(&id).fetch_one(&state.user_db).await
+             .map_err(|error| error.to_string())
+        };
 
         match remaining {
             Ok(0) => {}
             Ok(count) => {
-                let cleanup_detail = cleanup_result
-                    .err()
+                let cleanup_detail = cleanup_result.err()
                     .map(|error| format!("; cleanup error: {error}"))
                     .unwrap_or_default();
                 return Err(api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(
-                        "Project archive initialization failed and {count} archive row(s) remain. The project was retained to preserve ownership; manual reconciliation is required: {archive_error}{cleanup_detail}"
-                    ),
+                    format!("Project archive initialization failed and {count} archive row(s) remain. The project was retained to preserve ownership: {archive_error}{cleanup_detail}"),
                 ));
             }
             Err(verify_error) => {
                 return Err(api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(
-                        "Project archive initialization failed and archive cleanup could not be verified. The project was retained to preserve ownership: {archive_error}; verification: {verify_error}"
-                    ),
+                    format!("Project archive initialization failed and archive cleanup could not be verified. The project was retained to preserve ownership: {archive_error}; verification: {verify_error}"),
                 ));
             }
         }
 
-        return match state.agent_writer.execute(
-            "workspace.compensate_project_creation",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM projects WHERE id = ?",
-                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-            ).expect_rows_affected(1)],
-        ).await {
+        let rollback_result: Result<(), String> = if let Some(pools) = state.postgres.as_ref() {
+            sqlx::query("DELETE FROM agent.projects WHERE id=$1")
+                .bind(&id).execute(&pools.agent).await
+                .map(|_| ()).map_err(|error| error.to_string())
+        } else {
+            state.agent_writer.execute(
+                "workspace.compensate_project_creation",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "DELETE FROM projects WHERE id = ?",
+                    vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+                ).expect_rows_affected(1)],
+            ).await.map(|_| ()).map_err(|error| error.to_string())
+        };
+        return match rollback_result {
             Ok(_) => Err(api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Project archive initialization failed; project creation was compensated: {archive_error}"),
