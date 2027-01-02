@@ -3121,138 +3121,69 @@ pub async fn create_patch_batch(
 }
 
 pub async fn list_patch_batches(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let rows = if let Some(pools) = state.postgres.as_ref() {
-        sqlx::query(
-            "SELECT b.id,b.task_id,b.title,b.status,b.file_count::bigint AS file_count,b.total_bytes,
-                    b.created_at::text AS created_at,b.updated_at::text AS updated_at,
-                    b.impact_analysis_json,r.status AS rollback_status
-             FROM agent.project_patch_batches b
-             LEFT JOIN agent.project_patch_batch_rollbacks r ON r.batch_id=b.id
-             WHERE b.project_id=$1 ORDER BY b.created_at DESC,b.id DESC LIMIT 100"
-        ).bind(&project_id).fetch_all(&pools.agent).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-    } else {
-        sqlx::query(
-            "SELECT b.id,b.task_id,b.title,b.status,b.file_count,b.total_bytes,b.created_at,b.updated_at,
-                    b.impact_analysis_json,r.status AS rollback_status
-             FROM project_patch_batches b LEFT JOIN project_patch_batch_rollbacks r ON r.batch_id=b.id
-             WHERE b.project_id=? ORDER BY b.created_at DESC,b.id DESC LIMIT 100"
-        ).bind(&project_id).fetch_all(&state.agent_db).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-    };
-    let batches: Vec<Value> = rows.into_iter().map(|row| json!({
-        "batch_id": row.get::<String, _>("id"),
-        "task_id": row.get::<Option<String>, _>("task_id"),
-        "title": row.get::<String, _>("title"),
-        "status": row.get::<String, _>("status"),
-        "file_count": row.get::<i64, _>("file_count"),
-        "total_bytes": row.get::<i64, _>("total_bytes"),
-        "created_at": row.get::<String, _>("created_at"),
-        "updated_at": row.get::<String, _>("updated_at"),
-        "rollback_status": row.get::<Option<String>, _>("rollback_status"),
-        "impact_analysis": row.try_get::<Value,_>("impact_analysis_json").unwrap_or_else(|_| json!({}))
+    State(state):State<Arc<AppState>>,
+    Path(project_id):Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?;
+    let rows=sqlx::query(
+        "SELECT b.id,b.task_id,b.title,b.status,b.file_count::BIGINT AS file_count,b.total_bytes,
+                b.created_at::text AS created_at,b.updated_at::text AS updated_at,
+                b.impact_analysis_json,r.status AS rollback_status
+         FROM agent.project_patch_batches b
+         LEFT JOIN agent.project_patch_batch_rollbacks r ON r.batch_id=b.id
+         WHERE b.project_id=$1 ORDER BY b.created_at DESC,b.id DESC LIMIT 100"
+    ).bind(&project_id).fetch_all(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let batches:Vec<Value>=rows.into_iter().map(|row|json!({
+        "batch_id":row.get::<String,_>("id"),"task_id":row.get::<Option<String>,_>("task_id"),
+        "title":row.get::<String,_>("title"),"status":row.get::<String,_>("status"),
+        "file_count":row.get::<i64,_>("file_count"),"total_bytes":row.get::<i64,_>("total_bytes"),
+        "created_at":row.get::<String,_>("created_at"),"updated_at":row.get::<String,_>("updated_at"),
+        "rollback_status":row.get::<Option<String>,_>("rollback_status"),
+        "impact_analysis":row.try_get::<Value,_>("impact_analysis_json").unwrap_or_else(|_|json!({}))
     })).collect();
-    Ok(Json(
-        json!({"project_id":project_id,"batches":batches,"count":batches.len()}),
-    ))
+    Ok(Json(json!({"project_id":project_id,"batches":batches,"count":batches.len(),"storage":"postgresql"})))
 }
-
 pub async fn get_patch_batch(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, batch_id)): Path<(String, String)>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let row = if let Some(pools) = state.postgres.as_ref() {
-        sqlx::query(
-            "SELECT b.id,b.task_id,b.title,b.status,b.file_count,b.total_bytes,
-                    b.created_at::text AS created_at,b.updated_at::text AS updated_at,
-                    b.impact_analysis_json,r.status AS rollback_status
-             FROM agent.project_patch_batches b
-             LEFT JOIN agent.project_patch_batch_rollbacks r ON r.batch_id=b.id
-             WHERE b.id=$1 AND b.project_id=$2"
-        ).bind(&batch_id).bind(&project_id).fetch_optional(&pools.agent).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-    } else {
-        sqlx::query(
-            "SELECT b.id,b.task_id,b.title,b.status,b.file_count,b.total_bytes,b.created_at,b.updated_at,
-                    b.impact_analysis_json,r.status AS rollback_status
-             FROM project_patch_batches b LEFT JOIN project_patch_batch_rollbacks r ON r.batch_id=b.id
-             WHERE b.id=? AND b.project_id=?"
-        ).bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-    }.ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
-    let rows = if let Some(pools) = state.postgres.as_ref() {
-        sqlx::query(
-            "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.status,p.unified_diff,i.ordinal
-             FROM agent.project_patch_batch_items i
-             JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
-             WHERE i.batch_id=$1 ORDER BY i.ordinal"
-        ).bind(&batch_id).fetch_all(&pools.agent).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-    } else {
-        sqlx::query(
-            "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.status,p.unified_diff,i.ordinal
-             FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id=i.proposal_id
-             WHERE i.batch_id=? ORDER BY i.ordinal"
-        ).bind(&batch_id).fetch_all(&state.agent_db).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-    };
-    let files: Vec<Value> = rows
-        .into_iter()
-        .map(|item| {
-            json!({
-                "patch_id": item.get::<String, _>("id"),
-                "path": item.get::<String, _>("path"),
-                "expected_sha256": item.get::<String, _>("expected_sha256"),
-                "proposed_sha256": item.get::<String, _>("proposed_sha256"),
-                "status": item.get::<String, _>("status"),
-                "unified_diff": item.get::<String, _>("unified_diff"),
-                "ordinal": item.get::<i64, _>("ordinal")
-            })
-        })
-        .collect();
-    Ok(Json(json!({
-        "batch_id": row.get::<String, _>("id"), "project_id": project_id,
-        "task_id": row.get::<Option<String>, _>("task_id"),
-        "title": row.get::<String, _>("title"), "status": row.get::<String, _>("status"),
-        "file_count": row.get::<i64, _>("file_count"), "total_bytes": row.get::<i64, _>("total_bytes"),
-        "created_at": row.get::<String, _>("created_at"), "updated_at": row.get::<String, _>("updated_at"),
-        "files": files,
-        "rollback_status": row.get::<Option<String>, _>("rollback_status"),
-        "impact_analysis": row.try_get::<Value,_>("impact_analysis_json").unwrap_or_else(|_| json!({}))
-    })))
+    State(state):State<Arc<AppState>>,
+    Path((project_id,batch_id)):Path<(String,String)>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?;
+    let row=sqlx::query(
+        "SELECT b.id,b.task_id,b.title,b.status,b.file_count,b.total_bytes,
+                b.created_at::text AS created_at,b.updated_at::text AS updated_at,
+                b.impact_analysis_json,r.status AS rollback_status
+         FROM agent.project_patch_batches b
+         LEFT JOIN agent.project_patch_batch_rollbacks r ON r.batch_id=b.id
+         WHERE b.id=$1 AND b.project_id=$2"
+    ).bind(&batch_id).bind(&project_id).fetch_optional(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
+    let rows=sqlx::query(
+        "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.status,p.unified_diff,i.ordinal
+         FROM agent.project_patch_batch_items i
+         JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
+         WHERE i.batch_id=$1 ORDER BY i.ordinal"
+    ).bind(&batch_id).fetch_all(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let files:Vec<Value>=rows.into_iter().map(|item|json!({
+        "patch_id":item.get::<String,_>("id"),"path":item.get::<String,_>("path"),
+        "expected_sha256":item.get::<String,_>("expected_sha256"),
+        "proposed_sha256":item.get::<String,_>("proposed_sha256"),
+        "status":item.get::<String,_>("status"),"unified_diff":item.get::<String,_>("unified_diff"),
+        "ordinal":item.get::<i32,_>("ordinal")
+    })).collect();
+    Ok(Json(json!({"batch":{
+        "batch_id":row.get::<String,_>("id"),"task_id":row.get::<Option<String>,_>("task_id"),
+        "title":row.get::<String,_>("title"),"status":row.get::<String,_>("status"),
+        "file_count":row.get::<i32,_>("file_count"),"total_bytes":row.get::<i64,_>("total_bytes"),
+        "created_at":row.get::<String,_>("created_at"),"updated_at":row.get::<String,_>("updated_at"),
+        "rollback_status":row.get::<Option<String>,_>("rollback_status"),
+        "impact_analysis":row.try_get::<Value,_>("impact_analysis_json").unwrap_or_else(|_|json!({}))
+    },"files":files,"storage":"postgresql"})))
 }
-
-#[cfg(test)]
-static PATCH_ROLLBACK_FAULT_INJECTION: std::sync::Mutex<Option<(String, usize)>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(test)]
-pub(crate) fn inject_patch_rollback_interruption_after(batch_id: &str, restored_files: usize) {
-    *PATCH_ROLLBACK_FAULT_INJECTION
-        .lock()
-        .expect("rollback fault mutex poisoned") =
-        Some((batch_id.to_string(), restored_files.max(1)));
-}
-
-#[cfg(test)]
-static PATCH_ROLLBACK_AUDIT_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-#[cfg(test)]
-pub(crate) fn inject_patch_rollback_audit_failure(batch_id: &str) {
-    *PATCH_ROLLBACK_AUDIT_FAILURE
-        .lock()
-        .expect("rollback audit fault mutex poisoned") = Some(batch_id.to_string());
-}
-
-/// Resumes or completes a batch rollback only when every file matches either
-/// the exact applied hash or the exact original hash from an interrupted attempt.
-/// Unknown content is never overwritten. A durable marker makes completed
-/// rollback requests idempotent without rewriting the historical batch status.
 pub async fn rollback_patch_batch(
     State(state): State<Arc<AppState>>,
     Path((project_id, batch_id)): Path<(String, String)>,
