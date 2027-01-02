@@ -1880,7 +1880,7 @@ async fn claim_ready_tasks_postgres(
              updated_at_unix=$1
          WHERE project_id=$2 AND status IN ('claimed','running')
            AND lease_expires_at_unix < $1
-         RETURNING task_id,agent_run_id,attempt,status",
+         RETURNING id,task_id,agent_run_id,attempt,status",
     )
     .bind(now)
     .bind(project_id)
@@ -1888,10 +1888,21 @@ async fn claim_ready_tasks_postgres(
     .await
     .map_err(|error| format!("DAG expired lease recovery failed: {error}"))?;
     for row in expired {
+        let dispatch_id:String=row.try_get("id").map_err(|e|e.to_string())?;
         let task_id: String = row.try_get("task_id").map_err(|e| e.to_string())?;
         let agent_run_id: Option<String> = row.try_get("agent_run_id").map_err(|e| e.to_string())?;
         let attempt: i64 = row.try_get("attempt").map_err(|e| e.to_string())?;
         let status: String = row.try_get("status").map_err(|e| e.to_string())?;
+        let event_id=Uuid::new_v4().to_string();
+        let event_type=if status=="expired" {"agent.dispatch.expired"} else {"agent.dispatch.stale_failed"};
+        let event_payload=json!({
+            "dispatch_id":dispatch_id,"task_id":task_id,
+            "agent_run_id":agent_run_id,"attempt":attempt
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"agent","agent_task_dispatch",&dispatch_id,
+            event_type,&event_payload,&format!("{event_type}:{dispatch_id}:{now}"),attempt
+        ).await.map_err(|e|format!("DAG expired dispatch Outbox insert failed: {e}"))?;
         if status == "expired" && agent_run_id.is_none() && attempt < 3 {
             sqlx::query(
                 "UPDATE agent.project_tasks SET status='planned',updated_at=now()
