@@ -10090,13 +10090,9 @@ impl StreamingLlmMetricsGuard {
                 ttft_ms,tokens_per_second,completion_tokens:completion_tokens.map(|tokens|tokens as i64),
                 queue_wait_ms,agent_role,task_id,dispatch_id
             };
-            let result=if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
-                match postgres.as_ref(){
-                    Some(pool)=>engineering_intelligence::record_llm_runtime_metrics_postgres(pool,input).await,
-                    None=>Err("PostgreSQL LLM telemetry repository is unavailable".to_owned())
-                }
-            }else{
-                engineering_intelligence::record_llm_runtime_metrics_queued(writer,input).await
+            let result=match postgres.as_ref(){
+                Some(pool)=>engineering_intelligence::record_llm_runtime_metrics_postgres(pool,input).await,
+                None=>Err("PostgreSQL LLM telemetry repository is unavailable; SQLite fallback is disabled".to_owned())
             };
             if let Err(error)=result{eprintln!("Streaming LLM telemetry persistence failed: {error}");}
         }))
@@ -13672,13 +13668,9 @@ async fn chat(
             task_id:active_task_id.clone(),
             dispatch_id:task_dispatch_binding.as_ref().map(|(dispatch_id,_,_)|dispatch_id.clone())
         };
-        let telemetry_result=if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
-            match state.postgres.as_ref(){
-                Some(pools)=>engineering_intelligence::record_llm_runtime_metrics_postgres(&pools.agent,telemetry_input).await,
-                None=>Err("PostgreSQL Engineering Intelligence repository is unavailable".to_owned())
-            }
-        }else{
-            engineering_intelligence::record_llm_runtime_metrics_queued(state.agent_writer.clone(),telemetry_input).await
+        let telemetry_result=match state.postgres.as_ref(){
+            Some(pools)=>engineering_intelligence::record_llm_runtime_metrics_postgres(&pools.agent,telemetry_input).await,
+            None=>Err("PostgreSQL Engineering Intelligence repository is unavailable; SQLite fallback is disabled".to_owned())
         };
         if let Err(error)=telemetry_result{eprintln!("Resource Intelligence LLM telemetry persistence failed: {error}");}
     }
