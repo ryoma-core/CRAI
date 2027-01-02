@@ -289,6 +289,55 @@ pub async fn create_snapshot(
     // Hold this lock through the DB commit so orphan cleanup cannot delete them
     // in the gap between filesystem creation and snapshot_files insertion.
     let _storage_guard = state.snapshot_storage_lock.lock().await;
+    if let Some(pools) = state.postgres.as_ref() {
+        let project = sqlx::query("SELECT root_path,name FROM agent.projects WHERE id=$1")
+            .bind(&project_id).fetch_optional(&pools.agent).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let Some(project)=project else { return Err(api_error(StatusCode::NOT_FOUND,"Project not found")); };
+        let root_path:Option<String>=project.get("root_path");
+        let Some(root_path)=root_path else { return Err(api_error(StatusCode::CONFLICT,"Project directory is not connected")); };
+        let project_name:String=project.get("name");
+        let name=request.name.as_deref().map(str::trim).filter(|v|!v.is_empty())
+            .map(str::to_owned).unwrap_or_else(||format!("{project_name} Snapshot"));
+        if name.len()>200 { return Err(api_error(StatusCode::BAD_REQUEST,"Snapshot name must be 200 characters or fewer")); }
+        let description=request.description.filter(|v|!v.trim().is_empty());
+        if description.as_ref().is_some_and(|v|v.len()>2000) {
+            return Err(api_error(StatusCode::BAD_REQUEST,"Snapshot description must be 2000 characters or fewer"));
+        }
+        let snapshot_id=Uuid::new_v4().to_string();
+        let storage=storage_root();
+        let build_id=snapshot_id.clone();let build_project=project_id.clone();let build_root=root_path.clone();
+        let result=tokio::task::spawn_blocking(move||{
+            fs::create_dir_all(&storage).map_err(|e|format!("Storage directory creation failed: {e}"))?;
+            build_snapshot(&build_project,&build_id,&build_root,&storage)
+        }).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Snapshot task failed: {e}")))?
+          .map_err(|e|api_error(StatusCode::BAD_REQUEST,e))?;
+        let (manifest,manifest_hash,total_bytes)=result;
+        let manifest_json=serde_json::to_string(&manifest).map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        sqlx::query("INSERT INTO agent.snapshots(id,project_id,name,description,root_path,created_at_unix,file_count,total_bytes,manifest_sha256,manifest_json,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,'complete')")
+            .bind(&snapshot_id).bind(&project_id).bind(&name).bind(&description).bind(&manifest.root_path)
+            .bind(manifest.created_at_unix as i64).bind(manifest.files.len() as i64).bind(total_bytes as i64)
+            .bind(&manifest_hash).bind(&manifest_json).execute(&mut *tx).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        for file in &manifest.files {
+            sqlx::query("INSERT INTO agent.snapshot_blobs(sha256,size_bytes) VALUES($1,$2) ON CONFLICT(sha256) DO NOTHING")
+                .bind(&file.sha256).bind(file.size_bytes as i64).execute(&mut *tx).await
+                .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            sqlx::query("INSERT INTO agent.snapshot_files(snapshot_id,path,size_bytes,modified_unix,blob_sha256) VALUES($1,$2,$3,$4,$5)")
+                .bind(&snapshot_id).bind(&file.path).bind(file.size_bytes as i64)
+                .bind(file.modified_unix.map(|v|v as i64)).bind(&file.sha256).execute(&mut *tx).await
+                .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        }
+        crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"snapshot.created",
+            Some(&snapshot_id),"local_user",json!({"name":name,"file_count":manifest.files.len(),
+            "total_bytes":total_bytes,"manifest_sha256":manifest_hash}),manifest.created_at_unix as i64)
+            .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"id":snapshot_id,"project_id":project_id,"name":name,
+            "file_count":manifest.files.len(),"total_bytes":total_bytes,
+            "manifest_sha256":manifest_hash,"status":"complete","audit_recorded":true,"storage":"postgresql"})));
+    }
     let project = sqlx::query("SELECT root_path, name FROM projects WHERE id = ?")
         .bind(&project_id)
         .fetch_optional(&state.agent_db)
@@ -460,6 +509,17 @@ pub async fn list_snapshots(
     Path(project_id): Path<String>,
 ) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if let Some(pools)=state.postgres.as_ref() {
+        let rows=sqlx::query("SELECT id,project_id,name,description,root_path,created_at_unix,file_count,total_bytes,manifest_sha256,status FROM agent.snapshots WHERE project_id=$1 ORDER BY created_at_unix DESC")
+            .bind(&project_id).fetch_all(&pools.agent).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(rows.into_iter().map(|row|json!({
+            "id":row.get::<String,_>("id"),"project_id":row.get::<String,_>("project_id"),
+            "name":row.get::<String,_>("name"),"description":row.get::<Option<String>,_>("description"),
+            "root_path":row.get::<String,_>("root_path"),"created_at_unix":row.get::<i64,_>("created_at_unix"),
+            "file_count":row.get::<i64,_>("file_count"),"total_bytes":row.get::<i64,_>("total_bytes"),
+            "manifest_sha256":row.get::<String,_>("manifest_sha256"),"status":row.get::<String,_>("status")
+        })).collect()));
+    }
     let rows = sqlx::query(
         "SELECT id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, status FROM snapshots WHERE project_id = ? ORDER BY created_at_unix DESC"
     )
@@ -490,6 +550,25 @@ pub async fn get_snapshot(
     Path((project_id, snapshot_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if let Some(pools)=state.postgres.as_ref() {
+        let snapshot=sqlx::query("SELECT id,project_id,name,description,root_path,created_at_unix,file_count,total_bytes,manifest_sha256,status FROM agent.snapshots WHERE id=$1 AND project_id=$2")
+            .bind(&snapshot_id).bind(&project_id).fetch_optional(&pools.agent).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let Some(snapshot)=snapshot else{return Err(api_error(StatusCode::NOT_FOUND,"Snapshot not found"));};
+        let rows=sqlx::query("SELECT path,size_bytes,modified_unix,blob_sha256 FROM agent.snapshot_files WHERE snapshot_id=$1 ORDER BY path")
+            .bind(&snapshot_id).fetch_all(&pools.agent).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let files:Vec<Value>=rows.into_iter().map(|row|json!({
+            "path":row.get::<String,_>("path"),"size_bytes":row.get::<i64,_>("size_bytes"),
+            "modified_unix":row.get::<Option<i64>,_>("modified_unix"),"sha256":row.get::<String,_>("blob_sha256")
+        })).collect();
+        return Ok(Json(json!({"snapshot":{
+            "id":snapshot.get::<String,_>("id"),"project_id":snapshot.get::<String,_>("project_id"),
+            "name":snapshot.get::<String,_>("name"),"description":snapshot.get::<Option<String>,_>("description"),
+            "root_path":snapshot.get::<String,_>("root_path"),"created_at_unix":snapshot.get::<i64,_>("created_at_unix"),
+            "file_count":snapshot.get::<i64,_>("file_count"),"total_bytes":snapshot.get::<i64,_>("total_bytes"),
+            "manifest_sha256":snapshot.get::<String,_>("manifest_sha256"),"status":snapshot.get::<String,_>("status")
+        },"files":files,"storage":"postgresql"})));
+    }
     let snapshot = sqlx::query(
         "SELECT id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, status FROM snapshots WHERE id = ? AND project_id = ?"
     )
