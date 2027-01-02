@@ -1543,6 +1543,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("user", &databases.user),
             ("agent", &databases.agent),
         ] {
+            let coverage = postgres::inspect_reviewed_sqlite_import_coverage(
+                &pools.runtime, source_name,
+            ).await.map_err(|error| {
+                std::io::Error::other(format!("Mapped parity coverage inspection failed for {source_name}: {error}"))
+            })?;
+            println!("CRAI PostgreSQL mapped parity coverage [{source_name}]: {coverage}");
+            let blocked_count = coverage["blocked_count"].as_u64().unwrap_or(u64::MAX);
+            let ready_tables = coverage["ready"].as_array().ok_or_else(|| {
+                std::io::Error::other(format!("Mapped parity coverage for {source_name} has no ready-table inventory"))
+            })?;
+            let incomplete_tables: Vec<String> = ready_tables.iter()
+                .filter(|item| item["status"].as_str() != Some("completed"))
+                .map(|item| item["table"].as_str().unwrap_or("<unknown>").to_owned())
+                .collect();
+            if blocked_count != 0 || !incomplete_tables.is_empty() {
+                return Err(std::io::Error::other(format!(
+                    "Mapped parity refused for {source_name}: blocked_count={blocked_count}, non_completed_tables={incomplete_tables:?}. Resolve full reviewed import coverage before comparing checksums."
+                )).into());
+            }
             let report = postgres::pg_compare_reviewed_mapped_domain(
                 sqlite_pool,
                 &pools.runtime,
@@ -1622,7 +1641,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
     if let Some(postgres_pools) = postgres_pool.as_ref() {
-        println!("CRAI PostgreSQL foundation verified (repository migration 0071); SQLite remains active only for domains not yet cut over.");
+        println!("CRAI PostgreSQL foundation verified (required repository migration 0074); SQLite remains active only for domains not yet cut over.");
         postgres::inventory_sqlite_schema(postgres_pools, &databases.user, &databases.agent)
             .await?;
         for source_database in ["user", "agent"] {
