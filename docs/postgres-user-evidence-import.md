@@ -280,3 +280,24 @@ Elasticsearch is reserved for retrieval context staged for a specific execution.
 Migration `0076_knowledge_outbox_postgres_confirmation.sql` rebinds pending outbox consumer contracts from the legacy Elasticsearch projection identities to PostgreSQL confirmation identities. Already processed events retain their historical consumer identity. The migration is required at startup (minimum migration version 76).
 
 This correction stops new permanent domain copies from being written to Elasticsearch. It does not yet purge historical legacy documents from Elasticsearch; that requires a separately controlled, record-kind-scoped cleanup after checking existing index contents and active readers. Do not delete whole indexes.
+
+
+### Operator-only cleanup of legacy Elasticsearch domain projections
+
+After deploying the build containing migration 0076 and confirming that the new PostgreSQL confirmation consumers are active, legacy durable-domain copies can be inventoried and removed without deleting execution-scoped workspace records.
+
+The cleanup targets only these exact `record_kind` values:
+- `crai-workspace-v1-documents`: `knowledge_source_version`
+- `crai-workspace-v1-agent-results`: `asset_job_lifecycle`, `agent_dispatch`, `agent_run`, `agent_round_plan`, `agent_action_checkpoint`, `agent_inter_message`
+
+The configured `CRAI_ELASTICSEARCH_INDEX_PREFIX` is respected. No whole-index delete is issued. Records without one of the exact legacy `record_kind` values, including execution-scoped workspace records, are excluded.
+
+Run the inventory first by starting the backend with:
+- `CRAI_ELASTICSEARCH_PURGE_LEGACY_DOMAIN_PROJECTIONS=1`
+- `CRAI_ELASTICSEARCH_PURGE_CONFIRM` unset
+
+The operation refuses to proceed without the confirmation token. For the destructive pass, set:
+- `CRAI_ELASTICSEARCH_PURGE_LEGACY_DOMAIN_PROJECTIONS=1`
+- `CRAI_ELASTICSEARCH_PURGE_CONFIRM=PURGE_LEGACY_DOMAIN_PROJECTIONS`
+
+This is a one-shot operator mode: it prints the scoped inventory, runs the exact `record_kind` delete-by-query operations with conflict-abort semantics, prints the deletion counts, and exits before starting background workers or HTTP listeners. It does not touch PostgreSQL or SQLite data. Preserve Elasticsearch snapshots/backups according to the deployment's recovery policy before running the destructive pass.
