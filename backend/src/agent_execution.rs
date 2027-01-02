@@ -5497,8 +5497,8 @@ async fn persist_action_experiences_queued(
         .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
     if postgres_agent_writes {
         let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for action-experience persistence".to_owned())?.agent;
-        for record in &records {
-            crate::postgres::pg_record_agent_experience(pool,&uuid::Uuid::new_v4().to_string(),&project_id,&run_id,
+        for (index,record) in records.iter().enumerate() {
+            crate::postgres::pg_record_agent_experience(pool,&format!("{run_id}:action:{index}"),&project_id,&run_id,
                 &record.action_type,&record.outcome,&record.summary,record.confidence,record.created_at_unix).await?;
         }
         return Ok(());
