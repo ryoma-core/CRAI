@@ -12116,23 +12116,33 @@ async fn chat(
                 "budget_exhausted": follow_up_budget_exhausted
             });
             if let Some(run_id) = retrieval_run_id.as_deref() {
-                if let Err(error) = state
-                    .user_writer
-                    .execute(
+                let query_id = query_execution_id.clone().unwrap_or_default();
+                let update_result: Result<(), String> = if std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES").is_ok_and(|value|
+                    matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+                    match state.postgres.as_ref() {
+                        Some(pools) => sqlx::query(
+                            "UPDATE evidence.retrieval_runs SET metadata_json=$1 WHERE id=$2 AND query_execution_id=$3"
+                        ).bind(metadata.clone()).bind(run_id).bind(&query_id).execute(&pools.evidence).await
+                         .map(|result| {
+                             if result.rows_affected() == 1 { () }
+                             else { eprintln!("RetrievalRun follow-up metadata update skipped: row not found or ownership mismatch"); }
+                         }).map_err(|error| error.to_string()),
+                        None => Err("PostgreSQL Evidence pool is unavailable".to_owned()),
+                    }
+                } else {
+                    state.user_writer.execute(
                         "knowledge.update_retrieval_follow_up_metadata",
                         vec![sqlite_writer::WriteStatement::new(
                             "UPDATE retrieval_runs SET metadata_json=? WHERE id=? AND query_execution_id=?",
                             vec![
                                 sqlite_writer::SqliteValue::Text(metadata.to_string()),
                                 sqlite_writer::SqliteValue::Text(run_id.to_owned()),
-                                sqlite_writer::SqliteValue::Text(
-                                    query_execution_id.clone().unwrap_or_default(),
-                                ),
+                                sqlite_writer::SqliteValue::Text(query_id),
                             ],
                         )],
-                    )
-                    .await
-                {
+                    ).await.map(|_| ()).map_err(|error| error.to_string())
+                };
+                if let Err(error) = update_result {
                     eprintln!("RetrievalRun follow-up metadata update failed: {error}");
                 }
             }
@@ -13333,22 +13343,35 @@ async fn chat(
         // owns a heartbeat task and must not be borrowed across this await.
         let guard_owner = guard.owner_instance_id().to_owned();
         let guard_token = guard.fencing_token();
-        let completion_update = state.user_writer.execute(
-            "query_execution.mark_generation_completed",
-            vec![sqlite_writer::WriteStatement::new(
-                "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'",
-                vec![
-                    sqlite_writer::SqliteValue::Text(execution_id.clone()),
-                    sqlite_writer::SqliteValue::Text(state.backend_instance_id.clone()),
-                    sqlite_writer::SqliteValue::Text(guard_owner),
-                    sqlite_writer::SqliteValue::Integer(guard_token),
-                ],
-            )],
-        ).await;
+        let completion_update: Result<(), String> = if std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES").is_ok_and(|value|
+            matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+            match state.postgres.as_ref() {
+                Some(pools) => sqlx::query(
+                    "UPDATE evidence.query_executions SET generation_completed_at=now()
+                     WHERE id=$1 AND backend_instance_id=$2 AND owner_instance_id=$3
+                       AND owner_fencing_token=$4 AND status='retrieved'"
+                ).bind(&execution_id).bind(&state.backend_instance_id).bind(&guard_owner).bind(guard_token)
+                 .execute(&pools.evidence).await
+                 .map(|result| if result.rows_affected()==1 { () } else { eprintln!("Generation completion timestamp skipped: QueryExecution lease or state changed for {execution_id}"); })
+                 .map_err(|error| error.to_string()),
+                None => Err("PostgreSQL Evidence pool is unavailable".to_owned()),
+            }
+        } else {
+            state.user_writer.execute(
+                "query_execution.mark_generation_completed",
+                vec![sqlite_writer::WriteStatement::new(
+                    "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'",
+                    vec![
+                        sqlite_writer::SqliteValue::Text(execution_id.clone()),
+                        sqlite_writer::SqliteValue::Text(state.backend_instance_id.clone()),
+                        sqlite_writer::SqliteValue::Text(guard_owner),
+                        sqlite_writer::SqliteValue::Integer(guard_token),
+                    ],
+                )],
+            ).await.map(|_| ()).map_err(|error| error.to_string())
+        };
         if let Err(error) = completion_update {
-            eprintln!(
-                "Failed to persist generation completion timestamp for {execution_id}: {error}"
-            );
+            eprintln!("Failed to persist generation completion timestamp for {execution_id}: {error}");
         }
     }
 
@@ -13474,22 +13497,35 @@ async fn chat(
     {
         let guard_owner = guard.owner_instance_id().to_owned();
         let guard_token = guard.fencing_token();
-        let review_update = state.user_writer.execute(
-            "query_execution.mark_review_completed",
-            vec![sqlite_writer::WriteStatement::new(
-                "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'",
-                vec![
-                    sqlite_writer::SqliteValue::Text(execution_id.clone()),
-                    sqlite_writer::SqliteValue::Text(state.backend_instance_id.clone()),
-                    sqlite_writer::SqliteValue::Text(guard_owner),
-                    sqlite_writer::SqliteValue::Integer(guard_token),
-                ],
-            )],
-        ).await;
+        let review_update: Result<(), String> = if std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES").is_ok_and(|value|
+            matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+            match state.postgres.as_ref() {
+                Some(pools) => sqlx::query(
+                    "UPDATE evidence.query_executions SET review_completed_at=now()
+                     WHERE id=$1 AND backend_instance_id=$2 AND owner_instance_id=$3
+                       AND owner_fencing_token=$4 AND status='retrieved'"
+                ).bind(&execution_id).bind(&state.backend_instance_id).bind(&guard_owner).bind(guard_token)
+                 .execute(&pools.evidence).await
+                 .map(|result| if result.rows_affected()==1 { () } else { eprintln!("Review completion timestamp skipped: QueryExecution lease or state changed for {execution_id}"); })
+                 .map_err(|error| error.to_string()),
+                None => Err("PostgreSQL Evidence pool is unavailable".to_owned()),
+            }
+        } else {
+            state.user_writer.execute(
+                "query_execution.mark_review_completed",
+                vec![sqlite_writer::WriteStatement::new(
+                    "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'",
+                    vec![
+                        sqlite_writer::SqliteValue::Text(execution_id.clone()),
+                        sqlite_writer::SqliteValue::Text(state.backend_instance_id.clone()),
+                        sqlite_writer::SqliteValue::Text(guard_owner),
+                        sqlite_writer::SqliteValue::Integer(guard_token),
+                    ],
+                )],
+            ).await.map(|_| ()).map_err(|error| error.to_string())
+        };
         if let Err(error) = review_update {
-            eprintln!(
-                "Failed to persist reviewer completion timestamp for {execution_id}: {error}"
-            );
+            eprintln!("Failed to persist reviewer completion timestamp for {execution_id}: {error}");
         }
     }
 
