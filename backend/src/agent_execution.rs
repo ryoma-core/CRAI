@@ -7931,7 +7931,8 @@ async fn run_tool_followup_inner(
     if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
         state.agent_db.clone(),
         &state.agent_writer,
-        crate::engineering_intelligence::AgentRuntimeEventInput {
+        state.postgres.as_ref(),
+            crate::engineering_intelligence::AgentRuntimeEventInput {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
             task_id: observability_task_id.map(str::to_owned),
@@ -7971,6 +7972,7 @@ async fn run_tool_followup_inner(
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
             state.agent_db.clone(),
             &state.agent_writer,
+            state.postgres.as_ref(),
             crate::engineering_intelligence::AgentRuntimeEventInput {
                 project_id: project_id.to_owned(),
                 run_id: run_id.to_owned(),
@@ -7990,6 +7992,7 @@ async fn run_tool_followup_inner(
         if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
             state.agent_db.clone(),
             &state.agent_writer,
+            state.postgres.as_ref(),
             crate::engineering_intelligence::AgentRuntimeEventInput {
                 project_id: project_id.to_owned(),
                 run_id: run_id.to_owned(),
@@ -8079,7 +8082,8 @@ async fn run_tool_followup_inner(
             if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
                 state.agent_db.clone(),
                 &state.agent_writer,
-                crate::engineering_intelligence::AgentRuntimeEventInput {
+                state.postgres.as_ref(),
+            crate::engineering_intelligence::AgentRuntimeEventInput {
                     project_id: project_id.to_owned(),
                     run_id: run_id.to_owned(),
                     task_id: observability_task_id.map(str::to_owned),
@@ -8123,6 +8127,7 @@ async fn run_tool_followup_inner(
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
             state.agent_db.clone(),
             &state.agent_writer,
+            state.postgres.as_ref(),
             crate::engineering_intelligence::AgentRuntimeEventInput {
                 project_id: project_id.to_owned(),
                 run_id: run_id.to_owned(),
@@ -8143,7 +8148,8 @@ async fn run_tool_followup_inner(
     if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
         state.agent_db.clone(),
         &state.agent_writer,
-        crate::engineering_intelligence::AgentRuntimeEventInput {
+        state.postgres.as_ref(),
+            crate::engineering_intelligence::AgentRuntimeEventInput {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
             task_id: observability_task_id.map(str::to_owned),
