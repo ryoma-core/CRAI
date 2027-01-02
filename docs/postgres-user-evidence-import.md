@@ -50,3 +50,32 @@ Do not enable any `CRAI_POSTGRES_*_WRITES` flag solely because the import comman
 The same one-shot operator mode also imports historical native Runtime telemetry from the Agent SQLite database into PostgreSQL `telemetry.native_runtime_telemetry` and `telemetry.native_moe_layer_telemetry`. The importer preserves sample and layer IDs, rejects identity collisions, checks each sample's declared layer count, and runs inside a PostgreSQL transaction. The operator mode compares source and target sample counts, then verifies every telemetry sample and per-layer payload field-by-field.
 
 The parity check covers the stored telemetry sample and layer columns, but it does not establish full Agent/Runtime domain cutover readiness. Keep SQLite as the rollback source and do not enable Runtime/Agent PostgreSQL write routing based on this check alone. Full telemetry payload parity and the remaining Agent, Knowledge, and Runtime domain imports are still separate work.
+
+
+## Full reviewed-table import (Agent, Knowledge, Runtime, and remaining domains)
+
+A separate offline mode imports every SQLite table that already has all of the following recorded in PostgreSQL:
+
+- reviewed ownership and an approved `copy` or `rebuild` import mode;
+- a non-cyclic dependency order;
+- a registered migration run tied to the current source schema fingerprint;
+- an approved and applied target DDL;
+- a resumable per-batch import ledger.
+
+The mode is intentionally separate from the User/Evidence/Telemetry one-shot workflow. It processes both the User and Agent SQLite source databases, routing each reviewed table to its registered PostgreSQL target schema. Tables without a complete reviewed contract are skipped and remain blocked in the coverage report. It does not infer table ownership or create/approve DDL.
+
+PowerShell example (replace the executable path with the installed binary path):
+
+```powershell
+$env:CRAI_POSTGRES_IMPORT_ALL_REVIEWED = "1"
+$env:CRAI_POSTGRES_IMPORT_CONFIRM = "IMPORT_ALL_REVIEWED_SQLITE_TABLES"
+$env:CRAI_POSTGRES_IMPORT_BATCH_SIZE = "250"
+
+# Ensure every CRAI_POSTGRES_*_WRITES flag is disabled and stop all
+# CRAI processes that can write to either SQLite source database.
+& "C:\\PATH\\TO\\crai-backend.exe"
+```
+
+The operation is resumable from its durable per-table batch ledger. A table is only finalized after structural, foreign-key, and import-ledger validation. The mode does not enable PostgreSQL write routing and does not modify or delete SQLite.
+
+This import mode is not a domain cutover approval. After import, configure and run the reviewed live-domain checksum/parity inventory for each domain. Do not freeze or cut over a domain until every required table has matching live source/target content digests and the rollback window has been operationally verified.
