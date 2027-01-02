@@ -1897,7 +1897,7 @@ async fn claim_ready_tasks_postgres(
         let event_type=if status=="expired" {"agent.dispatch.expired"} else {"agent.dispatch.stale_failed"};
         let event_payload=json!({
             "dispatch_id":dispatch_id,"task_id":task_id,
-            "agent_run_id":agent_run_id,"attempt":attempt
+            "agent_run_id":agent_run_id.clone(),"attempt":attempt
         });
         crate::postgres::pg_enqueue_domain_outbox(
             &mut tx,&event_id,"agent","agent_task_dispatch",&dispatch_id,
