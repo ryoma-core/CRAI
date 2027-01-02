@@ -633,7 +633,9 @@ impl WorkspaceManager {
             return Ok(Vec::new());
         }
         if !self.is_enabled() {
-            return Err("Elasticsearch is required for Agent workspace context but is disabled".into());
+            return Err(
+                "Elasticsearch is required for Agent workspace context but is disabled".into(),
+            );
         }
         if execution_id.trim().is_empty() {
             return Err("Agent workspace context requires an execution identity".into());
@@ -1740,9 +1742,9 @@ impl WorkspaceManager {
         if execution_id.trim().is_empty() {
             return Err("Agent execution workspace binding requires an execution identity".into());
         }
-        self.find_workspace_id(execution_id)
-            .await?
-            .ok_or_else(|| format!("Active Elasticsearch workspace is missing for execution {execution_id}"))
+        self.find_workspace_id(execution_id).await?.ok_or_else(|| {
+            format!("Active Elasticsearch workspace is missing for execution {execution_id}")
+        })
     }
 
     /// Index records only when the execution has an active Elasticsearch workspace.
@@ -1981,10 +1983,9 @@ impl WorkspaceManager {
                 "Workspace context query exceeds {MAX_QUERY_BYTES} bytes"
             ));
         }
-        let workspace_id = self
-            .find_workspace_id(execution_id)
-            .await?
-            .ok_or_else(|| format!("Active Elasticsearch workspace is missing for Agent execution {execution_id}"))?;
+        let workspace_id = self.find_workspace_id(execution_id).await?.ok_or_else(|| {
+            format!("Active Elasticsearch workspace is missing for Agent execution {execution_id}")
+        })?;
         let indices = [
             WorkspaceIndex::Documents,
             WorkspaceIndex::Evidence,

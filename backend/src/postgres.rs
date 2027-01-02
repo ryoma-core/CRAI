@@ -13497,7 +13497,6 @@ mod tests {
     }
 }
 
-
 /// Durable control-plane binding from one Agent execution identity to its
 /// shared ephemeral Elasticsearch workspace. Workspace content is never stored here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13590,12 +13589,16 @@ pub async fn pg_get_agent_execution_workspace_binding(
     row.map(|row| {
         Ok(PgAgentWorkspaceBinding {
             execution_id: row.try_get("execution_id").map_err(|e| e.to_string())?,
-            root_execution_id: row.try_get("root_execution_id").map_err(|e| e.to_string())?,
+            root_execution_id: row
+                .try_get("root_execution_id")
+                .map_err(|e| e.to_string())?,
             workspace_id: row.try_get("workspace_id").map_err(|e| e.to_string())?,
             project_id: row.try_get("project_id").map_err(|e| e.to_string())?,
             agent_run_id: row.try_get("agent_run_id").map_err(|e| e.to_string())?,
             task_id: row.try_get("task_id").map_err(|e| e.to_string())?,
-            parent_execution_id: row.try_get("parent_execution_id").map_err(|e| e.to_string())?,
+            parent_execution_id: row
+                .try_get("parent_execution_id")
+                .map_err(|e| e.to_string())?,
             binding_role: row.try_get("binding_role").map_err(|e| e.to_string())?,
             lifecycle_state: row.try_get("lifecycle_state").map_err(|e| e.to_string())?,
             lease_epoch: row.try_get("lease_epoch").map_err(|e| e.to_string())?,

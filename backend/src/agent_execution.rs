@@ -4629,10 +4629,9 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
             .workspace_manager
             .require_workspace_id_for_execution(root_execution_id)
             .await?;
-        let pools = state
-            .postgres
-            .as_ref()
-            .ok_or_else(|| "PostgreSQL Agent workspace binding repository is unavailable".to_owned())?;
+        let pools = state.postgres.as_ref().ok_or_else(|| {
+            "PostgreSQL Agent workspace binding repository is unavailable".to_owned()
+        })?;
         crate::postgres::pg_bind_agent_execution_workspace(
             &pools.agent,
             &run_id,
