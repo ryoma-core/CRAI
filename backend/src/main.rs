@@ -11472,13 +11472,12 @@ async fn chat(
                 &state.postgres.as_ref().ok_or_else(||(
                     StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Agent pool is unavailable"}))
                 ))?.agent,
-                
-                span_id.clone(),
-                dispatch_id.clone(),
-                lease_owner.clone(),
+                span_id,
+                dispatch_id,
+                lease_owner,
                 *lease_epoch,
-                "failed".to_owned(),
-                Some("runtime_http".to_owned()),
+                "failed",
+                Some("runtime_http"),
             )
             .await;
         }
@@ -11746,12 +11745,11 @@ async fn chat(
             &state.postgres.as_ref().ok_or_else(||(
                 StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Agent pool is unavailable"}))
             ))?.agent,
-            
-            span_id.clone(),
-            dispatch_id.clone(),
-            lease_owner.clone(),
+            span_id,
+            dispatch_id,
+            lease_owner,
             *lease_epoch,
-            "completed".to_owned(),
+            "completed",
             None,
         )
         .await
