@@ -1394,143 +1394,64 @@ async fn validate_verified_experience_provenance(
 }
 
 pub async fn create_verified_experience(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(payload): Json<CreateVerifiedExperience>,
-) -> ApiResult {
+    State(state):State<Arc<AppState>>,
+    headers:HeaderMap,
+    Json(payload):Json<CreateVerifiedExperience>,
+)->ApiResult{
     agent_control::require_control_auth(&headers)?;
-    let category = payload.category.trim();
-    let situation = payload.situation.trim();
-    let decision = payload.decision.trim();
-    let rationale = payload.rationale.as_deref().unwrap_or("").trim();
-    let outcome = payload.outcome.trim();
-    if category.is_empty()
-        || category.len() > 64
-        || situation.is_empty()
-        || situation.len() > 4096
-        || decision.is_empty()
-        || decision.len() > 4096
-        || rationale.len() > 4096
-        || outcome.is_empty()
-        || outcome.len() > 4096
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Verified experience fields exceed their bounds",
-        ));
+    let category=payload.category.trim();
+    let situation=payload.situation.trim();
+    let decision=payload.decision.trim();
+    let rationale=payload.rationale.as_deref().unwrap_or("").trim();
+    let outcome=payload.outcome.trim();
+    if category.is_empty()||category.len()>64||situation.is_empty()||situation.len()>4096
+        ||decision.is_empty()||decision.len()>4096||rationale.len()>4096
+        ||outcome.is_empty()||outcome.len()>4096 {
+        return Err(err(StatusCode::BAD_REQUEST,"Verified experience fields exceed their bounds"));
     }
-    let confidence = payload.confidence.unwrap_or(0.8);
-    if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "confidence must be between 0 and 1",
-        ));
+    let confidence=payload.confidence.unwrap_or(0.8);
+    if !confidence.is_finite()||!(0.0..=1.0).contains(&confidence) {
+        return Err(err(StatusCode::BAD_REQUEST,"confidence must be between 0 and 1"));
     }
-    if payload.source_run_id.trim().is_empty()
-        || payload.source_run_id.len() > 128
-        || payload.verification_run_id.trim().is_empty()
-        || payload.verification_run_id.len() > 128
-        || payload.source_run_id == payload.verification_run_id
-        || !is_safe_relative_artifact_path(&payload.artifact_path)
-        || payload.artifact_sha256.len() != 64
-        || !payload
-            .artifact_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-        || !matches!(payload.verifier_identity.as_str(), "Reviewer" | "Tester")
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Verified provenance identifiers, artifact path, digest, or verifier identity are invalid",
-        ));
+    if payload.source_run_id.trim().is_empty()||payload.source_run_id.len()>128
+        ||payload.verification_run_id.trim().is_empty()||payload.verification_run_id.len()>128
+        ||payload.source_run_id==payload.verification_run_id
+        ||!is_safe_relative_artifact_path(&payload.artifact_path)
+        ||payload.artifact_sha256.len()!=64
+        ||!payload.artifact_sha256.bytes().all(|byte|byte.is_ascii_hexdigit())
+        ||!matches!(payload.verifier_identity.as_str(),"Reviewer"|"Tester") {
+        return Err(err(StatusCode::BAD_REQUEST,
+            "Verified provenance identifiers, artifact path, digest, or verifier identity are invalid"));
     }
-    let tags = payload.tags.unwrap_or_default();
-    if tags.len() > 32
-        || tags
-            .iter()
-            .any(|tag| tag.trim().is_empty() || tag.len() > 64)
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "tags must contain at most 32 bounded non-empty values",
-        ));
+    let tags=payload.tags.unwrap_or_default();
+    if tags.len()>32||tags.iter().any(|tag|tag.trim().is_empty()||tag.len()>64) {
+        return Err(err(StatusCode::BAD_REQUEST,"tags must contain at most 32 bounded non-empty values"));
     }
-
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
-        let project_id=validate_verified_experience_provenance_postgres(pool,&payload.source_run_id,&payload.verification_run_id,&payload.artifact_path,&payload.artifact_sha256,&payload.verifier_identity,payload.verified_at_unix)
-            .await.map_err(|e|err(StatusCode::CONFLICT,e))?;
-        let id=Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO agent.cognitive_experiences(id,category,situation,decision,rationale,outcome,tags_json,confidence,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'verified_success')")
-            .bind(&id).bind(category).bind(situation).bind(decision).bind(rationale).bind(outcome).bind(json!(tags)).bind(confidence)
-            .bind(&payload.source_run_id).bind(&payload.verification_run_id).bind(&payload.artifact_path).bind(payload.artifact_sha256.to_ascii_lowercase()).bind(&payload.verifier_identity).bind(payload.verified_at_unix)
-            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"id":id,"saved":true,"verification_status":"verified_success","project_id":project_id,
-            "source_run_id":payload.source_run_id,"verification_run_id":payload.verification_run_id,
-            "artifact_path":payload.artifact_path,"artifact_sha256":payload.artifact_sha256.to_ascii_lowercase(),
-            "verifier_identity":payload.verifier_identity,"verified_at_unix":payload.verified_at_unix,
-            "confidence":confidence,"storage":"postgresql"})));
-    }
-    let project_id = validate_verified_experience_provenance(
-        &state.agent_db,
-        &payload.source_run_id,
-        &payload.verification_run_id,
-        &payload.artifact_path,
-        &payload.artifact_sha256,
-        &payload.verifier_identity,
-        payload.verified_at_unix,
-    )
-    .await
-    .map_err(|error| err(StatusCode::CONFLICT, error))?;
-
-    let id = Uuid::new_v4().to_string();
-    let write_result = state
-        .agent_writer
-        .execute(
-            "cognitive-verified-experience-create",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "INSERT INTO cognitive_experiences(
-                id,category,situation,decision,rationale,outcome,tags_json,confidence,
-                source_run_id,verification_run_id,artifact_path,artifact_sha256,
-                verifier_identity,verified_at_unix,verification_status
-             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'verified_success')",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(category.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(situation.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(decision.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(rationale.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(outcome.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(json!(tags).to_string()),
-                    crate::sqlite_writer::SqliteValue::Real(confidence),
-                    crate::sqlite_writer::SqliteValue::Text(payload.source_run_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(payload.verification_run_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(payload.artifact_path.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(
-                        payload.artifact_sha256.to_ascii_lowercase(),
-                    ),
-                    crate::sqlite_writer::SqliteValue::Text(payload.verifier_identity.clone()),
-                    crate::sqlite_writer::SqliteValue::Integer(payload.verified_at_unix),
-                ],
-            )],
-        )
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
+    let project_id=validate_verified_experience_provenance_postgres(
+        pool,&payload.source_run_id,&payload.verification_run_id,&payload.artifact_path,
+        &payload.artifact_sha256,&payload.verifier_identity,payload.verified_at_unix
+    ).await.map_err(|e|err(StatusCode::CONFLICT,e))?;
+    let id=Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO agent.cognitive_experiences
+         (id,category,situation,decision,rationale,outcome,tags_json,confidence,
+          source_run_id,verification_run_id,artifact_path,artifact_sha256,
+          verifier_identity,verified_at_unix,verification_status)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'verified_success')"
+    ).bind(&id).bind(category).bind(situation).bind(decision).bind(rationale).bind(outcome)
+      .bind(json!(tags)).bind(confidence).bind(&payload.source_run_id)
+      .bind(&payload.verification_run_id).bind(&payload.artifact_path)
+      .bind(payload.artifact_sha256.to_ascii_lowercase()).bind(&payload.verifier_identity)
+      .bind(payload.verified_at_unix).execute(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({
-        "id":id,
-        "saved":true,
-        "verification_status":"verified_success",
-        "project_id":project_id,
-        "source_run_id":payload.source_run_id,
-        "verification_run_id":payload.verification_run_id,
-        "artifact_path":payload.artifact_path,
-        "artifact_sha256":payload.artifact_sha256.to_ascii_lowercase(),
-        "verifier_identity":payload.verifier_identity,
-        "verified_at_unix":payload.verified_at_unix,
-        "confidence":confidence,
-        "write_request_id":write_result.request_id
+        "id":id,"saved":true,"verification_status":"verified_success","project_id":project_id,
+        "source_run_id":payload.source_run_id,"verification_run_id":payload.verification_run_id,
+        "artifact_path":payload.artifact_path,"artifact_sha256":payload.artifact_sha256.to_ascii_lowercase(),
+        "verifier_identity":payload.verifier_identity,"verified_at_unix":payload.verified_at_unix,
+        "confidence":confidence,"storage":"postgresql"
     })))
 }
 
@@ -1542,53 +1463,52 @@ pub struct ExperienceQuery {
 }
 
 pub async fn list_experiences(
-    State(state): State<Arc<AppState>>,
-    Query(q): Query<ExperienceQuery>,
-) -> ApiResult {
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if !postgres_enabled {
-        crate::engineering_intelligence::evaluate_pending_experiences_queued(
-            &state.agent_db,&state.agent_writer,128,
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    }
-    let limit = q.limit.unwrap_or(50).clamp(1, 100);
-    let needle = q.q.as_deref().unwrap_or("").trim();
-    if needle.len() > 512 {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Experience search query exceeds 512 bytes",
-        ));
-    }
-    let terms: Vec<String> = needle
-        .split_whitespace()
-        .map(|term| {
-            term.trim_matches(|character: char| !character.is_alphanumeric())
-                .to_lowercase()
-        })
-        .filter(|term| term.chars().count() >= 2)
-        .take(16)
-        .collect();
-    let rows:Vec<(String,String,String,String,String,String,String,f64,String,Option<String>,Option<String>,Option<String>,String,String,Option<i64>,String,f64)>=if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
-        sqlx::query("SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,e.tags_json::text AS tags_json,e.confidence,e.created_at::text AS created_at,e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,e.verifier_identity,e.verified_at_unix,e.verification_status,GREATEST(0,EXTRACT(EPOCH FROM (now()-e.created_at))/86400.0)::double precision AS age_days FROM agent.cognitive_experiences e WHERE ($1::text IS NULL OR e.category=$1) AND COALESCE((SELECT lifecycle.state FROM agent.cognitive_experience_lifecycle_events lifecycle WHERE lifecycle.experience_id=e.id ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1),CASE WHEN e.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END)='active' ORDER BY e.created_at DESC,e.id LIMIT 500")
-            .bind(q.category.as_deref()).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .into_iter().map(|r|(r.get("id"),r.get("category"),r.get("situation"),r.get("decision"),r.get("rationale"),r.get("outcome"),r.get("tags_json"),r.get("confidence"),r.get("created_at"),r.get("source_run_id"),r.get("verification_run_id"),r.get("artifact_path"),r.get("artifact_sha256"),r.get("verifier_identity"),r.get("verified_at_unix"),r.get("verification_status"),r.get("age_days"))).collect()
-    }else{
-        sqlx::query("SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,created_at,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status,MAX(0.0,julianday('now')-julianday(created_at)) AS age_days FROM cognitive_experiences WHERE (? IS NULL OR category=?) AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle WHERE lifecycle.experience_id=cognitive_experiences.id ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active' ORDER BY created_at DESC,id LIMIT 500")
-            .bind(q.category.as_deref()).bind(q.category.as_deref()).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .into_iter().map(|r|(r.get("id"),r.get("category"),r.get("situation"),r.get("decision"),r.get("rationale"),r.get("outcome"),r.get("tags_json"),r.get("confidence"),r.get("created_at"),r.get("source_run_id"),r.get("verification_run_id"),r.get("artifact_path"),r.get("artifact_sha256"),r.get("verifier_identity"),r.get("verified_at_unix"),r.get("verification_status"),r.get("age_days"))).collect()
-    };
+    State(state):State<Arc<AppState>>,
+    Query(q):Query<ExperienceQuery>,
+)->ApiResult{
+    let limit=q.limit.unwrap_or(50).clamp(1,100);
+    let needle=q.q.as_deref().unwrap_or("").trim();
+    if needle.len()>512{return Err(err(StatusCode::BAD_REQUEST,"Experience search query exceeds 512 bytes"));}
+    let terms:Vec<String>=needle.split_whitespace()
+        .map(|term|term.trim_matches(|character:char|!character.is_alphanumeric()).to_lowercase())
+        .filter(|term|term.chars().count()>=2).take(16).collect();
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
+    let rows:Vec<(String,String,String,String,String,String,String,f64,String,Option<String>,Option<String>,Option<String>,String,String,Option<i64>,String,f64)>=sqlx::query(
+        "SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,
+                e.tags_json::text AS tags_json,e.confidence,e.created_at::text AS created_at,
+                e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,
+                e.verifier_identity,e.verified_at_unix,e.verification_status,
+                GREATEST(0,EXTRACT(EPOCH FROM (now()-e.created_at))/86400.0)::double precision AS age_days
+         FROM agent.cognitive_experiences e
+         WHERE ($1::text IS NULL OR e.category=$1)
+           AND COALESCE((SELECT lifecycle.state FROM agent.cognitive_experience_lifecycle_events lifecycle
+             WHERE lifecycle.experience_id=e.id ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1),
+             CASE WHEN e.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END)='active'
+         ORDER BY e.created_at DESC,e.id LIMIT 500"
+    ).bind(q.category.as_deref()).fetch_all(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+      .into_iter().map(|row|(
+        row.get("id"),row.get("category"),row.get("situation"),row.get("decision"),
+        row.get("rationale"),row.get("outcome"),row.get("tags_json"),row.get("confidence"),
+        row.get("created_at"),row.get("source_run_id"),row.get("verification_run_id"),
+        row.get("artifact_path"),row.get("artifact_sha256"),row.get("verifier_identity"),
+        row.get("verified_at_unix"),row.get("verification_status"),row.get("age_days")
+      )).collect();
     let mut ranked=Vec::<(f64,String,Value)>::new();
-    for (id,category,situation,decision,rationale,outcome,tags,raw_confidence,created_at,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status,age_days) in rows {
+    for (id,category,situation,decision,rationale,outcome,tags,raw_confidence,created_at,
+        source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
+        verified_at_unix,verification_status,age_days) in rows {
         let confidence=normalize_memory_confidence(raw_confidence);
         let outcome_class=experience_outcome_class_with_provenance(ExperienceOutcomeProvenance{
-            outcome:&outcome,source_run_id:source_run_id.as_deref(),verification_run_id:verification_run_id.as_deref(),
-            artifact_path:artifact_path.as_deref(),artifact_sha256:&artifact_sha256,verifier_identity:&verifier_identity,
+            outcome:&outcome,source_run_id:source_run_id.as_deref(),
+            verification_run_id:verification_run_id.as_deref(),artifact_path:artifact_path.as_deref(),
+            artifact_sha256:&artifact_sha256,verifier_identity:&verifier_identity,
             verified_at_unix,verification_status:&verification_status
         });
         let base_score=if terms.is_empty(){0.0}else{experience_relevance_score(ExperienceRelevanceInput{
-            terms:&terms,category:&category,situation:&situation,decision:&decision,rationale:&rationale,outcome:&outcome,
-            tags:&tags,confidence,age_days
+            terms:&terms,category:&category,situation:&situation,decision:&decision,
+            rationale:&rationale,outcome:&outcome,tags:&tags,confidence,age_days
         })};
         let tier=memory_tier(&category,&tags,confidence,outcome_class,age_days);
         let score=apply_experience_verification_weight(base_score,outcome_class)*memory_tier_weight(tier);
@@ -1602,23 +1522,14 @@ pub async fn list_experiences(
             "confidence":confidence,"created_at":created_at,"relevance_score":score});
         ranked.push((score,id,item));
     }
-    if !terms.is_empty() {
-        ranked.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.1.cmp(&b.1))
-        });
-    }
-    let items: Vec<Value> = ranked
-        .into_iter()
-        .take(limit)
-        .map(|(_, _, item)| item)
-        .collect();
-    Ok(Json(json!({
-        "items":items,"limit":limit,"candidate_limit":500,
-        "ranking":if terms.is_empty() {"recency"} else {"relevance_confidence_recency"},
-        "policy":"Failed outcomes are anti-patterns; successful outcomes are reusable only when preconditions match."
-    })))
+    if !terms.is_empty(){ranked.sort_by(|a,b|
+        b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(||a.1.cmp(&b.1))
+    );}
+    let items:Vec<Value>=ranked.into_iter().take(limit).map(|(_,_,item)|item).collect();
+    Ok(Json(json!({"items":items,"limit":limit,"candidate_limit":500,
+        "ranking":if terms.is_empty(){"recency"}else{"relevance_confidence_recency"},
+        "storage":"postgresql",
+        "policy":"Failed outcomes are anti-patterns; successful outcomes are reusable only when preconditions match."})))
 }
 
 #[derive(Deserialize)]
