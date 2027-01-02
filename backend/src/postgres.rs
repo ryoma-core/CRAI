@@ -548,8 +548,7 @@ pub async fn pg_domain_outbox_health_report(
     let requiring_consumers: i64 = row.try_get("requiring_consumers").map_err(|e|e.to_string())?;
     let incomplete_deliveries: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM runtime.domain_outbox event
-         WHERE event.domain=$1 AND event.processed_at IS NULL AND event.dead_lettered_at IS NULL
-           AND event.required_consumer_count > 0
+         WHERE event.domain=$1 AND event.required_consumer_count > 0
            AND (
              (SELECT COUNT(*) FROM runtime.domain_outbox_required_consumers required
               WHERE required.event_id=event.event_id) <> event.required_consumer_count
@@ -557,7 +556,15 @@ pub async fn pg_domain_outbox_health_report(
              (SELECT COUNT(*) FROM runtime.domain_outbox_deliveries delivery
               JOIN runtime.domain_outbox_required_consumers required
                 ON required.event_id=delivery.event_id AND required.consumer=delivery.consumer
-              WHERE delivery.event_id=event.event_id) < event.required_consumer_count
+              WHERE delivery.event_id=event.event_id) <>
+                CASE WHEN event.processed_at IS NOT NULL THEN event.required_consumer_count
+                     ELSE LEAST(
+                       event.required_consumer_count,
+                       (SELECT COUNT(*) FROM runtime.domain_outbox_deliveries delivery
+                        JOIN runtime.domain_outbox_required_consumers required
+                          ON required.event_id=delivery.event_id AND required.consumer=delivery.consumer
+                        WHERE delivery.event_id=event.event_id)
+                     ) END
            )"
     ).bind(domain).fetch_one(pool).await.map_err(|e|e.to_string())?;
     let unexpected_deliveries: i64 = sqlx::query_scalar(
