@@ -6641,7 +6641,7 @@ impl AgentRuntimePoolPermit {
         local_permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Self {
         Self::new_with_optional_writer(
-            pool,
+            Some(pool),
             Some(writer),
             postgres.map(|p| p.runtime.clone()),
             lease_id,
@@ -6787,9 +6787,9 @@ impl Drop for AgentRuntimePoolPermit {
         let lease_id = self.lease_id.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                if let Some(pg) = postgres {
+                if let Some(pg) = postgres.as_ref() {
                     let _ =
-                        crate::postgres::pg_release_agent_runtime_pool_lease(&pg, &lease_id).await;
+                        crate::postgres::pg_release_agent_runtime_pool_lease(pg, &lease_id).await;
                 }
                 #[cfg(test)]
                 if postgres.is_none() {
