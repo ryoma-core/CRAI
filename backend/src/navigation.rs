@@ -258,7 +258,7 @@ fn navigation_document_category(source_path: &str) -> String {
         .unwrap_or_else(|| "Unknown".to_string())
 }
 
-fn navigation_path_terms(source_path: &str) -> Vec<String> {
+pub(crate) fn navigation_path_terms(source_path: &str) -> Vec<String> {
     let normalized = source_path
         .chars()
         .map(|character| {
@@ -1113,7 +1113,7 @@ fn like_pattern(query: &str) -> String {
     format!("%{}%", query.to_lowercase())
 }
 
-fn navigation_query_terms(query: &str) -> Vec<String> {
+pub(crate) fn navigation_query_terms(query: &str) -> Vec<String> {
     // Preserve insertion priority: complete tokens are more discriminative than
     // character n-grams, and earlier query tokens carry the user's first intent.
     fn push_term(
@@ -1162,7 +1162,7 @@ fn navigation_query_terms(query: &str) -> Vec<String> {
     terms
 }
 
-fn ordered_navigation_terms(queries: &[&str]) -> Vec<String> {
+pub(crate) fn ordered_navigation_terms(queries: &[&str]) -> Vec<String> {
     // Preserve query order across translated/original query variants. Sorting
     // before truncation can evict later complete tokens and makes candidate
     // discovery depend on lexical order rather than user intent.
