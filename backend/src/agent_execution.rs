@@ -1374,34 +1374,27 @@ pub(crate) async fn persist_agent_role_state_in_writer_transaction(
 }
 
 async fn persist_agent_role_state_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     command: PersistAgentRoleStateCommand,
 ) -> Result<(), String> {
-    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    if postgres_agent_writes {
-        let pools=postgres.ok_or_else(||"CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
-        let task_id=command.task_id.clone().or_else(||command.output.get("task_id").and_then(Value::as_str).map(str::to_owned));
-        if task_id.is_some() { return Err("Task-scoped role state requires the fenced PostgreSQL role writer".into()); }
-        let now=now_unix();
-        let state=crate::postgres::PgAgentRoleState{
-            run_id:command.run_id,project_id:command.project_id,role:command.role,
-            stage:command.stage,cycle:command.cycle as i64,status:command.status,
-            output_json:command.output,started_at_unix:now,updated_at_unix:now
-        };
-        let saved=crate::postgres::pg_save_agent_role_state(&pools.agent,&state).await.map_err(|e|e.to_string())?;
-        if !saved { return Err("Agent Run/project identity mismatch while saving PostgreSQL role state".into()); }
-        return Ok(());
+    let pools=postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable".to_owned())?;
+    let task_id=command.task_id.clone()
+        .or_else(||command.output.get("task_id").and_then(Value::as_str).map(str::to_owned));
+    if task_id.is_some() {
+        return Err("Task-scoped role state requires the fenced PostgreSQL role writer".into());
     }
-    let task = crate::workspace::workspace_writer_task("agent.role_state.persist");
-    let ticket = writer
-        .submit_persist_agent_role_state_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Persist Agent role state: {error}"))?;
+    let now=now_unix();
+    let state=crate::postgres::PgAgentRoleState{
+        run_id:command.run_id,project_id:command.project_id,role:command.role,
+        stage:command.stage,cycle:command.cycle as i64,status:command.status,
+        output_json:command.output,started_at_unix:now,updated_at_unix:now
+    };
+    let saved=crate::postgres::pg_save_agent_role_state(&pools.agent,&state)
+        .await.map_err(|e|e.to_string())?;
+    if !saved {
+        return Err("Agent Run/project identity mismatch while saving PostgreSQL role state".into());
+    }
     Ok(())
 }
 
@@ -2883,19 +2876,20 @@ async fn persist_agent_role_state_fenced_queued(
         .ok_or_else(|| "Role checkpoint has no positive lease epoch".to_string())?;
     let now=now_unix();
     let persisted_stage=format!("task:{task_id}:{stage}");
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pools=postgres.ok_or_else(||"CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
-        let state=crate::postgres::PgAgentRoleState{
-            run_id,project_id,role:role.as_str().to_owned(),stage:persisted_stage,
-            cycle:cycle as i64,status,output_json:output,started_at_unix:now,updated_at_unix:now
-        };
-        let saved=crate::postgres::pg_save_fenced_agent_task_role_state(
-            &pools.agent,&state,&task_id,&dispatch_id,&lease_owner,lease_epoch
-        ).await?;
-        if !saved { return Err("PostgreSQL fenced Agent role state was not persisted".into()); }
-        return Ok(());
+    let pools=postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable".to_owned())?;
+    let state=crate::postgres::PgAgentRoleState{
+        run_id,project_id,role:role.as_str().to_owned(),stage:persisted_stage,
+        cycle:cycle as i64,status,output_json:output,started_at_unix:now,updated_at_unix:now
+    };
+    let saved=crate::postgres::pg_save_fenced_agent_task_role_state(
+        &pools.agent,&state,&task_id,&dispatch_id,&lease_owner,lease_epoch
+    ).await?;
+    if !saved {
+        return Err("PostgreSQL fenced Agent role state was not persisted".into());
     }
-    let command = PersistAgentRoleStateCommand {
+    Ok(())
+}
+
         project_id,
         run_id,
         role: role.as_str().to_owned(),
