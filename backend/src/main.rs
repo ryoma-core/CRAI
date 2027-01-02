@@ -1378,7 +1378,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         println!("CRAI Native Runtime Telemetry storage: PostgreSQL; SQLite telemetry schema initialization skipped.");
     }
-    asset_research::initialize(&databases.agent).await?;
+    if !std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
+        asset_research::initialize(&databases.agent).await?;
+    }
     knowledge_graph::initialize(&databases.agent).await?;
     cognitive_memory::initialize(&databases.agent).await?;
     navigation::initialize(&databases.agent).await?;
