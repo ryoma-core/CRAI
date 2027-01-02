@@ -177,6 +177,16 @@ async fn verify_postgres_foundation(
         ("agent", "agent_experience_embedding_consolidations"),
         ("telemetry", "native_runtime_telemetry"),
         ("telemetry", "native_moe_layer_telemetry"),
+        ("knowledge", "research_requests"),
+        ("knowledge", "research_candidates"),
+        ("knowledge", "sources"),
+        ("knowledge", "source_versions"),
+        ("knowledge", "artifacts"),
+        ("knowledge", "artifact_terms"),
+        ("knowledge", "claims"),
+        ("knowledge", "acquisition_evaluation_datasets"),
+        ("knowledge", "acquisition_evaluation_cases"),
+        ("knowledge", "acquisition_evaluations"),
     ] {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
