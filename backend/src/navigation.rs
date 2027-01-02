@@ -1898,15 +1898,20 @@ pub async fn search(
     }
 
     if source_enabled(&request, "knowledge") {
-        let ranked = search_knowledge_chunk_refs(
-            &state.agent_db,
-            &state.knowledge_root,
-            vec![query.to_string()],
-            request.category.clone(),
-            limit,
-        )
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let ranked = if postgres_navigation_enabled() {
+            let pool = &state.postgres.as_ref().ok_or_else(||error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Navigation storage is unavailable",
+            ))?.agent;
+            crate::postgres::pg_search_knowledge_chunk_refs(
+                pool, vec![query.to_string()], request.category.clone(), limit,
+            ).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        } else {
+            search_knowledge_chunk_refs(
+                &state.agent_db, &state.knowledge_root, vec![query.to_string()],
+                request.category.clone(), limit,
+            ).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        };
         searched.push("knowledge".into());
         for reference in ranked {
             let Some((document_id, chunk_index)) =
@@ -1914,20 +1919,31 @@ pub async fn search(
             else {
                 continue;
             };
-            let row = sqlx::query(
-                "SELECT namespace,display_label FROM navigation_source_catalog
-                 WHERE source_kind='knowledge_item' AND native_id=?
-                 ORDER BY updated_at DESC LIMIT 1",
-            )
-            .bind(&document_id)
-            .fetch_optional(&state.agent_db)
-            .await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            let Some(row) = row else {
-                continue;
+            let (generation_id, source_path) = if postgres_navigation_enabled() {
+                let pool = &state.postgres.as_ref().ok_or_else(||error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Navigation storage is unavailable",
+                ))?.agent;
+                let row = sqlx::query(
+                    "SELECT namespace,display_label FROM agent.navigation_source_catalog
+                     WHERE source_kind='knowledge_item' AND native_id=$1
+                     ORDER BY updated_at DESC LIMIT 1",
+                ).bind(&document_id).fetch_optional(pool).await
+                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                let Some(row)=row else { continue; };
+                (row.try_get::<String,_>("namespace").unwrap_or_default(),
+                 row.try_get::<String,_>("display_label").unwrap_or_default())
+            } else {
+                let row = sqlx::query(
+                    "SELECT namespace,display_label FROM navigation_source_catalog
+                     WHERE source_kind='knowledge_item' AND native_id=?
+                     ORDER BY updated_at DESC LIMIT 1",
+                ).bind(&document_id).fetch_optional(&state.agent_db).await
+                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                let Some(row)=row else { continue; };
+                (row.try_get::<String,_>("namespace").unwrap_or_default(),
+                 row.try_get::<String,_>("display_label").unwrap_or_default())
             };
-            let generation_id: String = row.try_get("namespace").unwrap_or_default();
-            let source_path: String = row.try_get("display_label").unwrap_or_default();
             hits.push(json!({
                 "source_kind":"knowledge_chunk",
                 "source_id":reference.chunk_id,
