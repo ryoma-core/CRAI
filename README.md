@@ -81,6 +81,8 @@ Elasticsearch cleanup은 execution-scoped resource cleanup이지 전체 인덱�
 
 **현재 상태 주의:** 이 계약은 목표 아키텍처를 정의한다. README에 기록되었다는 사실만으로 코드가 이를 준수한다고 간주하지 않는다. 실제 구현 상태와 검증 결과는 별도로 측정하고 기록한다.
 
+현재 `master`의 PostgreSQL 전환은 아직 완료되지 않았다. 확인된 SQLite fallback, 선택적 PostgreSQL startup, 도메인별 routing flag 및 잔존 worker 경로는 [PostgreSQL Storage Cutover Audit](docs/architecture/storage-cutover-audit.md)에 기록한다. 이 감사 문서는 소스 확인 결과이며 Build/Test/CI 성공이나 실제 데이터 이전을 의미하지 않는다.
+
 ---
 
 ## 개발 환경 준비
