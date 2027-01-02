@@ -7688,7 +7688,6 @@ pub async fn pg_save_agent_round_plan(
     Ok(true)
 }
 
-
 /// Read the persisted execution cursor and checkpoints for safe resume decisions.
 pub async fn pg_append_agent_round_two_actions(
     pool: &PgPool,
