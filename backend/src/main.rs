@@ -1443,6 +1443,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("PostgreSQL User cutover requires verified PostgreSQL pools")
         })?;
+        let recovered_archives = cold_archive::recover_orphan_files_postgres(
+            &pools.user,
+            &cold_archive_root,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("PostgreSQL Cold Archive orphan recovery failed: {error}"))
+        })?;
+        if recovered_archives > 0 {
+            println!("PostgreSQL Cold Archive recovered {recovered_archives} orphan archive file(s).");
+        }
         for table in ["cold_archives", "cold_archive_conversations", "cold_archive_terms"] {
             let source_exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
