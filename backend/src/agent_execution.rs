@@ -15157,24 +15157,40 @@ pub(crate) async fn resume_run_impl(
         agent_control::require_permission(&state, &project_id, "workspace.write", "project")
             .await?;
     }
-    recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    let row = sqlx::query(
-        "SELECT status,request_payload_json,initial_answer,tool_feedback_text,
-                actions_json,result_json,error_text,cancel_requested_at_unix
-         FROM agent_runs WHERE id=? AND project_id=?",
-    )
-    .bind(run_id.clone())
-    .bind(project_id.clone())
-    .fetch_optional(&agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
-    let current_status: String = row.get("status");
     let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
         .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_agent_writes {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+        let now=now_unix();
+        crate::postgres::pg_recover_stale_agent_runs(pool,&project_id,
+            now.saturating_sub(MAX_AGENT_RUN_DURATION_SECONDS+300),now,500).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    } else {
+        recover_stale_agent_runs_queued(&state.agent_writer,project_id.clone()).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    }
+    let (current_status,request_payload_value,initial_answer,stored_feedback,stored_results_value,stored_actions_value,cancel_requested_at)=if postgres_agent_writes {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+        let run=crate::postgres::pg_get_agent_run(pool,&run_id,&project_id).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Agent Run not found"))?;
+        let cancelled=crate::postgres::pg_agent_run_cancel_requested(pool,&project_id,&run_id).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        (run.status,run.request_payload_json,run.initial_answer,run.tool_feedback_text,run.result_json,run.actions_json,cancelled)
+    } else {
+        let row=sqlx::query("SELECT status,request_payload_json,initial_answer,tool_feedback_text,actions_json,result_json,cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?")
+            .bind(run_id.clone()).bind(project_id.clone()).fetch_optional(&agent_db).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Agent Run not found"))?;
+        let results_raw:String=row.get("result_json");
+        let actions_raw:String=row.get("actions_json");
+        (row.get::<String,_>("status"),
+         serde_json::from_str::<Value>(&row.get::<String,_>("request_payload_json")).unwrap_or(Value::Null),
+         row.get::<String,_>("initial_answer"),row.get::<String,_>("tool_feedback_text"),
+         serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([])),
+         serde_json::from_str::<Value>(&actions_raw).unwrap_or(json!([])),
+         row.get::<Option<i64>,_>("cancel_requested_at_unix"))
+    };
     let repair_attempts=if postgres_agent_writes {
         let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
         crate::postgres::pg_agent_repair_attempt_count(pool,&project_id,&run_id).await
@@ -15184,15 +15200,14 @@ pub(crate) async fn resume_run_impl(
             .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
     };
     let repair_exhausted = repair_budget_exhausted(repair_attempts);
-    let cancel_requested_at: Option<i64> = row.get("cancel_requested_at_unix");
+    let cancel_requested_at: Option<i64> = cancel_requested_at;
     if cancel_requested_at.is_some() {
         return Err(api_error(
             StatusCode::CONFLICT,
             "A cancelled Agent Run cannot be resumed",
         ));
     }
-    let results_raw: String = row.get("result_json");
-    let mut stored_results = serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([]));
+    let mut stored_results = stored_results_value;
     if !stored_results.is_array() {
         stored_results = json!([]);
     }
@@ -15276,20 +15291,14 @@ pub(crate) async fn resume_run_impl(
     if current_status != "failed" && !can_resume_approval {
         return Err(api_error(StatusCode::CONFLICT,"Only failed Agent Runs or awaiting-approval runs with completed Asset/Toolchain Jobs or applied Patch Batches can be resumed"));
     }
-    let request_payload_raw: String = row.get("request_payload_json");
-    if request_payload_raw == "{}" {
+    let request_payload_raw = request_payload_value;
+    if request_payload_raw == json!({}) || request_payload_raw.is_null() {
         return Err(api_error(
             StatusCode::CONFLICT,
             "This Agent Run does not have a bounded resumable model context",
         ));
     }
-    let mut request_payload =
-        serde_json::from_str::<Value>(&request_payload_raw).map_err(|error| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Stored Agent Run context is invalid: {error}"),
-            )
-        })?;
+    let mut request_payload = request_payload_raw;
     if request_payload
         .get("messages")
         .and_then(Value::as_array)
@@ -15306,37 +15315,23 @@ pub(crate) async fn resume_run_impl(
         .and_then(Value::as_str)
         .map(str::to_owned)
     {
-        let (lease_owner, lease_epoch) = reacquire_agent_dispatch_for_resume_queued(
-            &state.agent_writer,
-            project_id.clone(),
-            run_id.clone(),
-            dispatch_id,
-            resume_lease_owner.clone(),
-            now_unix(),
-        )
-        .await
-        .map_err(|error| {
-            let (status, message) = if let Some(message) = error.strip_prefix("CONFLICT: ") {
-                (StatusCode::CONFLICT, message.to_owned())
-            } else {
-                (StatusCode::INTERNAL_SERVER_ERROR, error)
-            };
-            api_error(status, message)
-        })?;
+        let (lease_owner,lease_epoch)=if postgres_agent_writes {
+            let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+            crate::postgres::pg_reacquire_agent_dispatch_for_resume(pool,&project_id,&run_id,&dispatch_id,resume_lease_owner.as_deref(),now_unix()).await
+                .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+                .ok_or_else(||api_error(StatusCode::CONFLICT,"Task dispatch is already owned by another resume attempt or its lease is no longer valid"))?
+        } else {
+            reacquire_agent_dispatch_for_resume_queued(&state.agent_writer,project_id.clone(),run_id.clone(),dispatch_id,resume_lease_owner.clone(),now_unix()).await
+                .map_err(|error|{let (status,message)=if let Some(message)=error.strip_prefix("CONFLICT: "){(StatusCode::CONFLICT,message.to_owned())}else{(StatusCode::INTERNAL_SERVER_ERROR,error)};api_error(status,message)})?
+        };
         apply_dispatch_lease_identity(&mut request_payload, &lease_owner, lease_epoch)
             .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
         resume_lease_owner = Some(lease_owner);
     }
-    let initial_answer: String = row.get("initial_answer");
-    let mut tool_feedback: String = row.get("tool_feedback_text");
-    let actions_raw: String = row.get("actions_json");
-    let mut all_actions =
-        serde_json::from_str::<Vec<AgentAction>>(&actions_raw).map_err(|error| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Stored Agent actions are invalid: {error}"),
-            )
-        })?;
+    let initial_answer: String = initial_answer;
+    let mut tool_feedback: String = stored_feedback;
+    let mut all_actions = serde_json::from_value::<Vec<AgentAction>>(stored_actions_value)
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Stored Agent actions are invalid: {error}")))?;
     let patch_summaries=if postgres_agent_writes {
         let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
         crate::postgres::pg_agent_run_patch_summaries(pool,&project_id,&run_id).await
@@ -15352,27 +15347,23 @@ pub(crate) async fn resume_run_impl(
         }));
     }
 
-    let round_rows = sqlx::query(
-        "SELECT action_round,actions_json,action_count
-         FROM agent_run_rounds WHERE run_id=? AND project_id=? ORDER BY action_round",
-    )
-    .bind(run_id.clone())
-    .bind(project_id.clone())
-    .fetch_all(&agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let round_rows:Vec<(i64,Value,i64)>=if postgres_agent_writes {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+        crate::postgres::pg_agent_run_rounds(pool,&project_id,&run_id).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query("SELECT action_round,actions_json,action_count FROM agent_run_rounds WHERE run_id=? AND project_id=? ORDER BY action_round")
+            .bind(run_id.clone()).bind(project_id.clone()).fetch_all(&agent_db).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?.into_iter().map(|r|{
+                let raw:String=r.get("actions_json");
+                (r.get("action_round"),serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null),r.get("action_count"))
+            }).collect()
+    };
     let mut round1: Option<Vec<AgentAction>> = None;
     let mut round2: Option<Vec<AgentAction>> = None;
-    for round in round_rows {
-        let number: i64 = round.get("action_round");
-        let raw: String = round.get("actions_json");
-        let parsed = serde_json::from_str::<Vec<AgentAction>>(&raw).map_err(|error| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Stored action round is invalid: {error}"),
-            )
+    for (number,raw,expected_count) in round_rows {
+        let parsed=serde_json::from_value::<Vec<AgentAction>>(raw).map_err(|error|{
+            api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Stored action round is invalid: {error}"))
         })?;
-        let expected_count: i64 = round.get("action_count");
         if parsed.len() as i64 != expected_count {
             return Err(api_error(
                 StatusCode::CONFLICT,
