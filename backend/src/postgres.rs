@@ -287,14 +287,33 @@ pub async fn pg_enqueue_domain_outbox(
     idempotency_key: &str,
     source_revision: i64,
 ) -> Result<bool, sqlx::Error> {
+    // These identities match the concrete projection workers in main.rs.
+    // The consumer contract is inserted in the caller's aggregate transaction.
+    let consumer = match domain {
+        "agent" => Some("crai-elasticsearch-agent-v1"),
+        "knowledge" => Some("crai-elasticsearch-knowledge-v1"),
+        "asset" => Some("crai-elasticsearch-asset-v1"),
+        _ => None,
+    };
+    let required_consumer_count = if consumer.is_some() { 1_i32 } else { 0_i32 };
     let result = sqlx::query(
         "INSERT INTO runtime.domain_outbox
-         (event_id,domain,aggregate_type,aggregate_id,event_type,payload,idempotency_key,source_revision)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(idempotency_key) DO NOTHING"
+         (event_id,domain,aggregate_type,aggregate_id,event_type,payload,idempotency_key,source_revision,required_consumer_count)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(idempotency_key) DO NOTHING"
     ).bind(event_id).bind(domain).bind(aggregate_type).bind(aggregate_id)
      .bind(event_type).bind(payload).bind(idempotency_key).bind(source_revision)
+     .bind(required_consumer_count)
      .execute(&mut **tx).await?;
-    Ok(result.rows_affected() == 1)
+    let inserted = result.rows_affected() == 1;
+    if inserted {
+        if let Some(consumer) = consumer {
+            sqlx::query(
+                "INSERT INTO runtime.domain_outbox_required_consumers(event_id,consumer)
+                 VALUES($1,$2)"
+            ).bind(event_id).bind(consumer).execute(&mut **tx).await?;
+        }
+    }
+    Ok(inserted)
 }
 
 /// Lease ready outbox events without allowing two workers to claim the same row.
@@ -491,7 +510,7 @@ pub async fn pg_domain_outbox_health_report(
     pool: &PgPool,
     domain: &str,
 ) -> Result<serde_json::Value, String> {
-    if !matches!(domain, "user" | "agent" | "runtime" | "evidence" | "knowledge" | "telemetry") {
+    if !matches!(domain, "user" | "agent" | "asset" | "runtime" | "evidence" | "knowledge" | "telemetry") {
         return Err("Invalid domain outbox health-report domain".into());
     }
     let row = sqlx::query(
