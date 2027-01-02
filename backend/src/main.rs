@@ -1779,9 +1779,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         println!("CRAI Native Runtime Telemetry storage: PostgreSQL; SQLite telemetry schema initialization skipped.");
     }
-    if !std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
-        asset_research::initialize(&databases.agent).await?;
-    }
+    println!("CRAI Asset Research storage: PostgreSQL; SQLite schema initialization disabled.");
     if !std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
         knowledge_graph::initialize(&databases.agent).await?;
         cognitive_memory::initialize(&databases.agent).await?;
@@ -1873,12 +1871,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         println!("Cold Archive: PostgreSQL catalog content parity verified; SQLite initialization is skipped.");
     }
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pools=postgres_pool.as_ref().ok_or_else(||std::io::Error::other("PostgreSQL Agent writes are enabled but PostgreSQL pools are unavailable"))?;
-        asset_research::recover_interrupted_jobs_postgres(&pools.agent).await?;
-    } else {
-        asset_research::recover_interrupted_jobs(&agent_writer).await?;
-    }
+    let agent_postgres_pool = postgres_pool
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("PostgreSQL Agent pool is required for Asset Research recovery"))?;
+    asset_research::recover_interrupted_jobs_postgres(&agent_postgres_pool.agent).await?;
+
     let user_postgres_pool = postgres_pool
         .as_ref()
         .ok_or_else(|| std::io::Error::other("PostgreSQL User pool is required for Working Memory recovery"))?;
