@@ -10391,9 +10391,18 @@ async fn chat(
         .map(str::to_owned)
     {
         // Keep project_id owned across awaits so this handler future remains Send.
-        let project = sqlx::query("SELECT name, root_path FROM projects WHERE id = ?")
+        let agent_pool = state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "PostgreSQL Agent repository is required for project context" })),
+            ))?
+            .agent
+            .clone();
+        let project = sqlx::query("SELECT name,root_path FROM agent.projects WHERE id=$1")
             .bind(project_id.clone())
-            .fetch_optional(&agent_db)
+            .fetch_optional(&agent_pool)
             .await
             .map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -10413,11 +10422,11 @@ async fn chat(
             agent_control::require_permission(&state, &project_id, "workspace.read", "project");
         assert_send_future(&permission_future);
         permission_future.await?;
-        let agent_context_future = studio_workflow::build_agent_work_context(
-            state.agent_db.clone(),
-            project_id.to_owned(),
-            project_name.clone(),
-            root_path.clone(),
+        let agent_context_future = studio_workflow::build_agent_work_context_postgres(
+            &agent_pool,
+            project_id,
+            &project_name,
+            root_path.as_deref(),
         );
         assert_send_future(&agent_context_future);
         let mut agent_work_context = agent_context_future.await.map_err(|error| {
