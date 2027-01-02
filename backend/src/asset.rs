@@ -214,7 +214,7 @@ async fn persist_vision_report(
         .await
         .map_err(|error| error.to_string())?;
     let path = directory.join("vision-report.json");
-    let temporary = directory.join("vision-report.json.uploading");
+    let temporary = directory.join(format!(".vision-report.{}.uploading", Uuid::new_v4()));
     let bytes = serde_json::to_vec_pretty(report).map_err(|error| error.to_string())?;
     tokio::fs::write(&temporary, &bytes)
         .await
@@ -223,64 +223,56 @@ async fn persist_vision_report(
         .await
         .map_err(|error| error.to_string())?;
     let digest = hex::encode(Sha256::digest(&bytes));
-    if postgres_asset_enabled() {
-        let pool = &state.postgres.as_ref()
-            .ok_or_else(|| "PostgreSQL Asset storage is unavailable".to_string())?
-            .agent;
-        let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-        sqlx::query(
-            "DELETE FROM agent.asset_artifacts
-             WHERE asset_project_id=$1 AND job_id=$2 AND filename='vision-report.json'"
-        )
-        .bind(project_id)
-        .bind(job_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| error.to_string())?;
-        sqlx::query(
-            "INSERT INTO agent.asset_artifacts(id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix)
-             VALUES($1,$2,$3,'vision-report.json','application/json',$4,$5,$6,$7)"
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(project_id)
-        .bind(job_id)
-        .bind(bytes.len() as i64)
-        .bind(&digest)
-        .bind(path.to_string_lossy().to_string())
-        .bind(now())
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| error.to_string())?;
-        let event_id = format!("{job_id}:vision-report:{digest}");
-        let payload = json!({
-            "asset_project_id": project_id,
-            "job_id": job_id,
-            "filename": "vision-report.json",
-            "sha256": digest,
-            "size_bytes": bytes.len()
-        });
-        crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"asset","asset_job",job_id,
-            "asset.vision_report.persisted",&payload,&event_id,now()
-        ).await.map_err(|error|error.to_string())?;
-        tx.commit().await.map_err(|error| error.to_string())?;
-    } else {
-        state.agent_writer.execute(
-            "asset.persist_vision_report",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "INSERT OR REPLACE INTO asset_artifacts(id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix) VALUES(?,?,?,'vision-report.json','application/json',?,?,?,?)",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
-                    crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(job_id.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Integer(bytes.len() as i64),
-                    crate::sqlite_writer::SqliteValue::Text(digest),
-                    crate::sqlite_writer::SqliteValue::Text(path.to_string_lossy().to_string()),
-                    crate::sqlite_writer::SqliteValue::Integer(now()),
-                ],
-            )],
-        ).await.map_err(|error| error.to_string())?;
-    }
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| "PostgreSQL Asset storage is required for Vision QA persistence".to_string())?
+        .agent;
+    let timestamp = now();
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT INTO agent.asset_artifacts(
+            id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix
+         ) VALUES($1,$2,$3,'vision-report.json','application/json',$4,$5,$6,$7)
+         ON CONFLICT(job_id,filename) DO UPDATE SET
+            content_type=EXCLUDED.content_type,
+            size_bytes=EXCLUDED.size_bytes,
+            sha256=EXCLUDED.sha256,
+            storage_path=EXCLUDED.storage_path,
+            created_at_unix=EXCLUDED.created_at_unix",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(project_id)
+    .bind(job_id)
+    .bind(bytes.len() as i64)
+    .bind(&digest)
+    .bind(path.to_string_lossy().to_string())
+    .bind(timestamp)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let event_id = format!("{job_id}:vision-report:{digest}");
+    let payload = json!({
+        "asset_project_id": project_id,
+        "job_id": job_id,
+        "filename": "vision-report.json",
+        "sha256": digest,
+        "size_bytes": bytes.len()
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_job",
+        job_id,
+        "asset.vision_report.persisted",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
     Ok(())
 }
 
