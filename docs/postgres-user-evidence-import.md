@@ -110,6 +110,24 @@ Use a new, strictly increasing `CRAI_POSTGRES_PARITY_SOURCE_REVISION` for each l
 
 A matching mapped checksum is necessary but not sufficient for domain cutover. Domain required-table inventories must still be configured and checked, domain-level parity must be verified, cross-domain recovery/outbox behavior must be rehearsed, and rollback must be validated before any freeze or cutover operation.
 
+### Outbox cutover preflight
+
+Before any domain cutover, run the explicit read-only preflight with all PostgreSQL domain write-routing flags disabled:
+
+```powershell
+$env:CRAI_POSTGRES_OUTBOX_CUTOVER_PREFLIGHT = "1"
+$env:CRAI_POSTGRES_OUTBOX_CUTOVER_CONFIRM = "PREFLIGHT_CRAI_OUTBOX_CUTOVER"
+
+& "C:\\PATH\\TO\\crai-backend.exe"
+
+Remove-Item Env:CRAI_POSTGRES_OUTBOX_CUTOVER_PREFLIGHT
+Remove-Item Env:CRAI_POSTGRES_OUTBOX_CUTOVER_CONFIRM
+```
+
+The preflight fails closed unless all seven outbox domains have zero pending and leased events, zero expired leases, zero retry-exhausted or dead-lettered events, and zero incomplete or unexpected consumer receipts. A pass is only an outbox readiness signal; it does not prove table parity, freeze a domain, enable PostgreSQL write routing, or perform cutover. Run it in a controlled maintenance window because an active producer can enqueue new events immediately after the check.
+
+Consumer replay safety: a repeated ACK for the same event/consumer is accepted only when its result digest matches the previously stored receipt. A different digest is rejected as a divergent replay and remains subject to lease expiry/retry investigation. This detects inconsistent replays; it does not make Elasticsearch and PostgreSQL a single atomic transaction. Projection handlers must continue to use deterministic document identity / idempotent upsert semantics.
+
 ## Cross-domain transactional outbox audit and recovery safety
 
 The Runtime-owned `runtime.domain_outbox` is the durable cross-domain event handoff. Events must be enqueued in the same PostgreSQL transaction as their owning aggregate mutation. Consumers use lease generations, idempotency keys, delivery receipts, bounded retries, and operator-reviewed dead-letter requeue.
