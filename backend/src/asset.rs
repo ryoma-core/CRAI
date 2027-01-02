@@ -3412,22 +3412,27 @@ pub async fn upload_artifact(
         ));
     }
 
-    sqlx::query(
-        "SELECT id FROM asset_jobs
-         WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'",
-    )
-    .bind(&job_id)
-    .bind(&project_id)
-    .bind(&device_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| {
-        err(
-            StatusCode::NOT_FOUND,
-            "Running job not found for this agent",
+    let running_job = if postgres_asset_enabled() {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
+            .agent;
+        sqlx::query(
+            "SELECT id FROM agent.asset_jobs
+             WHERE id=$1 AND asset_project_id=$2 AND agent_id=$3 AND status='running'"
         )
-    })?;
+        .bind(&job_id).bind(&project_id).bind(&device_id)
+        .fetch_optional(pool).await
+    } else {
+        sqlx::query(
+            "SELECT id FROM asset_jobs
+             WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'"
+        )
+        .bind(&job_id).bind(&project_id).bind(&device_id)
+        .fetch_optional(&state.agent_db).await
+    }.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if running_job.is_none() {
+        return Err(err(StatusCode::NOT_FOUND, "Running job not found for this agent"));
+    }
 
     let root = env::var("CRAI_ASSET_STORAGE")
         .map(PathBuf::from)
@@ -3467,49 +3472,85 @@ pub async fn upload_artifact(
         storage_path: storage_path.clone(),
         timestamp_unix: now(),
     };
-    let task = crate::workspace::workspace_writer_task("asset.artifact.upload");
-    let ticket = match state
-        .agent_writer
-        .submit_upload_asset_artifact_task(&task, command)
-        .await
-    {
-        Ok(ticket) => ticket,
-        Err(error) => {
-            let _ = tokio::fs::remove_file(&path).await;
-            return Err(err(StatusCode::SERVICE_UNAVAILABLE, error));
-        }
-    };
-    let result = match ticket.wait().await {
-        Ok(result) => result,
-        Err(error) => {
-            // A lost acknowledgement may follow a durable commit. Read the
-            // authoritative row before deciding whether the immutable blob
-            // can be compensated.
-            let committed_path: Option<String> = sqlx::query_scalar(
-                "SELECT storage_path FROM asset_artifacts
-                 WHERE asset_project_id=? AND job_id=? AND filename=?"
-            ).bind(&project_id).bind(&job_id).bind(&filename)
-             .fetch_optional(&state.agent_db).await
-             .map_err(|read_error| err(StatusCode::INTERNAL_SERVER_ERROR,
-                 format!("Writer result ambiguous ({error}); metadata reconciliation failed: {read_error}")))?;
-            if committed_path.as_deref() != Some(storage_path.as_str()) {
-                let _ = tokio::fs::remove_file(&path).await;
-                return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
-            }
-            // Commit is durable; retain both current and prior immutable files.
-            return Ok(Json(json!({
-                "job_id":job_id,"filename":filename,"size_bytes":body.len(),
-                "sha256":digest,"url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/{filename}"),
-                "commit_reconciled":true
-            })));
-        }
-    };
-    let metadata: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+    let previous_path = if postgres_asset_enabled() {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
+            .agent;
+        let mut tx = pool.begin().await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let previous: Option<String> = sqlx::query_scalar(
+            "SELECT storage_path FROM agent.asset_artifacts
+             WHERE asset_project_id=$1 AND job_id=$2 AND filename=$3 FOR UPDATE"
+        )
+        .bind(&project_id).bind(&job_id).bind(&filename)
+        .fetch_optional(&mut *tx).await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let previous_path = metadata
-        .get("previous_storage_path")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+        sqlx::query(
+            "INSERT INTO agent.asset_artifacts(
+                id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+             ON CONFLICT(job_id,filename) DO UPDATE SET
+                content_type=EXCLUDED.content_type,size_bytes=EXCLUDED.size_bytes,
+                sha256=EXCLUDED.sha256,storage_path=EXCLUDED.storage_path,
+                created_at_unix=EXCLUDED.created_at_unix"
+        )
+        .bind(&command.id).bind(&command.asset_project_id).bind(&command.job_id)
+        .bind(&command.filename).bind(&command.content_type).bind(command.size_bytes)
+        .bind(&command.sha256).bind(&command.storage_path).bind(command.timestamp_unix)
+        .execute(&mut *tx).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let event_id = format!("{}:artifact:{}:{}", command.job_id, command.filename, command.sha256);
+        let payload = json!({
+            "asset_project_id": command.asset_project_id,
+            "job_id": command.job_id,
+            "filename": command.filename,
+            "sha256": command.sha256,
+            "size_bytes": command.size_bytes
+        });
+        sqlx::query(
+            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
+             VALUES($1,'asset_job',$2,'asset.artifact.uploaded',$3::jsonb,to_timestamp($4),to_timestamp($4))
+             ON CONFLICT(event_id) DO NOTHING"
+        )
+        .bind(event_id).bind(&command.job_id).bind(payload.to_string()).bind(command.timestamp_unix)
+        .execute(&mut *tx).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        previous
+    } else {
+        let task = crate::workspace::workspace_writer_task("asset.artifact.upload");
+        let ticket = match state.agent_writer.submit_upload_asset_artifact_task(&task, command).await {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&path).await;
+                return Err(err(StatusCode::SERVICE_UNAVAILABLE, error));
+            }
+        };
+        let result = match ticket.wait().await {
+            Ok(result) => result,
+            Err(error) => {
+                let committed_path: Option<String> = sqlx::query_scalar(
+                    "SELECT storage_path FROM asset_artifacts
+                     WHERE asset_project_id=? AND job_id=? AND filename=?"
+                ).bind(&project_id).bind(&job_id).bind(&filename)
+                 .fetch_optional(&state.agent_db).await
+                 .map_err(|read_error| err(StatusCode::INTERNAL_SERVER_ERROR,
+                     format!("Writer result ambiguous ({error}); metadata reconciliation failed: {read_error}")))?;
+                if committed_path.as_deref() != Some(storage_path.as_str()) {
+                    let _ = tokio::fs::remove_file(&path).await;
+                    return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+                }
+                return Ok(Json(json!({
+                    "job_id":job_id,"filename":filename,"size_bytes":body.len(),
+                    "sha256":digest,"url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/{filename}"),
+                    "commit_reconciled":true
+                })));
+            }
+        };
+        let metadata: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        metadata.get("previous_storage_path").and_then(Value::as_str).map(str::to_owned)
+    };
 
     // Retire the previous immutable blob only after the replacement row commits.
     // Never follow a path outside this job's storage directory.
@@ -3562,12 +3603,22 @@ pub async fn get_artifact(
     ) {
         return Err(err(StatusCode::NOT_FOUND, "Artifact not found"));
     }
-    let row=sqlx::query("SELECT content_type,storage_path FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename=?")
-        .bind(&project_id).bind(&job_id).bind(&filename).fetch_optional(&state.agent_db).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||err(StatusCode::NOT_FOUND,"Artifact not found"))?;
-    let content_type: String = row.get("content_type");
-    let storage_path: String = row.get("storage_path");
+    let artifact: Option<(String, String)> = if postgres_asset_enabled() {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
+            .agent;
+        sqlx::query("SELECT content_type,storage_path FROM agent.asset_artifacts WHERE asset_project_id=$1 AND job_id=$2 AND filename=$3")
+            .bind(&project_id).bind(&job_id).bind(&filename).fetch_optional(pool).await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .map(|row| (row.get("content_type"), row.get("storage_path")))
+    } else {
+        sqlx::query("SELECT content_type,storage_path FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename=?")
+            .bind(&project_id).bind(&job_id).bind(&filename).fetch_optional(&state.agent_db).await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .map(|row| (row.get("content_type"), row.get("storage_path")))
+    };
+    let (content_type, storage_path) = artifact
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Artifact not found"))?;
     let bytes = tokio::fs::read(storage_path.clone()).await.map_err(|_| {
         err(
             StatusCode::NOT_FOUND,
