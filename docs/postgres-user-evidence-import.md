@@ -225,3 +225,8 @@ PostgreSQL-routed Asset Job creation, approval, cancellation, priority updates, 
 ### Asset lifecycle ledger parity
 
 PostgreSQL Asset Agent revocation, Asset promotion creation/retry, and Asset revision creation now append their corresponding immutable event to `runtime.cross_system_events` in the same transaction as the domain mutation, project audit, and domain-outbox enqueue. Their PostgreSQL paths therefore publish both the durable cross-system ledger event and the downstream outbox event. This does not yet establish projection rebuild/replay parity for all historical SQLite ledger events or all other Asset event types.
+
+
+### Outbox completed-delivery integrity gate
+
+The PostgreSQL outbox health report now validates consumer-contract and delivery integrity for both pending and already processed events. A processed event with a missing required consumer registration or a missing required delivery acknowledgement is reported as incomplete, even though its processing timestamp is set. Pending events may legitimately have partial delivery acknowledgements while waiting for the remaining required consumers; those are not classified as corruption. Unexpected consumer acknowledgements remain independently reported. The global cutover gate includes these integrity findings and fails closed.
