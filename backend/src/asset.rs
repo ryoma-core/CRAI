@@ -808,14 +808,12 @@ pub async fn update_target_project(
         .begin()
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let changed = sqlx::query(
-        "UPDATE agent.asset_projects SET target_project_id=$1 WHERE id=$2",
-    )
-    .bind(target_project_id.as_deref())
-    .bind(&id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let changed = sqlx::query("UPDATE agent.asset_projects SET target_project_id=$1 WHERE id=$2")
+        .bind(target_project_id.as_deref())
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if changed.rows_affected() == 0 {
         return Err(err(StatusCode::NOT_FOUND, "Asset Project was not found"));
     }
@@ -908,7 +906,6 @@ pub async fn create_pairing_code(
         "expires_in_seconds": 600
     })))
 }
-
 
 #[derive(Deserialize)]
 pub struct EnrollRequest {

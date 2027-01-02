@@ -7823,10 +7823,13 @@ async fn run_tool_followup_inner(
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (30..=240).contains(value))
         .unwrap_or(180);
-    let remaining_before_dispatch =
-        execution_stage_budget_remaining(state.postgres.as_ref(), project_id.to_owned(), run_id.to_owned())
-            .await?
-            .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
+    let remaining_before_dispatch = execution_stage_budget_remaining(
+        state.postgres.as_ref(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+    )
+    .await?
+    .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
     let timeout_seconds =
         bounded_followup_timeout(configured_timeout_seconds, remaining_before_dispatch)?;
     let runtime_request_started = std::time::Instant::now();
@@ -13885,7 +13888,6 @@ async fn attach_verification_queued(
 pub async fn attach_verification(
     State(state): State<Arc<AppState>>,
     // PostgreSQL is the sole authoritative Agent repository.
-
     Path((project_id, run_id)): Path<(String, String)>,
     Json(payload): Json<AttachVerificationRequest>,
 ) -> ApiResult {
@@ -14891,12 +14893,8 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         {
             return Err("Agent Run cancellation requested by user".into());
         }
-        require_execution_stage_budget(
-            state.postgres.as_ref(),
-            project_id.clone(),
-            run_id.clone(),
-        )
-        .await?;
+        require_execution_stage_budget(state.postgres.as_ref(), project_id.clone(), run_id.clone())
+            .await?;
         let global_index = offset + index;
         for previous in results
             .iter_mut()

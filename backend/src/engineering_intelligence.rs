@@ -2686,7 +2686,6 @@ pub async fn attach_manual_acceptance_evidence_in_transaction(
     }))
 }
 
-
 pub async fn attach_acceptance_evidence_in_transaction(
     connection: &mut SqliteConnection,
     command: &AcceptanceEvidenceCommand,

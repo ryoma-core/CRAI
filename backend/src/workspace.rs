@@ -997,7 +997,6 @@ pub struct CreatePatchBatchFile {
 
 pub type CreatePatchBatchItem = CreatePatchBatchFile;
 
-
 #[derive(Debug, Deserialize)]
 pub struct CreatePatchBatch {
     pub title: String,
@@ -1065,8 +1064,6 @@ pub struct RecoverPatchLockCommand {
     pub proposed_hash: String,
     pub path: String,
 }
-
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatchBatchApproveCommand {
@@ -3883,13 +3880,14 @@ pub async fn create_patch_batch_in_transaction(
     }))
 }
 
-
 fn rejected_patch_fingerprint_matches(
     current: &[(String, String, String)],
     rejected: &std::collections::BTreeSet<(String, String, String)>,
 ) -> bool {
     current.len() == rejected.len()
-        && current.iter().all(|fingerprint| rejected.contains(fingerprint))
+        && current
+            .iter()
+            .all(|fingerprint| rejected.contains(fingerprint))
 }
 
 fn patch_batch_idempotency_hash(
