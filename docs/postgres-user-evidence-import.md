@@ -250,3 +250,8 @@ This does not make external projection side effects transactional with PostgreSQ
 ### Dedicated Outbox dead-letter recovery audit
 
 Dead-letter event requeue operations now write to `runtime.domain_outbox_recovery_audit`, not `runtime.domain_cutover_audit`. Each record captures the event ID, domain, operator, mandatory reason, prior attempt count, and requeue timestamp. This keeps event-level recovery history separate from domain freeze/cutover/rollback history. The new PostgreSQL migration is `0075_domain_outbox_recovery_audit.sql`; startup foundation verification now requires migration version 75 and the audit table.
+
+
+### Atomic reviewed cutover inventory refresh
+
+Refreshing `runtime.domain_cutover_requirements` is now performed in one PostgreSQL transaction across all domains discovered from current-fingerprint reviewed mappings. Before writing any requirement row, the operation locks each existing `runtime.domain_migration_state` row with `FOR UPDATE` and refuses domains already frozen or cut over. This prevents a partial inventory refresh when a later domain is protected, and serializes the refresh against concurrent freeze transitions. A failed validation or write rolls back the entire refresh; it does not change write routing or approve cutover.
