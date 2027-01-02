@@ -36,12 +36,23 @@ async fn require_asset_project_read(
     state: &AppState,
     asset_project_id: &str,
 ) -> Result<Option<String>, (StatusCode, Json<Value>)> {
-    let row = sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?")
-        .bind(asset_project_id)
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
+    let row = if postgres_asset_enabled() {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
+            .agent;
+        sqlx::query("SELECT target_project_id FROM agent.asset_projects WHERE id=$1")
+            .bind(asset_project_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    } else {
+        sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?")
+            .bind(asset_project_id)
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    }
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
     let target_project_id: Option<String> = row.get("target_project_id");
     if let Some(project_id) = target_project_id.as_deref() {
         crate::agent_control::require_permission(state, project_id, "workspace.read", "project")
@@ -156,21 +167,72 @@ async fn persist_vision_report(
         .await
         .map_err(|error| error.to_string())?;
     let digest = hex::encode(Sha256::digest(&bytes));
-    state.agent_writer.execute(
-        "asset.persist_vision_report",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT OR REPLACE INTO asset_artifacts(id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix) VALUES(?,?,?,'vision-report.json','application/json',?,?,?,?)",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
-                crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(job_id.to_owned()),
-                crate::sqlite_writer::SqliteValue::Integer(bytes.len() as i64),
-                crate::sqlite_writer::SqliteValue::Text(digest),
-                crate::sqlite_writer::SqliteValue::Text(path.to_string_lossy().to_string()),
-                crate::sqlite_writer::SqliteValue::Integer(now()),
-            ],
-        )],
-    ).await.map_err(|error| error.to_string())?;
+    if postgres_asset_enabled() {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| "PostgreSQL Asset storage is unavailable".to_string())?
+            .agent;
+        let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+        sqlx::query(
+            "DELETE FROM agent.asset_artifacts
+             WHERE asset_project_id=$1 AND job_id=$2 AND filename='vision-report.json'"
+        )
+        .bind(project_id)
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        sqlx::query(
+            "INSERT INTO agent.asset_artifacts(id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix)
+             VALUES($1,$2,$3,'vision-report.json','application/json',$4,$5,$6,$7)"
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(project_id)
+        .bind(job_id)
+        .bind(bytes.len() as i64)
+        .bind(&digest)
+        .bind(path.to_string_lossy().to_string())
+        .bind(now())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        let event_id = format!("{job_id}:vision-report:{digest}");
+        let payload = json!({
+            "asset_project_id": project_id,
+            "job_id": job_id,
+            "filename": "vision-report.json",
+            "sha256": digest,
+            "size_bytes": bytes.len()
+        });
+        sqlx::query(
+            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
+             VALUES($1,'asset_job',$2,'asset.vision_report.persisted',$3::jsonb,to_timestamp($4),to_timestamp($4))
+             ON CONFLICT(event_id) DO NOTHING"
+        )
+        .bind(event_id)
+        .bind(job_id)
+        .bind(payload.to_string())
+        .bind(now())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        tx.commit().await.map_err(|error| error.to_string())?;
+    } else {
+        state.agent_writer.execute(
+            "asset.persist_vision_report",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "INSERT OR REPLACE INTO asset_artifacts(id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix) VALUES(?,?,?,'vision-report.json','application/json',?,?,?,?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
+                    crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
+                    crate::sqlite_writer::SqliteValue::Text(job_id.to_owned()),
+                    crate::sqlite_writer::SqliteValue::Integer(bytes.len() as i64),
+                    crate::sqlite_writer::SqliteValue::Text(digest),
+                    crate::sqlite_writer::SqliteValue::Text(path.to_string_lossy().to_string()),
+                    crate::sqlite_writer::SqliteValue::Integer(now()),
+                ],
+            )],
+        ).await.map_err(|error| error.to_string())?;
+    }
     Ok(())
 }
 
@@ -195,11 +257,22 @@ async fn run_vision_qa(
         })
     };
 
-    let job = sqlx::query(
-        "SELECT id FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'"
-    )
-    .bind(job_id).bind(project_id).bind(device_id)
-    .fetch_optional(&state.agent_db).await;
+    let job = if postgres_asset_enabled() {
+        match state.postgres.as_ref() {
+            Some(postgres) => sqlx::query(
+                "SELECT id FROM agent.asset_jobs WHERE id=$1 AND asset_project_id=$2 AND agent_id=$3 AND status='running'"
+            )
+            .bind(job_id).bind(project_id).bind(device_id)
+            .fetch_optional(&postgres.agent).await,
+            None => return base_report("failed", false, "PostgreSQL Asset storage is unavailable."),
+        }
+    } else {
+        sqlx::query(
+            "SELECT id FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'"
+        )
+        .bind(job_id).bind(project_id).bind(device_id)
+        .fetch_optional(&state.agent_db).await
+    };
 
     if !matches!(job, Ok(Some(_))) {
         return base_report(
@@ -209,14 +282,28 @@ async fn run_vision_qa(
         );
     }
 
-    let artifact = sqlx::query(
-        "SELECT storage_path,sha256,size_bytes FROM asset_artifacts
-         WHERE asset_project_id=? AND job_id=? AND filename='preview.png'",
-    )
-    .bind(project_id)
-    .bind(job_id)
-    .fetch_optional(&state.agent_db)
-    .await;
+    let artifact = if postgres_asset_enabled() {
+        match state.postgres.as_ref() {
+            Some(postgres) => sqlx::query(
+                "SELECT storage_path,sha256,size_bytes FROM agent.asset_artifacts
+                 WHERE asset_project_id=$1 AND job_id=$2 AND filename='preview.png'"
+            )
+            .bind(project_id)
+            .bind(job_id)
+            .fetch_optional(&postgres.agent)
+            .await,
+            None => return base_report("failed", false, "PostgreSQL Asset storage is unavailable."),
+        }
+    } else {
+        sqlx::query(
+            "SELECT storage_path,sha256,size_bytes FROM asset_artifacts
+             WHERE asset_project_id=? AND job_id=? AND filename='preview.png'",
+        )
+        .bind(project_id)
+        .bind(job_id)
+        .fetch_optional(&state.agent_db)
+        .await
+    };
 
     let artifact = match artifact {
         Ok(Some(row)) => row,
@@ -266,9 +353,21 @@ async fn run_vision_qa(
 
     // Reuse a completed report for the same immutable preview hash if a worker
     // retries its completion callback after the Backend persisted the report.
-    if let Ok(Some(cached)) = sqlx::query(
-        "SELECT storage_path FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename='vision-report.json'"
-    ).bind(project_id).bind(job_id).fetch_optional(&state.agent_db).await {
+    let cached_report = if postgres_asset_enabled() {
+        match state.postgres.as_ref() {
+            Some(postgres) => sqlx::query(
+                "SELECT storage_path FROM agent.asset_artifacts WHERE asset_project_id=$1 AND job_id=$2 AND filename='vision-report.json'"
+            )
+            .bind(project_id).bind(job_id).fetch_optional(&postgres.agent).await,
+            None => Err(sqlx::Error::PoolClosed),
+        }
+    } else {
+        sqlx::query(
+            "SELECT storage_path FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename='vision-report.json'"
+        )
+        .bind(project_id).bind(job_id).fetch_optional(&state.agent_db).await
+    };
+    if let Ok(Some(cached)) = cached_report {
         let cached_path: String = cached.get("storage_path");
         if let Ok(bytes) = tokio::fs::read(cached_path).await {
             if let Ok(report) = serde_json::from_slice::<Value>(&bytes) {
