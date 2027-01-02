@@ -5,7 +5,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{Row, SqlitePool};
+use sqlx::{PgPool, Row, SqlitePool};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -1079,6 +1079,107 @@ async fn load_latest_scan(
             "truncated": truncated != 0,
             "coverage_status": if truncated != 0 || errors > 0 { "partial" } else { "complete" }
         })
+    }))
+}
+
+async fn load_task_records_postgres(
+    pool: &PgPool,
+    project_id: &str,
+) -> Result<Vec<TaskRecord>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id,title,status,details_json
+         FROM agent.project_tasks
+         WHERE project_id=$1
+         ORDER BY updated_at DESC,id",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let details: Option<Value> = row.try_get("details_json").ok().flatten();
+            let (details, details_parse_error) = details
+                .map(|value| (value, false))
+                .unwrap_or_else(|| (json!({}), false));
+            TaskRecord {
+                id: row.get("id"),
+                title: row.get("title"),
+                status: row.get("status"),
+                details,
+                details_parse_error,
+            }
+        })
+        .collect())
+}
+
+async fn load_latest_scan_postgres(
+    pool: &PgPool,
+    project_id: &str,
+) -> Result<Option<Value>, sqlx::Error> {
+    let scan = sqlx::query(
+        "SELECT id,scanned_at_unix,total_files,total_bytes,scan_errors,truncated
+         FROM agent.workspace_scan_runs
+         WHERE project_id=$1 AND persistence_status='complete'
+         ORDER BY scanned_at_unix DESC,id DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(scan.map(|row| {
+        let errors: i64 = row.get("scan_errors");
+        let truncated: bool = row.get("truncated");
+        json!({
+            "scan_id": row.get::<String,_>("id"),
+            "scanned_at_unix": row.get::<i64,_>("scanned_at_unix"),
+            "total_files": row.get::<i64,_>("total_files"),
+            "total_bytes": row.get::<i64,_>("total_bytes"),
+            "scan_errors": errors,
+            "truncated": truncated,
+            "coverage_status": if truncated || errors > 0 { "partial" } else { "complete" }
+        })
+    }))
+}
+
+pub(crate) async fn build_agent_work_context_postgres(
+    pool: &PgPool,
+    project_id: &str,
+    project_name: &str,
+    root_path: Option<&str>,
+) -> Result<Value, sqlx::Error> {
+    let scan_summary = load_latest_scan_postgres(pool, project_id).await?;
+    let tasks = load_task_records_postgres(pool, project_id).await?;
+    let analysis = analyze_tasks(&tasks);
+    let next = recommend_next(root_path, scan_summary.as_ref(), &analysis);
+    let selected_task = next.get("task").filter(|value| value.is_object()).cloned();
+    let work_package = build_work_package(project_id, project_name, selected_task.as_ref());
+    let queue: Vec<Value> = analysis["execution_queue"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(5)
+        .map(|task| json!({
+            "id": task["id"],
+            "title": task["title"],
+            "status": task["status"],
+            "priority": task["priority"],
+            "unblocks_count": task["unblocks_count"]
+        }))
+        .collect();
+    Ok(json!({
+        "schema_version": 1,
+        "summary": analysis["summary"],
+        "next": {
+            "stage": next["stage"],
+            "action": next["action"],
+            "reason": next["reason"]
+        },
+        "work_package": work_package,
+        "execution_queue": queue,
+        "dependency_errors": analysis["dependency_errors"],
+        "agent_task_dag": analysis["agent_task_dag"],
+        "latest_scan": scan_summary,
+        "task_lifecycle": task_lifecycle_catalog()
     }))
 }
 
