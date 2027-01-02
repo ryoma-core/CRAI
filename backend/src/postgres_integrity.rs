@@ -229,8 +229,7 @@ pub async fn rebuild_project_projection(
     let events = sqlx::query(
         "SELECT ledger_sequence,id,source,event_type,external_event_id,correlation_id,actor,
                 occurred_at_unix,payload_sha256,
-                COALESCE(payload_canonical_json,payload_json::text) AS payload_canonical_json,
-                COALESCE(evidence_refs_canonical_json,evidence_refs_json::text) AS evidence_refs_canonical_json,
+                payload_canonical_json,evidence_refs_canonical_json,
                 previous_hash,event_hash,received_at_unix
          FROM runtime.cross_system_events WHERE project_id=$1 ORDER BY ledger_sequence ASC"
     ).bind(project_id).fetch_all(&mut *tx).await
@@ -240,6 +239,7 @@ pub async fn rebuild_project_projection(
     let mut source_counts = std::collections::BTreeMap::<String,u64>::new();
     let mut type_counts = std::collections::BTreeMap::<String,u64>::new();
     let mut errors = Vec::<Value>::new();
+    let mut incomplete = false;
     let mut last_sequence = 0i64;
     for row in &events {
         let sequence: i64 = row.get("ledger_sequence");
@@ -250,23 +250,33 @@ pub async fn rebuild_project_projection(
         let correlation: Option<String> = row.get("correlation_id");
         let actor: String = row.get("actor");
         let occurred: i64 = row.get("occurred_at_unix");
-        let payload: String = row.get("payload_canonical_json");
-        let evidence: String = row.get("evidence_refs_canonical_json");
+        let payload: Option<String> = row.get("payload_canonical_json");
+        let evidence: Option<String> = row.get("evidence_refs_canonical_json");
         let stored_previous: Option<String> = row.get("previous_hash");
         let stored_hash: String = row.get("event_hash");
         let received: i64 = row.get("received_at_unix");
-        let digest: String = hex::encode(Sha256::digest(json!([payload,evidence]).to_string().as_bytes()));
-        let expected_hash = event_hash(&id,project_id,&source,&event_type,&external_id,
-            correlation.as_deref(),&actor,occurred,&payload,&evidence,previous.as_deref(),received);
+        let expected_hash = payload.as_ref().zip(evidence.as_ref()).map(|(payload,evidence)| {
+            let digest = hex::encode(Sha256::digest(json!([payload,evidence]).to_string().as_bytes()));
+            let expected_hash = event_hash(&id,project_id,&source,&event_type,&external_id,
+                correlation.as_deref(),&actor,occurred,payload,evidence,previous.as_deref(),received);
+            (digest,expected_hash)
+        });
         if stored_previous != previous {
             errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"previous_hash_mismatch"}));
         }
-        let stored_digest: String = row.get("payload_sha256");
-        if stored_digest != digest {
-            errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"payload_sha256_mismatch"}));
-        }
-        if stored_hash != expected_hash {
-            errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
+        if let Some((digest,expected_hash)) = expected_hash {
+            let stored_digest: String = row.get("payload_sha256");
+            if stored_digest != digest {
+                errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"payload_sha256_mismatch"}));
+            }
+            if stored_hash != expected_hash {
+                errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
+            }
+        } else {
+            incomplete = true;
+            if errors.len() < 100 {
+                errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"canonical_payload_unavailable_for_legacy_event"}));
+            }
         }
         previous = Some(stored_hash);
         *source_counts.entry(source).or_default() += 1;
@@ -279,7 +289,7 @@ pub async fn rebuild_project_projection(
 
     let audits = sqlx::query(
         "SELECT ledger_sequence,id,event_type,resource_id,actor,
-                COALESCE(details_canonical_json,details_json::text) AS details_canonical_json,
+                details_canonical_json,
                 previous_hash,event_hash,created_at_unix
          FROM runtime.project_execution_audit WHERE project_id=$1 ORDER BY ledger_sequence ASC"
     ).bind(project_id).fetch_all(&mut *tx).await
@@ -292,31 +302,42 @@ pub async fn rebuild_project_projection(
         let event_type: String = row.get("event_type");
         let resource_id: Option<String> = row.get("resource_id");
         let actor: String = row.get("actor");
-        let details: String = row.get("details_canonical_json");
+        let details: Option<String> = row.get("details_canonical_json");
         let stored_previous: Option<String> = row.get("previous_hash");
         let stored_hash: String = row.get("event_hash");
         let created: i64 = row.get("created_at_unix");
-        let expected_hash = audit_hash(&id,project_id,&event_type,resource_id.as_deref(),
-            &actor,audit_previous.as_deref(),created,&details);
+        let expected_hash = details.as_ref().map(|details| audit_hash(&id,project_id,&event_type,resource_id.as_deref(),
+            &actor,audit_previous.as_deref(),created,details));
         if stored_previous != audit_previous {
             errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"previous_hash_mismatch"}));
         }
-        if stored_hash != expected_hash {
-            errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
+        if let Some(expected_hash) = expected_hash {
+            if stored_hash != expected_hash {
+                errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
+            }
+        } else {
+            incomplete = true;
+            if errors.len() < 100 {
+                errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"canonical_details_unavailable_for_legacy_event"}));
+            }
         }
         audit_previous = Some(stored_hash);
         audit_last_sequence = sequence;
         if errors.len() >= 100 { break; }
     }
     let audit_count = audits.len() as u64;
-    let verified = errors.is_empty();
+    let failed = errors.iter().any(|error|
+        !matches!(error.get("reason").and_then(Value::as_str),
+            Some("canonical_payload_unavailable_for_legacy_event" | "canonical_details_unavailable_for_legacy_event"))
+    );
+    let verification_status = if failed {"failed"} else if incomplete {"incomplete"} else {"verified"};
     let summary = json!({
         "schema_version":2,"project_id":project_id,
         "last_ledger_sequence":last_sequence,"head_hash":cross_head,
         "source_counts":source_counts,"event_type_counts":type_counts,
         "event_count":cross_count,"audit_last_ledger_sequence":audit_last_sequence,
         "audit_head_hash":audit_previous,"audit_event_count":audit_count,
-        "verification_status":if verified {"verified"} else {"failed"},
+        "verification_status":verification_status,
         "verification_errors":errors
     });
     let checkpoint_hash = hex::encode(Sha256::digest(summary.to_string().as_bytes()));
@@ -338,13 +359,13 @@ pub async fn rebuild_project_projection(
         .bind(serde_json::to_string(&type_counts).map_err(|e|e.to_string())?)
         .bind(cross_count as i64).bind(audit_last_sequence).bind(audit_previous)
         .bind(audit_count as i64).bind(&checkpoint_hash)
-        .bind(if verified {"verified"} else {"failed"})
+        .bind(verification_status)
         .bind(serde_json::to_string(&errors).map_err(|e|e.to_string())?)
         .bind(now_unix).execute(&mut *tx).await
         .map_err(|e| format!("Projection checkpoint write failed: {e}"))?;
     tx.commit().await.map_err(|e| format!("Projection checkpoint commit failed: {e}"))?;
     Ok(json!({
-        "project_id":project_id,"status":if verified {"verified"} else {"integrity_failed"},
+        "project_id":project_id,"status":if failed {"integrity_failed"} else if incomplete {"incomplete"} else {"verified"},
         "mode":"postgresql_repeatable_read_full_hash_chain_verification",
         "processed_events":cross_count,"last_ledger_sequence":last_sequence,
         "head_hash":cross_head,"source_counts":source_counts,"event_type_counts":type_counts,
