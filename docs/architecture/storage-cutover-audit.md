@@ -412,3 +412,22 @@ No Build, unit/integration tests, local database migration, data parity check, o
 - Unbound legacy Agent Runs retain their existing persistence path. This is deliberately transitional: root workspace binding for every independent Agent Run and background reasoning execution is still outstanding.
 - The Elasticsearch write and PostgreSQL fenced role-state update are not a cross-store atomic transaction. A failure or lease race can leave a transient record until workspace cleanup. The next lifecycle pass must attach and enforce dispatch fencing metadata during retrieval and reconcile failed staging through the PostgreSQL recovery ledger.
 - No compilation or test result is claimed for this change. The previous Windows CI run failed in Backend `cargo check` on pre-existing repository issues including duplicate PostgreSQL function definitions, missing `chrono` dependency wiring, and a missing `serde_json::json` import. The new Agent staging commit has not yet received a CI run.
+
+
+## 2027-01-03 follow-up: Agent root binding, transient projection removal, cleanup ledger, and ANN integrity
+
+- Project QueryExecution roots now persist a PostgreSQL execution-to-Elasticsearch workspace binding immediately after workspace creation. This closes the previous gap where the ES root existed but the durable binding was only registered later from Agent action dispatch.
+- Agent Runs with a parent execution now resolve the parent's durable root binding and join the same workspace before role output can be persisted. The later dispatch binding remains idempotent and must match the same root/workspace identity.
+- The legacy `workspace_manager::persist_shared_agent_workspace` compatibility path no longer writes `_agent_workspace` summaries, handoffs, or evidence references into SQLite `project_tasks.details_json`. The same-run context builder no longer reads that projection. The existing test now asserts that task details do not contain `_agent_workspace`.
+- PostgreSQL workspace binding lifecycle state is updated when delivery cleanup is requested. The binding set moves to `closing` before ES cleanup, then to `cleaned` only when records were deleted or `cleanup_pending` when cleanup is deferred/failed. This is a durable cleanup marker, not yet a complete startup recovery worker.
+- ANN artifact schema version 3 now stores a deterministic SHA-256 checksum over all immutable payload files, excluding the manifest itself. Full payload checksum verification is performed by `validate_artifact`; a tampering regression test was added. Existing schema-v2 ANN artifacts are intentionally rejected and must be rebuilt from their source embedding generation.
+- Added a shared Unix timestamp helper to Backend startup code, corrected raw SQL error serialization, replaced unsupported SQLx `QueryBuilder::push_identifier` calls with explicit double-quoted identifier escaping, fixed SQLite Row trait imports, and removed a stale RFC3339 conversion on a string timestamp.
+
+### Remaining acceptance gaps after this pass
+
+- The current change set has not been compiled or tested. No CI run was started for these commits.
+- Agent Runs without a parent QueryExecution still need an independently owned root workspace and a retained lease lifecycle. They must not fall back to an unbound durable output path.
+- The cleanup ledger currently records state transitions at delivery ACK, but no background PG-to-ES recovery worker yet scans `closing` / `cleanup_pending` roots and reconciles them after process crash.
+- Child-role dispatch and output staging must be audited for every non-chat and background path. Legacy SQLite Agent execution functions still exist and require caller-by-caller isolation/removal.
+- Domain Outbox consumer implementations and scheduler functions remain compile blockers in the current Backend source; consumer registration and durable delivery/replay are not complete.
+- HNSW payload checksum validation is present in the artifact validation path, but startup/recovery must ensure every active generation passes that validator before being admitted.

@@ -89,7 +89,7 @@ Every record must be partitioned by `workspace_id`. Execution identity and role/
 
 ## Implementation status
 
-This document is the target contract, not a claim of full implementation. The existing `cognitive_workspace` module already provides shared indices, workspace-scoped records, leases, search, deletion and TTL reclamation for supported execution paths. The repository still contains legacy SQLite-backed Agent execution/workspace paths and other migration residue. Those paths must be migrated to this contract before universal compliance can be declared.
+This document is the target contract, not a claim of full implementation. The existing `cognitive_workspace` module provides shared indices, workspace-scoped records, leases, search, deletion and TTL reclamation for supported execution paths. Project QueryExecution roots and their child Agent Runs now receive durable PostgreSQL bindings before Agent role output persistence. The legacy task-details workspace projection has been disabled, and delivery cleanup writes lifecycle state to the PostgreSQL binding ledger. However, independent Agent roots, complete crash-recovery reconciliation, all legacy SQLite Agent callers, Outbox consumers, and universal reasoning-path coverage remain outstanding. These paths must be completed before universal compliance can be declared.
 
 ## Verification gates
 
