@@ -1899,7 +1899,7 @@ pub async fn pg_upsert_agent_repair_lifecycle(
     Ok(r.rows_affected() == 1)
 }
 
-pub async fn pg_load_agent_experience_snapshot(pool:&PgPool,project_id:&str)->Result<(i64,Vec<(String,String,String,f64,i64)>,Option<serde_json::Value>,Option<i64>),String>{
+pub async fn pg_load_agent_experience_snapshot(pool:&PgPool,project_id:&str)->Result<(i64,Vec<(String,String,String,String,f64,i64)>,Option<serde_json::Value>,Option<i64>),String>{
     let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
     let revision:i64=sqlx::query_scalar("SELECT COALESCE((SELECT revision FROM agent.agent_experience_revisions WHERE project_id=$1),0)")
         .bind(project_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
@@ -1908,7 +1908,8 @@ pub async fn pg_load_agent_experience_snapshot(pool:&PgPool,project_id:&str)->Re
     use sqlx::Row;
     let mut observations=Vec::with_capacity(rows.len());
     for row in rows {
-        observations.push((row.try_get("action_type").map_err(|e|e.to_string())?,
+        observations.push((row.try_get("id").map_err(|e|e.to_string())?,
+            row.try_get("action_type").map_err(|e|e.to_string())?,
             row.try_get("outcome").map_err(|e|e.to_string())?,
             row.try_get("summary").map_err(|e|e.to_string())?,
             row.try_get("confidence").map_err(|e|e.to_string())?,
