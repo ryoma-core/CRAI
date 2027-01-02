@@ -1464,53 +1464,29 @@ pub async fn list_experiences(
             .bind(q.category.as_deref()).bind(q.category.as_deref()).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
             .into_iter().map(|r|(r.get("id"),r.get("category"),r.get("situation"),r.get("decision"),r.get("rationale"),r.get("outcome"),r.get("tags_json"),r.get("confidence"),r.get("created_at"),r.get("source_run_id"),r.get("verification_run_id"),r.get("artifact_path"),r.get("artifact_sha256"),r.get("verifier_identity"),r.get("verified_at_unix"),r.get("verification_status"),r.get("age_days"))).collect()
     };
-    let mut ranked = Vec::<(f64, String, Value)>::new();
+    let mut ranked=Vec::<(f64,String,Value)>::new();
     for (id,category,situation,decision,rationale,outcome,tags,raw_confidence,created_at,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status,age_days) in rows {
         let confidence=normalize_memory_confidence(raw_confidence);
-        let outcome_class=experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
-            outcome:&outcome,
-            source_run_id:source_run_id.as_deref(),
-            verification_run_id:verification_run_id.as_deref(),
-            artifact_path:artifact_path.as_deref(),
-            artifact_sha256:&artifact_sha256,
-            verifier_identity:&verifier_identity,
-            verified_at_unix,
-            verification_status:&verification_status,
+        let outcome_class=experience_outcome_class_with_provenance(ExperienceOutcomeProvenance{
+            outcome:&outcome,source_run_id:source_run_id.as_deref(),verification_run_id:verification_run_id.as_deref(),
+            artifact_path:artifact_path.as_deref(),artifact_sha256:&artifact_sha256,verifier_identity:&verifier_identity,
+            verified_at_unix,verification_status:&verification_status
         });
-        let base_score = if terms.is_empty() {
-            0.0
-        } else {
-            experience_relevance_score(ExperienceRelevanceInput {
-                terms: &terms,
-                category: &category,
-                situation: &situation,
-                decision: &decision,
-                rationale: &rationale,
-                outcome: &outcome,
-                tags: &tags,
-                confidence,
-                age_days,
-            })
-        };
-        let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
-        let score = apply_experience_verification_weight(base_score, outcome_class)
-            * memory_tier_weight(tier);
-        if !terms.is_empty() && score <= 0.0 {
-            continue;
-        }
-        let parsed_tags = serde_json::from_str::<Value>(&tags).unwrap_or(json!([]));
-        let item = json!({
-            "id":id,"category":category,"situation":situation,"decision":decision,
-            "memory_tier":tier,"consolidation_action":consolidation_action(tier),
-            "rationale":rationale,"outcome":outcome,"outcome_class":outcome_class,
-            "verification_status":verification_status,
+        let base_score=if terms.is_empty(){0.0}else{experience_relevance_score(ExperienceRelevanceInput{
+            terms:&terms,category:&category,situation:&situation,decision:&decision,rationale:&rationale,outcome:&outcome,
+            tags:&tags,confidence,age_days
+        })};
+        let tier=memory_tier(&category,&tags,confidence,outcome_class,age_days);
+        let score=apply_experience_verification_weight(base_score,outcome_class)*memory_tier_weight(tier);
+        if !terms.is_empty()&&score<=0.0{continue;}
+        let parsed_tags=serde_json::from_str::<Value>(&tags).unwrap_or(json!([]));
+        let item=json!({"id":id,"category":category,"situation":situation,"decision":decision,
+            "memory_tier":tier,"consolidation_action":consolidation_action(tier),"rationale":rationale,
+            "outcome":outcome,"outcome_class":outcome_class,"verification_status":verification_status,
             "verification_provenance_present":outcome_class=="verified_success",
-            "reuse_policy":experience_reuse_policy(outcome_class),
-            "tags":parsed_tags,
-            "confidence":confidence,"created_at":created_at,
-            "relevance_score":score
-        });
-        ranked.push((score, id, item));
+            "reuse_policy":experience_reuse_policy(outcome_class),"tags":parsed_tags,
+            "confidence":confidence,"created_at":created_at,"relevance_score":score});
+        ranked.push((score,id,item));
     }
     if !terms.is_empty() {
         ranked.sort_by(|a, b| {
