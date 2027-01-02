@@ -119,8 +119,8 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 57 {
-        return Err(format!("PostgreSQL migration version {migration_version} is below required version 57 (Agent runtime probe and capacity lease repositories)").into());
+    if migration_version < 58 {
+        return Err(format!("PostgreSQL migration version {migration_version} is below required version 58 (Agent experience revision and embedding repositories)").into());
     }
     for schema in REQUIRED_SCHEMAS {
         let exists: bool = sqlx::query_scalar(
@@ -171,6 +171,10 @@ async fn verify_postgres_foundation(
         ("runtime", "runtime_admission_leases"),
         ("runtime", "agent_runtime_probe_health"),
         ("runtime", "agent_runtime_pool_leases"),
+        ("agent", "agent_experience_revisions"),
+        ("agent", "agent_experiences"),
+        ("agent", "agent_experience_consolidations"),
+        ("agent", "agent_experience_embedding_consolidations"),
     ] {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
