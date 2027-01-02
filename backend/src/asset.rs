@@ -2517,6 +2517,77 @@ pub async fn create_asset_revision(
             "Revision brief must contain 1 to 4000 characters",
         ));
     }
+    if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(
+            StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"
+        ))?.agent;
+        let parent=sqlx::query(
+            "SELECT title,job_type,status,result_json::text AS result_json,
+                    parameters_json::text AS parameters_json
+             FROM agent.asset_jobs WHERE id=$1 AND asset_project_id=$2"
+        ).bind(&parent_job_id).bind(&project_id).fetch_optional(pool).await
+          .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+          .ok_or_else(||err(StatusCode::NOT_FOUND,"Source Asset Job was not found"))?;
+        if parent.get::<String,_>("status")!="succeeded" {
+            return Err(err(StatusCode::CONFLICT,"A revision can only start from a succeeded Asset Job"));
+        }
+        let parent_type:String=parent.get("job_type");
+        if !matches!(parent_type.as_str(),
+            "static_prop"|"humanoid_character"|"image_to_3d"|"modular_environment"|
+            "animation_authoring"|"rig_retargeting"|"facial_animation"|
+            "texture_atlas"|"lod_generation"|"asset_pipeline_e2e") {
+            return Err(err(StatusCode::CONFLICT,"This Job type cannot produce an Asset revision"));
+        }
+        let parent_title:String=parent.get("title");
+        let result:Value=parent.get::<Option<String>,_>("result_json")
+            .and_then(|raw|serde_json::from_str(&raw).ok())
+            .ok_or_else(||err(StatusCode::CONFLICT,"The source Job has no structured result"))?;
+        let expected_glb=format!(".crai/jobs/{parent_job_id}/asset.glb");
+        let output_files=result.get("output_files").and_then(Value::as_array);
+        if !output_files.is_some_and(|files|files.iter().any(|file|file.as_str()==Some(expected_glb.as_str()))) {
+            return Err(err(StatusCode::CONFLICT,"The source Job did not publish its expected GLB"));
+        }
+        let artifact=sqlx::query(
+            "SELECT sha256,size_bytes FROM agent.asset_artifacts
+             WHERE asset_project_id=$1 AND job_id=$2 AND filename='asset.glb'"
+        ).bind(&project_id).bind(&parent_job_id).fetch_optional(pool).await
+          .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+          .ok_or_else(||err(StatusCode::CONFLICT,"The source GLB artifact is missing"))?;
+        let source_digest:String=artifact.get("sha256");
+        let source_size:i64=artifact.get("size_bytes");
+        if !(20..=128*1024*1024).contains(&source_size) {
+            return Err(err(StatusCode::CONFLICT,"The source GLB is outside the revision size policy"));
+        }
+        let source_blend=format!(".crai/jobs/{parent_job_id}/asset.blend");
+        let has_blend=output_files.is_some_and(|files|files.iter().any(|file|file.as_str()==Some(source_blend.as_str())));
+        let raw_parameters:String=parent.get("parameters_json");
+        let mut parameters:Value=raw_parameters.parse::<Value>().unwrap_or_else(|_|json!({}));
+        if !parameters.is_object(){parameters=json!({});}
+        if matches!(parent_type.as_str(),"animation_authoring"|"rig_retargeting"|"facial_animation"|"texture_atlas"|"lod_generation")&&!has_blend {
+            return Err(err(StatusCode::CONFLICT,"This revision type requires the source .blend checkpoint, which is missing"));
+        }
+        if has_blend{parameters["source_blend"]=json!(source_blend);}
+        parameters["_crai_revision"]=json!({
+            "schema_version":1,"parent_job_id":parent_job_id,
+            "source_glb":expected_glb,"source_glb_sha256":source_digest,
+            "source_glb_size_bytes":source_size,"source_blend_available":has_blend,
+            "instruction_policy":"revision brief is a requested change; parent artifact is immutable input"
+        });
+        crate::cross_system_ledger::global_policy::evaluate_job_creation(
+            "asset",&parent_type,true,parameters.to_string().len()
+        ).map_err(|message|err(StatusCode::UNPROCESSABLE_ENTITY,message))?;
+        let id=Uuid::new_v4().to_string();
+        let response=crate::postgres::pg_create_asset_revision(
+            pool,&id,&project_id,&parent_job_id,&parent_type,&parent_title,
+            brief,&parameters.to_string(),target_project_id.as_deref(),
+            &source_digest,now()
+        ).await.map_err(|error|{
+            let status=if error.contains("ASSET_REVISION_PROJECT_NOT_FOUND"){StatusCode::NOT_FOUND}
+                else{StatusCode::INTERNAL_SERVER_ERROR};
+            err(status,error)
+        })?;
+        return Ok(Json(response));
+    }
     let parent = sqlx::query(
         "SELECT title,job_type,status,result_json,parameters_json
          FROM asset_jobs WHERE id=? AND asset_project_id=?",
