@@ -8,7 +8,7 @@ use reqwest::redirect::Policy;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
@@ -1039,6 +1039,104 @@ async fn run_research_job(
     if let Err(error) =
         evaluate_semantic_claim_relations(client, runtime_url, pool, writer, job_id).await
     {
+        eprintln!("Asset Research semantic entailment pass unavailable; lexical candidates retained: {error}");
+    }
+    Ok(())
+}
+
+async fn wait_for_cancel_postgres(pool:&PgPool,job_id:&str)->Result<(),String>{
+    loop{
+        let status:String=sqlx::query_scalar("SELECT status FROM agent.asset_research_jobs WHERE id=$1")
+            .bind(job_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
+        if status=="cancel_requested"||status=="cancelled"{return Ok(());}
+        if status!="running"{return Err(format!("Research Job left running state: {status}"));}
+        sleep(Duration::from_millis(400)).await;
+    }
+}
+
+async fn finish_failed_job_postgres(pool:&PgPool,job_id:&str,error:&str)->Result<(),String>{
+    let now=now();
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    sqlx::query("DELETE FROM agent.asset_design_briefs WHERE research_job_id=$1").bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("DELETE FROM agent.asset_research_claim_relations WHERE research_job_id=$1").bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("DELETE FROM agent.asset_research_claims WHERE research_job_id=$1").bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("DELETE FROM agent.asset_research_sources WHERE research_job_id=$1").bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("UPDATE agent.asset_research_jobs SET status=CASE WHEN status='cancel_requested' THEN 'cancelled' ELSE 'failed' END,error=$1,completed_at_unix=$2,updated_at_unix=$2 WHERE id=$3 AND status IN ('queued','running','cancel_requested')")
+        .bind(error.chars().take(1200).collect::<String>()).bind(now).bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())
+}
+
+async fn run_research_job_postgres(
+    pool:&PgPool,job_id:&str,query:&str,client:&reqwest::Client,runtime_url:&str
+)->Result<(),String>{
+    let timestamp=now();
+    let started=sqlx::query("UPDATE agent.asset_research_jobs SET status='running',started_at_unix=$1,updated_at_unix=$1 WHERE id=$2 AND status='queued' RETURNING asset_project_id,query")
+        .bind(timestamp).bind(job_id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    let Some(started)=started else{return Ok(());};
+    let asset_project_id:String=started.get("asset_project_id");
+    let job_query:String=started.get("query");
+    let result=tokio::select!{
+        response=search_approved_sources(query)=>Some(response),
+        cancelled=wait_for_cancel_postgres(pool,job_id)=>match cancelled{Ok(())=>None,Err(e)=>Some(Err(e))}
+    };
+    let Some(result)=result else{
+        let t=now();
+        sqlx::query("UPDATE agent.asset_research_jobs SET status='cancelled',completed_at_unix=$1,updated_at_unix=$1 WHERE id=$2 AND status='cancel_requested'")
+            .bind(t).bind(job_id).execute(pool).await.map_err(|e|e.to_string())?;
+        return Ok(());
+    };
+    let sources=result?;
+    let status:String=sqlx::query_scalar("SELECT status FROM agent.asset_research_jobs WHERE id=$1").bind(job_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
+    if status=="cancel_requested"{
+        let t=now();
+        sqlx::query("UPDATE agent.asset_research_jobs SET status='cancelled',completed_at_unix=$1,updated_at_unix=$1 WHERE id=$2 AND status='cancel_requested'")
+            .bind(t).bind(job_id).execute(pool).await.map_err(|e|e.to_string())?;
+        return Ok(());
+    }
+    let timestamp=now();
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    for source in &sources{
+        let source_id=Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO agent.asset_research_sources(id,research_job_id,provider,title,source_url,excerpt,license,sha256,retrieved_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(&source_id).bind(job_id).bind(&source.provider).bind(&source.title).bind(&source.url).bind(&source.excerpt).bind(&source.license).bind(&source.sha256).bind(timestamp)
+            .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        for candidate in extract_candidate_claims(&source.excerpt){
+            sqlx::query("INSERT INTO agent.asset_research_claims(id,research_job_id,source_id,source_sha256,claim_text,evidence_quote,normalized_text,subject,predicate,object,structure_status,polarity,extraction_method,validation_status,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'unverified',$14)")
+                .bind(Uuid::new_v4().to_string()).bind(job_id).bind(&source_id).bind(&source.sha256).bind(&candidate.text).bind(&candidate.evidence_quote).bind(&candidate.normalized_text)
+                .bind(&candidate.subject).bind(&candidate.predicate).bind(&candidate.object).bind(candidate.structure_status).bind(candidate.polarity as i64).bind("sentence_candidate_v1").bind(timestamp)
+                .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        }
+    }
+    sqlx::query("UPDATE agent.asset_research_claims claim SET validation_status='potential_conflict' WHERE claim.research_job_id=$1 AND EXISTS(SELECT 1 FROM agent.asset_research_claims other WHERE other.research_job_id=claim.research_job_id AND other.normalized_text=claim.normalized_text AND other.source_id<>claim.source_id AND other.polarity<>claim.polarity)")
+        .bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let claim_rows=sqlx::query("SELECT id,source_id,subject,predicate,object,polarity FROM agent.asset_research_claims WHERE research_job_id=$1 AND structure_status='heuristic_svo_v1' ORDER BY source_id,id")
+        .bind(job_id).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+    for left_index in 0..claim_rows.len(){
+        for right_index in (left_index+1)..claim_rows.len(){
+            let left=&claim_rows[left_index];let right=&claim_rows[right_index];
+            let left_source:String=left.get("source_id");let right_source:String=right.get("source_id");
+            if left_source==right_source{continue;}
+            let Some((relation_type,confidence,rationale))=classify_claim_relation(ClaimRelationInput{
+                left_subject:left.get::<Option<String>,_>("subject").as_deref(),left_predicate:left.get::<Option<String>,_>("predicate").as_deref(),
+                left_object:left.get::<Option<String>,_>("object").as_deref(),left_polarity:left.get::<i64,_>("polarity"),
+                right_subject:right.get::<Option<String>,_>("subject").as_deref(),right_predicate:right.get::<Option<String>,_>("predicate").as_deref(),
+                right_object:right.get::<Option<String>,_>("object").as_deref(),right_polarity:right.get::<i64,_>("polarity")
+            })else{continue;};
+            sqlx::query("INSERT INTO agent.asset_research_claim_relations(id,research_job_id,left_claim_id,right_claim_id,relation_type,confidence,analysis_method,rationale,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,'lexical_spo_overlap_v1',$7,$8) ON CONFLICT(left_claim_id,right_claim_id,analysis_method) DO NOTHING")
+                .bind(Uuid::new_v4().to_string()).bind(job_id).bind(left.get::<String,_>("id")).bind(right.get::<String,_>("id")).bind(relation_type).bind(confidence).bind(rationale).bind(timestamp)
+                .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        }
+    }
+    let brief=build_design_brief(&job_query,&sources);
+    let digest=hex::encode(Sha256::digest(brief.as_bytes()));
+    sqlx::query("INSERT INTO agent.asset_design_briefs(id,research_job_id,asset_project_id,content,status,content_sha256,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,'draft',$5,$6,$6)")
+        .bind(Uuid::new_v4().to_string()).bind(job_id).bind(&asset_project_id).bind(brief).bind(digest).bind(timestamp)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let completed=sqlx::query("UPDATE agent.asset_research_jobs SET status='succeeded',completed_at_unix=$1,updated_at_unix=$1,error=NULL WHERE id=$2 AND status='running'")
+        .bind(timestamp).bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if completed.rows_affected()!=1{return Err("Research Job was cancelled or transitioned before completion".into());}
+    tx.commit().await.map_err(|e|e.to_string())?;
+    if let Err(error)=evaluate_semantic_claim_relations(client,runtime_url,pool,&state_writer_unavailable(),job_id).await{
         eprintln!("Asset Research semantic entailment pass unavailable; lexical candidates retained: {error}");
     }
     Ok(())
