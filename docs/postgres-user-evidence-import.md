@@ -110,6 +110,29 @@ Use a new, strictly increasing `CRAI_POSTGRES_PARITY_SOURCE_REVISION` for each l
 
 A matching mapped checksum is necessary but not sufficient for domain cutover. Domain required-table inventories must still be configured and checked, domain-level parity must be verified, cross-domain recovery/outbox behavior must be rehearsed, and rollback must be validated before any freeze or cutover operation.
 
+## Cross-domain transactional outbox audit and recovery safety
+
+The Runtime-owned `runtime.domain_outbox` is the durable cross-domain event handoff. Events must be enqueued in the same PostgreSQL transaction as their owning aggregate mutation. Consumers use lease generations, idempotency keys, delivery receipts, bounded retries, and operator-reviewed dead-letter requeue.
+
+A multi-consumer acknowledgement must retain the current lease until the required consumer count has been reached. The acknowledgement path now clears the lease only when the event becomes fully processed. Previously, clearing it after the first consumer forced another claim for every remaining consumer and incorrectly consumed retry attempts. The corrected behavior allows all required consumers to acknowledge under one live lease generation; stale generations remain fenced out.
+
+A read-only operator audit is available:
+
+```powershell
+$env:CRAI_POSTGRES_OUTBOX_AUDIT = "1"
+$env:CRAI_POSTGRES_OUTBOX_AUDIT_CONFIRM = "AUDIT_CRAI_DOMAIN_OUTBOX"
+
+# Run with all CRAI_POSTGRES_*_WRITES flags disabled.
+& "C:\\PATH\\TO\\crai-backend.exe"
+
+Remove-Item Env:CRAI_POSTGRES_OUTBOX_AUDIT
+Remove-Item Env:CRAI_POSTGRES_OUTBOX_AUDIT_CONFIRM
+```
+
+The audit reports pending, ready, leased, expired-lease, retry-exhausted, dead-lettered, processed, and incomplete-consumer-delivery counts for User, Agent, Runtime, Evidence, Knowledge, and Telemetry. It does not claim, retry, requeue, or otherwise mutate events. Any expired lease, exhausted event, or dead letter requires investigation before cutover.
+
+Recovery remains deliberately conservative: expired leases can be reclaimed by the normal fenced claim path; exhausted events are dead-lettered; a dead-letter event can only be requeued through the explicit operator action with an actor and reason recorded in the cutover audit. Do not bulk-reset attempts or delete outbox rows to clear a backlog.
+
 ## Configure required cutover inventories from reviewed mappings
 
 After inventory refresh and successful completion of every reviewed import, the operator can explicitly derive each domain's `required_tables` list from the registered target mappings. This avoids hand-maintained target table lists and never guesses ownership or names. The operation refuses to configure inventories if any reviewed `copy`/`rebuild` source table lacks a completed run for its current SQLite schema fingerprint, if target mappings collide, or if a domain is already frozen or cut over.
