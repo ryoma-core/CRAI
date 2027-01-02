@@ -4864,40 +4864,40 @@ pub async fn create_patch_batch(
     let root =
         root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
 
-    if let Some(task_id) = payload.task_id.as_deref() {
-        let exists: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM project_tasks WHERE id = ? AND project_id = ?",
-        )
-        .bind(task_id)
-        .bind(&project_id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if exists == 0 {
-            return Err(api_error(
-                StatusCode::BAD_REQUEST,
-                "task_id must reference a task in this project",
-            ));
+    if let Some(task_id)=payload.task_id.as_deref() {
+        let exists:bool=if let Some(pools)=state.postgres.as_ref() {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)"
+            ).bind(task_id).bind(&project_id).fetch_one(&pools.agent).await
+             .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        } else {
+            sqlx::query_scalar::<_,i64>(
+                "SELECT COUNT(*) FROM project_tasks WHERE id=? AND project_id=?"
+            ).bind(task_id).bind(&project_id).fetch_one(&state.agent_db).await
+             .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))? > 0
+        };
+        if !exists {
+            return Err(api_error(StatusCode::BAD_REQUEST,
+                "task_id must reference a task in this project"));
         }
     }
-
-    let changed_paths = payload
-        .files
-        .iter()
-        .map(|item| item.path.clone())
-        .collect::<Vec<_>>();
-    let impact_analysis = crate::workspace_intelligence::analyze_patch_batch_impact(
-        &state.agent_db,
-        &project_id,
-        &changed_paths,
-    )
-    .await
-    .unwrap_or_else(|error| {
+    let changed_paths=payload.files.iter().map(|item|item.path.clone()).collect::<Vec<_>>();
+    let impact_analysis=if state.postgres.is_some() {
         json!({
-            "status":"unavailable","reason":format!("Impact analysis failed: {error}"),
-            "requires_manual_review":true
+            "status":"unavailable",
+            "reason":"PostgreSQL workspace impact analysis has not yet been ported",
+            "requires_manual_review":true,
+            "changed_paths":changed_paths
         })
-    });
+    } else {
+        crate::workspace_intelligence::analyze_patch_batch_impact(
+            &state.agent_db,&project_id,&changed_paths
+        ).await.unwrap_or_else(|error|json!({
+            "status":"unavailable",
+            "reason":format!("Impact analysis failed: {error}"),
+            "requires_manual_review":true
+        }))
+    };
 
     let mut total_bytes = 0usize;
     let batch_id = Uuid::new_v4().to_string();
