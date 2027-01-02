@@ -9326,13 +9326,18 @@ async fn chat(
                 // Semantic context lookup and filesystem evidence collection are
                 // independent read-only operations. Overlap the async DB/embedding
                 // lookup with bounded blocking filesystem work.
-                let semantic_future = agent_execution::build_project_code_context(
-                    state.agent_db.clone(),
-                    project_id.to_owned(),
-                    root.clone(),
-                    query.clone(),
-                    project_embedding_provider,
-                );
+                let semantic_future = async {
+                    match state.postgres.as_ref() {
+                        Some(pools) => agent_execution::build_project_code_context(
+                            pools.agent.clone(),
+                            project_id.to_owned(),
+                            root.clone(),
+                            query.clone(),
+                            project_embedding_provider,
+                        ).await,
+                        None => String::new(),
+                    }
+                };
                 let evidence_future = async {
                     if requires_evidence {
                         let evidence_root = root.clone();
