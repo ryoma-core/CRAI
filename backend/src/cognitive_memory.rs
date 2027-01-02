@@ -1108,7 +1108,15 @@ pub async fn create_experience(
             "tags must contain at most 32 bounded non-empty values",
         ));
     }
-    let id = Uuid::new_v4().to_string();
+    let id=Uuid::new_v4().to_string();
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
+        sqlx::query("INSERT INTO agent.cognitive_experiences(id,category,situation,decision,rationale,outcome,tags_json,confidence) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(&id).bind(category).bind(situation).bind(decision).bind(rationale).bind(outcome).bind(json!(tags)).bind(confidence)
+            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"id":id,"saved":true,"confidence":confidence,"storage":"postgresql"})));
+    }
     let write_result = state.agent_writer.execute(
         "cognitive-experience-create",
         vec![crate::sqlite_writer::WriteStatement::new(
