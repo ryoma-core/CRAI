@@ -5851,59 +5851,98 @@ pub async fn cancel_job(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let target_project_id = require_asset_project_write(&state, &project_id).await?;
-    let command = CancelAssetJobCommand {
-        asset_project_id: project_id.clone(),
-        job_id: job_id.clone(),
-        target_project_id,
-        timestamp_unix: now(),
-    };
-    if postgres_asset_enabled() {
-        let pool = &state.postgres.as_ref()
-            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
-            .agent;
-        let mut tx = pool.begin().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        let changed = sqlx::query(
-            "UPDATE agent.asset_jobs SET status='cancelled',updated_at_unix=$1
-             WHERE id=$2 AND asset_project_id=$3 AND status IN ('awaiting_approval','queued','running')"
-        )
-        .bind(command.timestamp_unix).bind(&command.job_id).bind(&command.asset_project_id)
-        .execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        if changed.rows_affected() != 1 {
-            return Err(err(StatusCode::CONFLICT, "ASSET_JOB_CANCEL_CONFLICT: Job not found or already finished"));
-        }
-        let event_id = format!("{}:cancelled", command.job_id);
-        let payload = json!({
-            "asset_project_id": command.asset_project_id,
-            "job_id": command.job_id,
-            "target_project_id": command.target_project_id,
-            "status": "cancelled",
-            "worker_stop": "requested"
-        });
-        crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"asset","asset_job",&command.job_id,
-            "asset.job.cancelled",&payload,&event_id,command.timestamp_unix
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        return Ok(Json(json!({
-            "job_id": command.job_id,
-            "status": "cancelled",
-            "worker_stop": "requested",
-            "audit_recorded": false,
-            "outbox_event": "asset.job.cancelled"
-        })));
-    }
-    let task = crate::workspace::workspace_writer_task("asset.job.cancel");
-    let ticket = state.agent_writer.submit_cancel_asset_job_task(&task, command).await
-        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_JOB_CANCEL_CONFLICT") { StatusCode::CONFLICT }
-            else { StatusCode::INTERNAL_SERVER_ERROR };
-        err(status, error)
-    })?;
-    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+    let target_project_id = require_asset_project_write_postgres(&state, &project_id).await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is required for Job cancellation"))?
+        .agent;
+    let timestamp = now();
+    let mut tx = pool
+        .begin()
+        .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(response))
+    let changed = sqlx::query(
+        "UPDATE agent.asset_jobs
+         SET status='cancelled',updated_at_unix=$1
+         WHERE id=$2 AND asset_project_id=$3
+           AND status IN ('awaiting_approval','queued','running')",
+    )
+    .bind(timestamp)
+    .bind(&job_id)
+    .bind(&project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if changed.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "ASSET_JOB_CANCEL_CONFLICT: Job not found or already finished",
+        ));
+    }
+    let payload = json!({
+        "asset_project_id": project_id,
+        "job_id": job_id,
+        "target_project_id": target_project_id,
+        "status": "cancelled",
+        "worker_stop": "requested",
+        "cancelled_at_unix": timestamp
+    });
+    if let Some(target_id) = target_project_id.as_deref() {
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,
+            target_id,
+            "asset.job.cancelled",
+            Some(&job_id),
+            "asset-workspace",
+            payload.clone(),
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::postgres_integrity::append_cross_system_event(
+            &mut *tx,
+            target_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source: "asset".into(),
+                event_type: "asset.job.cancelled".into(),
+                external_event_id: format!("{job_id}:cancelled"),
+                correlation_id: Some(job_id.clone()),
+                actor: Some("asset-workspace".into()),
+                occurred_at_unix: Some(timestamp),
+                payload: payload.clone(),
+                evidence_refs: vec![format!("asset-job:{job_id}")],
+            },
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+    let event_id = format!("{job_id}:cancelled");
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_job",
+        &job_id,
+        "asset.job.cancelled",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "job_id": job_id,
+        "status": "cancelled",
+        "worker_stop": "requested",
+        "audit_recorded": target_project_id.is_some(),
+        "outbox_event": "asset.job.cancelled",
+        "storage": "postgresql"
+    })))
 }
 
 pub async fn job_cancel_status(
