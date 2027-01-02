@@ -1734,6 +1734,44 @@ pub async fn pg_record_agent_message_delivery(
     Ok(result.rows_affected() == 1)
 }
 
+pub async fn pg_record_agent_repair_outcome(pool:&PgPool,project_id:&str,run_id:&str,outcome:&str,summary:&str,evidence_json:&serde_json::Value,evidence_sha256:&str,repair_status:&str,now:i64)->Result<(),String>{
+    if !matches!(outcome,"pending"|"unverified"|"awaiting_user_verification"|"verified_success"|"unresolved")
+        || !matches!(repair_status,"active"|"awaiting_approval"|"awaiting_verification"|"verified_success"|"unresolved")
+        || (evidence_sha256.len()!=64 || !evidence_sha256.bytes().all(|b|b.is_ascii_hexdigit())){
+        return Err("Invalid Agent repair outcome evidence or lifecycle status".into());
+    }
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    sqlx::query("UPDATE agent.agent_repair_runs SET status=$3,updated_at_unix=$4,last_error=$5,verification_evidence_json=$6,verification_evidence_sha256=$7 WHERE project_id=$1 AND run_id=$2")
+        .bind(project_id).bind(run_id).bind(repair_status).bind(now)
+        .bind(if outcome=="unresolved"{summary}else{""}).bind(evidence_json).bind(evidence_sha256)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if matches!(outcome,"pending"|"unverified"|"awaiting_user_verification"){
+        tx.commit().await.map_err(|e|e.to_string())?;return Ok(());
+    }
+    use sqlx::Row;
+    let rows=sqlx::query("SELECT attempt_id,failure_class,strategy_id,strategy_text FROM agent.agent_repair_strategy_attempts WHERE project_id=$1 AND run_id=$2 AND outcome='pending' FOR UPDATE")
+        .bind(project_id).bind(run_id).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+    for row in rows{
+        let attempt_id:String=row.try_get("attempt_id").map_err(|e|e.to_string())?;
+        let failure_class:String=row.try_get("failure_class").map_err(|e|e.to_string())?;
+        let strategy_id:String=row.try_get("strategy_id").map_err(|e|e.to_string())?;
+        let strategy_text:String=row.try_get("strategy_text").map_err(|e|e.to_string())?;
+        let changed=sqlx::query("UPDATE agent.agent_repair_strategy_attempts SET outcome=$4,outcome_summary=$5,verification_evidence_json=$6,verification_evidence_sha256=$7,updated_at_unix=$8 WHERE attempt_id=$1 AND project_id=$2 AND run_id=$3 AND outcome='pending'")
+            .bind(&attempt_id).bind(project_id).bind(run_id).bind(outcome).bind(summary).bind(evidence_json).bind(evidence_sha256).bind(now)
+            .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if changed.rows_affected()!=1{continue;}
+        sqlx::query("INSERT INTO agent.agent_repair_strategy_memory(project_id,failure_class,strategy_id,strategy_text,attempts,verified_successes,unresolved_count,last_outcome,last_summary,last_verified_run_id,last_verification_evidence_sha256,updated_at_unix) VALUES($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(project_id,failure_class,strategy_id) DO UPDATE SET strategy_text=EXCLUDED.strategy_text,attempts=agent.agent_repair_strategy_memory.attempts+1,verified_successes=agent.agent_repair_strategy_memory.verified_successes+EXCLUDED.verified_successes,unresolved_count=agent.agent_repair_strategy_memory.unresolved_count+EXCLUDED.unresolved_count,last_outcome=EXCLUDED.last_outcome,last_summary=EXCLUDED.last_summary,last_verified_run_id=CASE WHEN EXCLUDED.verified_successes>0 THEN EXCLUDED.last_verified_run_id ELSE agent.agent_repair_strategy_memory.last_verified_run_id END,last_verification_evidence_sha256=CASE WHEN EXCLUDED.verified_successes>0 THEN EXCLUDED.last_verification_evidence_sha256 ELSE agent.agent_repair_strategy_memory.last_verification_evidence_sha256 END,updated_at_unix=EXCLUDED.updated_at_unix")
+            .bind(project_id).bind(failure_class).bind(strategy_id).bind(strategy_text)
+            .bind(if outcome=="verified_success"{1_i64}else{0_i64})
+            .bind(if outcome=="unresolved"{1_i64}else{0_i64})
+            .bind(outcome).bind(summary)
+            .bind(if outcome=="verified_success"{Some(run_id)}else{None})
+            .bind(if outcome=="verified_success"{evidence_sha256}else{""})
+            .bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    }
+    tx.commit().await.map_err(|e|e.to_string())
+}
+
 pub async fn pg_load_agent_repair_strategy_context(pool:&PgPool,project_id:&str,failure_class:&str)->String{
     use sqlx::Row;
     let rows=sqlx::query("SELECT strategy_id,attempts,verified_successes,unresolved_count,last_outcome,last_summary FROM agent.agent_repair_strategy_memory WHERE project_id=$1 AND failure_class=$2 ORDER BY verified_successes DESC,attempts DESC,updated_at_unix DESC LIMIT 5")
