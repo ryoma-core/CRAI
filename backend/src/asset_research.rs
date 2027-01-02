@@ -332,6 +332,10 @@ pub async fn create_job(
         ));
     }
 
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Asset Research PostgreSQL worker persistence is not yet enabled; refusing to create a SQLite-backed job while PostgreSQL writes are active"));
+    }
     let id = Uuid::new_v4().to_string();
     let timestamp = now();
     let admitted = state.agent_writer.execute(
@@ -569,7 +573,10 @@ pub async fn retry_job(
     headers: HeaderMap,
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, true).await?;
-
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Asset Research PostgreSQL retry worker is not yet enabled; refusing to create a SQLite-backed retry"));
+    }
     let original = sqlx::query(
         "SELECT query,status FROM asset_research_jobs WHERE id=? AND asset_project_id=?",
     )
@@ -806,7 +813,10 @@ pub async fn production_handoff(
     Json(input): Json<ProductionHandoffRequest>,
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, false).await?;
-
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Asset Research production handoff is not yet migrated to PostgreSQL"));
+    }
     let row = sqlx::query(
         "SELECT b.id,b.content,b.content_sha256,j.query
          FROM asset_design_briefs b
