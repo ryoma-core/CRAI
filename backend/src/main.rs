@@ -1269,6 +1269,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             enabled_without_pool.join(", ")
         ).into());
     }
+    let postgres_user_writes_enabled = std::env::var("CRAI_POSTGRES_USER_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let postgres_user_reads_enabled = std::env::var("CRAI_POSTGRES_USER_READS")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_user_writes_enabled && !postgres_user_reads_enabled {
+        return Err(std::io::Error::other(
+            "CRAI_POSTGRES_USER_WRITES requires CRAI_POSTGRES_USER_READS=true; otherwise User-domain writes would be committed to PostgreSQL while reads continue from SQLite.",
+        ).into());
+    }
     let databases = database::initialize_split(
         &user_database_path,
         &agent_database_path,
@@ -1277,7 +1286,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
     if let Some(postgres_pools) = postgres_pool.as_ref() {
-        println!("CRAI PostgreSQL foundation verified (repository migration 0070); SQLite remains active only for domains not yet cut over.");
+        println!("CRAI PostgreSQL foundation verified (repository migration 0071); SQLite remains active only for domains not yet cut over.");
         postgres::inventory_sqlite_schema(postgres_pools, &databases.user, &databases.agent)
             .await?;
         for source_database in ["user", "agent"] {
