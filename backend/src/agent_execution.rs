@@ -6160,8 +6160,7 @@ fn bound_followup_history(messages: &mut Vec<Value>) -> Result<usize, String> {
 }
 
 async fn await_agent_run_request<F, T>(
-    pool: &sqlx::SqlitePool,
-    postgres: Option<crate::postgres::PostgresPools>,
+    pool: &sqlx::PgPool,
     project_id: &str,
     run_id: &str,
     timeout: Duration,
@@ -6170,7 +6169,10 @@ async fn await_agent_run_request<F, T>(
 where
     F: std::future::Future<Output = Result<T, String>> + Send,
 {
-    if agent_run_cancel_requested_selected(pool, postgres.clone(), project_id, run_id).await? {
+    let cancellation_requested = || async {
+        crate::postgres::pg_agent_run_cancel_requested(pool, project_id, run_id).await
+    };
+    if cancellation_requested().await? {
         return Err(
             "Agent Run cancellation was already requested; model follow-up was not started".into(),
         );
@@ -6181,7 +6183,7 @@ where
         tokio::select! {
             result = &mut request => return result,
             _ = tokio::time::sleep(Duration::from_millis(500)) => {
-                if agent_run_cancel_requested_selected(pool,postgres.clone(),project_id,run_id).await? {
+                if cancellation_requested().await? {
                     return Err("Agent Run cancellation requested by user; the in-flight model follow-up was cancelled".into());
                 }
             }
@@ -7839,9 +7841,13 @@ async fn run_tool_followup_inner(
     if let Some(permit) = _runtime_pool_permit.as_ref() {
         permit.ensure_valid()?;
     }
+    let agent_pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| "PostgreSQL Agent pool is unavailable for model follow-up cancellation checks".to_owned())?
+        .agent;
     let request_future = await_agent_run_request(
-        &state.agent_db,
-        state.postgres.clone(),
+        agent_pool,
         &project_id,
         &run_id,
         Duration::from_secs(timeout_seconds),
