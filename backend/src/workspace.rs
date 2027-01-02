@@ -1803,67 +1803,40 @@ pub async fn connect_project(
         "conversation_id":conversation_id,"storage":"postgresql"})))
 }
 pub async fn update_project(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    Json(payload): Json<UpdateProject>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &id, "workspace.write", "project").await?;
-    let name = payload.name.trim();
-
-    if name.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Project name cannot be empty",
-        ));
+    State(state):State<Arc<AppState>>,
+    Path(id):Path<String>,
+    Json(payload):Json<UpdateProject>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_permission(&state,&id,"workspace.write","project").await?;
+    let name=payload.name.trim();
+    if name.is_empty(){return Err(api_error(StatusCode::BAD_REQUEST,"Project name cannot be empty"));}
+    if name.chars().count()>200{return Err(api_error(StatusCode::BAD_REQUEST,"Project name must be 200 characters or fewer"));}
+    if payload.description.as_deref().is_some_and(|value|value.len()>4096){
+        return Err(api_error(StatusCode::BAD_REQUEST,"Project description must be 4 KiB or smaller"));
     }
-
-    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
-    if let Some(pools) = state.postgres.as_ref() {
-        let row = sqlx::query(
-            "UPDATE agent.projects
-             SET name=$1, description=$2, updated_at=now()
-             WHERE id=$3
-             RETURNING id,name,description,root_path,created_at::text AS created_at,
-                       updated_at::text AS updated_at"
-        ).bind(name).bind(payload.description.as_deref()).bind(&id)
-         .fetch_optional(&pools.agent).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
-        return Ok(Json(json!({
-            "id": row.get::<String,_>("id"),
-            "name": row.get::<String,_>("name"),
-            "description": row.get::<Option<String>,_>("description"),
-            "root_path": row.get::<Option<String>,_>("root_path"),
-            "created_at": row.get::<String,_>("created_at"),
-            "updated_at": row.get::<String,_>("updated_at")
-        })));
-    }
-    let result = state.agent_writer.execute(
-        "workspace.update_project",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE projects SET name=?, description=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
-                payload.description.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-            ],
-        )],
-    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if result.rows_affected == 0 {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
-    }
-    let row = sqlx::query(
-        "SELECT id, name, description, root_path, created_at, updated_at
-         FROM projects WHERE id = ?",
-    ).bind(&id).fetch_one(&state.agent_db).await
-     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let _lifecycle_guard=state.project_lifecycle_lock.lock().await;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project repository is unavailable"))?;
+    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let row=sqlx::query(
+        "UPDATE agent.projects SET name=$1,description=$2,updated_at=now()
+         WHERE id=$3
+         RETURNING id,name,description,root_path,created_at::text AS created_at,updated_at::text AS updated_at"
+    ).bind(name).bind(payload.description.as_deref()).bind(&id)
+     .fetch_optional(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
+    let event_id=Uuid::new_v4().to_string();
+    let event_payload=json!({"project_id":id,"name":name,"description":payload.description});
+    crate::postgres_integrity::append_project_audit(&mut *tx,&id,"project.updated",Some(&id),"local_user",event_payload.clone(),chrono::Utc::now().timestamp())
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","project",&id,
+        "agent.project.updated",&event_payload,&event_id,chrono::Utc::now().timestamp())
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({
-        "id": row.get::<String, _>("id"),
-        "name": row.get::<String, _>("name"),
-        "description": row.get::<Option<String>, _>("description"),
-        "root_path": row.get::<Option<String>, _>("root_path"),
-        "created_at": row.get::<String, _>("created_at"),
-        "updated_at": row.get::<String, _>("updated_at")
+        "id":row.get::<String,_>("id"),"name":row.get::<String,_>("name"),
+        "description":row.get::<Option<String>,_>("description"),"root_path":row.get::<Option<String>,_>("root_path"),
+        "created_at":row.get::<String,_>("created_at"),"updated_at":row.get::<String,_>("updated_at"),
+        "storage":"postgresql"
     })))
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
