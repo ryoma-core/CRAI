@@ -9033,17 +9033,25 @@ pub(crate) async fn persist_experience_embedding_consolidation_in_writer_transac
 
 async fn persist_experience_embedding_consolidation_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     source_digest: String,
     model_id: String,
     clusters_json: String,
 ) -> Result<(), String> {
+    let created_at=now_unix();
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for embedding cache persistence".to_owned())?.agent;
+        let clusters:Value=serde_json::from_str(&clusters_json).map_err(|e|e.to_string())?;
+        crate::postgres::pg_save_agent_experience_embedding_consolidation(pg,&project_id,&source_digest,&model_id,&clusters,created_at).await?;
+        return Ok(());
+    }
     let command = PersistExperienceEmbeddingConsolidationCommand {
         project_id,
         source_digest,
         model_id,
         clusters_json,
-        created_at_unix: now_unix(),
+        created_at_unix: created_at,
     };
     let task = crate::workspace::workspace_writer_task("agent.experience.embedding_cache.persist");
     let ticket = writer
@@ -9059,6 +9067,7 @@ async fn persist_experience_embedding_consolidation_queued(
 async fn enrich_experience_groups_with_embeddings(
     writer: crate::sqlite_writer::SqliteWriteQueue,
     pool: sqlx::SqlitePool,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     groups: &mut [Value],
     provider: Arc<dyn EmbeddingProvider>,
@@ -9071,28 +9080,33 @@ async fn enrich_experience_groups_with_embeddings(
         .filter(|value| value.is_finite() && (0.50..=0.99).contains(value))
         .unwrap_or(0.82);
 
-    let source_digest = sqlx::query_scalar::<_, String>(
-        "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
-    )
-    .bind(project_id.clone())
-    .fetch_optional(&pool)
-    .await
-    .map_err(|error| format!("Experience consolidation digest query failed: {error}"))?;
+    let postgres_mode=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let (source_digest,cached_entries)=if postgres_mode {
+        let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for embedding cache lookup".to_owned())?.agent;
+        let row=sqlx::query("SELECT source_digest FROM agent.agent_experience_consolidations WHERE project_id=$1")
+            .bind(&project_id).fetch_optional(pg).await.map_err(|e|e.to_string())?;
+        let digest=row.map(|r|r.get::<String,_>("source_digest"));
+        let cached=if let Some(ref digest)=digest {
+            sqlx::query("SELECT clusters_json FROM agent.agent_experience_embedding_consolidations WHERE project_id=$1 AND source_digest=$2 AND model_id=$3")
+                .bind(&project_id).bind(digest).bind(provider.model_id()).fetch_optional(pg).await.map_err(|e|e.to_string())?
+                .map(|r|r.get::<Value,_>("clusters_json"))
+        }else{None};
+        (digest,cached)
+    }else{
+        let digest=sqlx::query_scalar::<_,String>("SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?")
+            .bind(project_id.clone()).fetch_optional(&pool).await.map_err(|e|format!("Experience consolidation digest query failed: {e}"))?;
+        let cached=if let Some(ref digest)=digest {
+            sqlx::query_scalar::<_,String>("SELECT clusters_json FROM agent_experience_embedding_consolidations WHERE project_id=? AND source_digest=? AND model_id=?")
+                .bind(project_id.clone()).bind(digest.to_owned()).bind(provider.model_id().to_owned()).fetch_optional(&pool).await
+                .map_err(|e|format!("Experience embedding cache query failed: {e}"))?
+                .and_then(|v|serde_json::from_str::<Value>(&v).ok())
+        }else{None};
+        (digest,cached)
+    };
 
     if let Some(source_digest) = source_digest.as_deref() {
-        let cached = sqlx::query_scalar::<_, String>(
-            "SELECT clusters_json FROM agent_experience_embedding_consolidations
-             WHERE project_id=? AND source_digest=? AND model_id=?",
-        )
-        .bind(project_id.clone())
-        .bind(source_digest.to_owned())
-        .bind(provider.model_id().to_owned())
-        .fetch_optional(&pool)
-        .await
-        .map_err(|error| format!("Experience embedding cache query failed: {error}"))?;
-        if let Some(cached) = cached {
-            let entries = serde_json::from_str::<Vec<Value>>(&cached)
-                .map_err(|error| format!("Experience embedding cache is invalid JSON: {error}"))?;
+        if let Some(cached) = cached_entries {
+            let entries = if let Some(entries)=cached.as_array(){entries.clone()}else{Vec::new()};
             for group in groups {
                 let action = group
                     .get("action")
@@ -9139,29 +9153,17 @@ async fn enrich_experience_groups_with_embeddings(
         }
     }
 
-    let rows = sqlx::query(
-        "SELECT action_type,outcome,summary FROM agent_experiences
-         WHERE project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT ?",
-    )
-    .bind(project_id.clone())
-    .bind(MAX_EMBEDDING_OBSERVATIONS as i64)
-    .fetch_all(&pool)
-    .await
-    .map_err(|error| format!("Experience embedding source query failed: {error}"))?;
-    if rows.is_empty() {
-        return Ok(());
-    }
-
-    let observations = rows
-        .into_iter()
-        .map(|row| {
-            (
-                row.get::<String, _>("action_type"),
-                row.get::<String, _>("outcome"),
-                row.get::<String, _>("summary"),
-            )
-        })
-        .collect::<Vec<_>>();
+    let observations=if postgres_mode {
+        let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for embedding source".to_owned())?.agent;
+        let rows=sqlx::query("SELECT action_type,outcome,summary FROM agent.agent_experiences WHERE project_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT $2")
+            .bind(&project_id).bind(MAX_EMBEDDING_OBSERVATIONS as i64).fetch_all(pg).await.map_err(|e|e.to_string())?;
+        rows.into_iter().map(|r|(r.get::<String,_>("action_type"),r.get::<String,_>("outcome"),r.get::<String,_>("summary"))).collect::<Vec<_>>()
+    }else{
+        let rows=sqlx::query("SELECT action_type,outcome,summary FROM agent_experiences WHERE project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT ?")
+            .bind(project_id.clone()).bind(MAX_EMBEDDING_OBSERVATIONS as i64).fetch_all(&pool).await.map_err(|e|format!("Experience embedding source query failed: {e}"))?;
+        rows.into_iter().map(|r|(r.get::<String,_>("action_type"),r.get::<String,_>("outcome"),r.get::<String,_>("summary"))).collect::<Vec<_>>()
+    };
+    if observations.is_empty(){return Ok(());}
     let mut embeddings = Vec::with_capacity(observations.len());
     for batch in observations.chunks(EMBEDDING_BATCH_SIZE) {
         let inputs = batch
@@ -9312,6 +9314,7 @@ async fn enrich_experience_groups_with_embeddings(
             .map_err(|error| format!("Experience embedding cache serialization failed: {error}"))?;
         persist_experience_embedding_consolidation_queued(
             &writer,
+            postgres,
             project_id.clone(),
             source_digest,
             provider.model_id().to_owned(),
@@ -9376,6 +9379,7 @@ pub async fn build_project_experience_context(
                 let embedding_future = enrich_experience_groups_with_embeddings(
                     writer.clone(),
                     pool.clone(),
+                    postgres,
                     project_id.clone(),
                     &mut examples,
                     provider.clone(),
@@ -9395,6 +9399,7 @@ pub async fn build_project_experience_context(
         let embedding_future = enrich_experience_groups_with_embeddings(
             writer.clone(),
             pool.clone(),
+            postgres,
             project_id.clone(),
             &mut groups,
             provider.clone(),
