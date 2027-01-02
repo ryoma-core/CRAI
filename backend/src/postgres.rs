@@ -4421,6 +4421,33 @@ pub async fn pg_append_agent_round_two_actions(
 }
 
 /// Read the persisted execution cursor and checkpoints for safe resume decisions.
+pub async fn pg_persist_agent_round_plan(pool:&PgPool,project_id:&str,run_id:&str,action_round:i64,round_actions:&serde_json::Value,all_actions:&serde_json::Value,tool_feedback:Option<&str>,request_payload:&serde_json::Value,now:i64)->Result<(),String>{
+    if !(1..=2).contains(&action_round) || !round_actions.as_array().is_some_and(|a|!a.is_empty()) || !all_actions.is_array(){return Err("Invalid Agent action round plan".into());}
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    if let Some(dispatch_id)=request_payload.get("crai_task_dispatch_id").and_then(|v|v.as_str()){
+        let task_id=request_payload.get("crai_task_id").or_else(||request_payload.get("crai_active_task_id")).and_then(|v|v.as_str()).ok_or_else(||"Dispatch lease guard has no task identity".to_owned())?;
+        let owner=request_payload.get("crai_task_lease_owner").and_then(|v|v.as_str()).ok_or_else(||"Dispatch lease guard has no owner".to_owned())?;
+        let epoch=request_payload.get("crai_task_lease_epoch").and_then(|v|v.as_i64()).filter(|v|*v>=1).ok_or_else(||"Dispatch lease guard has no epoch".to_owned())?;
+        let guarded=sqlx::query("UPDATE agent.agent_task_dispatches SET updated_at_unix=updated_at_unix WHERE id=$1 AND project_id=$2 AND task_id=$3 AND agent_run_id=$4 AND status='running' AND lease_owner=$5 AND lease_epoch=$6 AND lease_expires_at_unix>$7")
+            .bind(dispatch_id).bind(project_id).bind(task_id).bind(run_id).bind(owner).bind(epoch).bind(now)
+            .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if guarded.rows_affected()!=1{return Err("Dispatch lease expired or was reassigned; stale DAG mutation rejected".into());}
+    }
+    let updated=sqlx::query("UPDATE agent.agent_runs SET actions_json=$3,tool_feedback_text=COALESCE($4,tool_feedback_text),updated_at_unix=$5 WHERE id=$1 AND project_id=$2 AND status='running'")
+        .bind(run_id).bind(project_id).bind(all_actions).bind(tool_feedback).bind(now)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if updated.rows_affected()!=1{return Err("Agent Run stopped accepting a new action round".into());}
+    let existing:Option<serde_json::Value>=sqlx::query_scalar("SELECT actions_json FROM agent.agent_run_rounds WHERE run_id=$1 AND project_id=$2 AND action_round=$3")
+        .bind(run_id).bind(project_id).bind(action_round).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    if existing.as_ref().is_some_and(|v|v!=round_actions){return Err("Agent action round already has a different persisted plan".into());}
+    if existing.is_none(){
+        sqlx::query("INSERT INTO agent.agent_run_rounds(run_id,project_id,action_round,actions_json,action_count,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,$5,'planned',$6,$6)")
+            .bind(run_id).bind(project_id).bind(action_round).bind(round_actions).bind(round_actions.as_array().map(Vec::len).unwrap_or(0) as i64).bind(now)
+            .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    }
+    tx.commit().await.map_err(|e|e.to_string())
+}
+
 pub async fn pg_agent_run_rounds(pool:&PgPool,project_id:&str,run_id:&str)->Result<Vec<(i64,serde_json::Value,i64)>,String>{
     use sqlx::Row;
     let rows=sqlx::query("SELECT action_round,actions_json,action_count FROM agent.agent_run_rounds WHERE run_id=$1 AND project_id=$2 ORDER BY action_round")
