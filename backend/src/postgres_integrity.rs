@@ -151,7 +151,7 @@ pub async fn append_cross_system_event(
             occurred_at_unix,payload_json,evidence_refs_json,payload_sha256,
             payload_canonical_json,evidence_refs_canonical_json,
             previous_hash,event_hash,received_at_unix
-         ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$12,$9,$10,$13,$14,$15)"
+         ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$9,$10,$12,$13,$14)"
     )
     .bind(&id).bind(project_id).bind(&source).bind(&event_type).bind(&external_event_id)
     .bind(&correlation_id).bind(&actor).bind(occurred_at_unix).bind(&payload_json)
