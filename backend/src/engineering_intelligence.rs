@@ -1827,6 +1827,33 @@ pub async fn get_resource_samples(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
+        let rows=sqlx::query("SELECT id,observed_at_unix,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,metrics_json,source FROM agent.engineering_resource_samples WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 300")
+            .bind(&project_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let samples:Vec<Value>=rows.into_iter().rev().map(|r|{
+            let metrics:Value=r.get("metrics_json");
+            let get=|key:&str|metrics.get(key).cloned().unwrap_or(Value::Null);
+            json!({"id":r.get::<String,_>("id"),"observed_at_unix":r.get::<i64,_>("observed_at_unix"),
+                "cpu_percent":r.get::<f64,_>("cpu_percent"),"memory_percent":r.get::<f64,_>("memory_percent"),
+                "free_memory_mb":r.get::<i64,_>("free_memory_mb"),"gpu_memory_percent":r.get::<Option<f64>,_>("gpu_memory_percent"),
+                "active_jobs":r.get::<i64,_>("active_jobs"),"source":r.get::<String,_>("source"),
+                "gpu_utilization_percent":get("gpu_utilization_percent"),"gpu_memory_used_mb":get("gpu_memory_used_mb"),
+                "gpu_memory_total_mb":get("gpu_memory_total_mb"),"disk_read_mb_s":get("disk_read_mb_s"),
+                "disk_write_mb_s":get("disk_write_mb_s"),"disk_queue_length":get("disk_queue_length"),
+                "disk_latency_ms":get("disk_latency_ms"),"network_rx_mb_s":get("network_rx_mb_s"),
+                "network_tx_mb_s":get("network_tx_mb_s"),"network_utilization_percent":get("network_utilization_percent"),
+                "process_cpu_percent":get("process_cpu_percent"),"process_memory_mb":get("process_memory_mb"),
+                "agent_running":get("agent_running"),"agent_queued":get("agent_queued"),"llm_in_flight":get("llm_in_flight"),
+                "llm_queue_depth":get("llm_queue_depth"),"llm_queue_wait_ms":get("llm_queue_wait_ms"),
+                "llm_lease_duration_ms":get("llm_lease_duration_ms"),"llm_request_latency_ms":get("llm_request_latency_ms"),
+                "llm_ttft_ms":get("llm_ttft_ms"),"llm_inference_latency_ms":get("llm_inference_latency_ms"),
+                "llm_tokens_per_second":get("llm_tokens_per_second"),"agent_attribution":get("agent_attribution"),
+                "diagnosis":get("diagnosis")})
+        }).collect();
+        return Ok(Json(json!({"project_id":project_id,"samples":samples,"storage":"postgresql"})));
+    }
     let rows = sqlx::query(
         "SELECT * FROM (
             SELECT * FROM engineering_resource_samples
