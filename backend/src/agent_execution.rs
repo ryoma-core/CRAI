@@ -14787,11 +14787,17 @@ pub async fn cancel_run(
     let now=now_unix();
     let requested=crate::postgres::pg_request_agent_run_cancel(
         pool,&project_id,&run_id,now
-    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    ).await.map_err(|error|{
+        let status=match error.as_str() {
+            "AGENT_RUN_NOT_FOUND"=>StatusCode::NOT_FOUND,
+            "AGENT_RUN_NOT_CANCELLABLE"=>StatusCode::CONFLICT,
+            _=>StatusCode::INTERNAL_SERVER_ERROR
+        };
+        api_error(status,error)
+    })?;
     if requested.0 {
         return Ok(Json(json!({
-            "run_id":run_id,"status":requested.1,"cancel_requested":true,
-            "duplicate":requested.2.is_some_and(|timestamp|timestamp!=now)
+            "run_id":run_id,"status":requested.1,"cancel_requested":true,"duplicate":false
         })));
     }
     let run=crate::postgres::pg_get_agent_run(pool,&run_id,&project_id).await
