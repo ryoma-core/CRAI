@@ -292,3 +292,12 @@ The following production call paths were moved away from SQLite routing:
 ## Verification checkpoint
 
 A consolidated Windows CI run is requested for the current PostgreSQL cutover changes. Until the workflow completes, formatting, compilation, Clippy, tests, release build, and frontend checks must all be treated as unverified. A passing CI run would validate repository build/test gates only; it would not prove local PostgreSQL migration application, data parity, live Outbox recovery, or operational cutover.
+
+## 2027-01-02 follow-up: Acquisition and Agent execution telemetry
+
+- `acquire_knowledge_source` is now PostgreSQL-only for research-request validation, candidate validation, canonical source lookup, source-version persistence, and request/candidate completion. The SQLite metadata transaction and its fallback branches were removed.
+- Acquisition commit errors are reconciled against the immutable `(source_id, content_sha256, archive_relative_path)` identity before returning. If the commit outcome cannot be established, the archived bytes are retained and the response reports the reconciliation state rather than risking deletion of a file that may already be referenced.
+- Agent execution span start/finalization now has direct PostgreSQL APIs and the active chat/dispatch call sites use them without submitting through the SQLite Writer. The old queued helpers remain only as legacy/test compatibility and must not be reintroduced into production call paths.
+- Removed the unused SQLite pool clone from the chat request path.
+- The production Navigation trace writer already uses PostgreSQL; remaining SQLite Navigation initialization and helpers are test-only in the inspected call paths. A complete repository-wide SQLite audit and startup removal are still outstanding.
+- Source changes are committed, but compilation, tests, and live PostgreSQL reconciliation have not been confirmed. Current Windows CI run is pending/in progress and must be checked before claiming validation.
