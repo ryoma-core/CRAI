@@ -47,6 +47,6 @@ Do not enable any `CRAI_POSTGRES_*_WRITES` flag solely because the import comman
 
 ## Runtime telemetry import
 
-The same one-shot operator mode also imports historical native Runtime telemetry from the Agent SQLite database into PostgreSQL `telemetry.native_runtime_telemetry` and `telemetry.native_moe_layer_telemetry`. The importer preserves sample and layer IDs, rejects identity collisions, checks each sample's declared layer count, and runs inside a PostgreSQL transaction. The operator mode then compares source and target sample counts.
+The same one-shot operator mode also imports historical native Runtime telemetry from the Agent SQLite database into PostgreSQL `telemetry.native_runtime_telemetry` and `telemetry.native_moe_layer_telemetry`. The importer preserves sample and layer IDs, rejects identity collisions, checks each sample's declared layer count, and runs inside a PostgreSQL transaction. The operator mode compares source and target sample counts, then verifies every telemetry sample and per-layer payload field-by-field.
 
-This count check is not a full field-by-field telemetry checksum. Keep SQLite as the rollback source and do not enable Runtime/Agent PostgreSQL write routing based on this check alone. Full telemetry payload parity and the remaining Agent, Knowledge, and Runtime domain imports are still separate work.
+The parity check covers the stored telemetry sample and layer columns, but it does not establish full Agent/Runtime domain cutover readiness. Keep SQLite as the rollback source and do not enable Runtime/Agent PostgreSQL write routing based on this check alone. Full telemetry payload parity and the remaining Agent, Knowledge, and Runtime domain imports are still separate work.
