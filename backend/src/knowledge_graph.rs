@@ -983,9 +983,6 @@ pub async fn evaluate_graph_conflicts(
     State(state): State<Arc<AppState>>,
     Json(request): Json<GraphConflictEvaluationRequest>,
 ) -> ApiResult {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Knowledge Graph operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
-    }
     const MAX_PREDICATES: usize = 32;
     const MAX_ASSERTIONS: usize = 2_000;
     if request.exclusive_predicates.is_empty()
@@ -1007,6 +1004,8 @@ pub async fn evaluate_graph_conflicts(
         }
     }
 
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_pool=if postgres_enabled{Some(&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent)}else{None};
     let mut assertions = Vec::new();
     let mut truncated = false;
     for predicate in &predicates {
@@ -1016,29 +1015,14 @@ pub async fn evaluate_graph_conflicts(
             break;
         }
         let limit = (remaining + 1) as i64;
-        let rows = sqlx::query(
-            "SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,
-                    r.predicate,r.object_entity_id,object.canonical_name AS object_name,
-                    r.source_claim_id,r.valid_from_unix,r.valid_to_unix,c.validation_status
-             FROM knowledge_graph_relations r
-             JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
-             JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
-             JOIN knowledge_claims c ON c.id=r.source_claim_id
-             WHERE r.predicate=?
-               AND c.validation_status IN ('verified','unverified','conflicted')
-               AND (? IS NULL OR (r.valid_from_unix<=? AND
-                    (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)))
-             ORDER BY r.subject_entity_id,r.valid_from_unix,r.id
-             LIMIT ?",
-        )
-        .bind(predicate)
-        .bind(request.as_of_unix)
-        .bind(request.as_of_unix)
-        .bind(request.as_of_unix)
-        .bind(limit)
-        .fetch_all(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let rows=if let Some(pool)=postgres_pool {
+            sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id,r.valid_from_unix,r.valid_to_unix,c.validation_status FROM agent.knowledge_graph_relations r JOIN agent.knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN agent.knowledge_graph_entities object ON object.id=r.object_entity_id JOIN knowledge.claims c ON c.id=r.source_claim_id WHERE r.predicate=$1 AND c.validation_status IN ('verified','unverified','conflicted') AND ($2::bigint IS NULL OR (r.valid_from_unix<=$2 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2))) ORDER BY r.subject_entity_id,r.valid_from_unix,r.id LIMIT $3")
+                .bind(predicate).bind(request.as_of_unix).bind(limit).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        }else{
+            sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id,r.valid_from_unix,r.valid_to_unix,c.validation_status FROM knowledge_graph_relations r JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN knowledge_graph_entities object ON object.id=r.object_entity_id JOIN knowledge_claims c ON c.id=r.source_claim_id WHERE r.predicate=? AND c.validation_status IN ('verified','unverified','conflicted') AND (? IS NULL OR (r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?))) ORDER BY r.subject_entity_id,r.valid_from_unix,r.id LIMIT ?")
+                .bind(predicate).bind(request.as_of_unix).bind(request.as_of_unix).bind(request.as_of_unix).bind(limit)
+                .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        };
         if rows.len() > remaining {
             truncated = true;
         }
