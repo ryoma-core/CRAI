@@ -291,13 +291,17 @@ async fn authorize_project(
 ) -> Result<(), (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(headers)?;
 
-    let target_project_id: Option<String> =
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let target_project_id:Option<String>=if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Project repository is unavailable"))?.agent;
+        sqlx::query_scalar("SELECT target_project_id FROM agent.asset_projects WHERE id=$1")
+            .bind(asset_project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||err(StatusCode::NOT_FOUND,"Asset Project was not found"))?
+    }else{
         sqlx::query_scalar("SELECT target_project_id FROM asset_projects WHERE id=?")
-            .bind(asset_project_id)
-            .fetch_optional(&state.agent_db)
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
+            .bind(asset_project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||err(StatusCode::NOT_FOUND,"Asset Project was not found"))?
+    };
 
     if let Some(project_id) = target_project_id {
         crate::agent_control::require_permission(
