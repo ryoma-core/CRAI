@@ -345,3 +345,12 @@ A consolidated Windows CI run is requested for the current PostgreSQL cutover ch
 - `workspace.rs` no longer references `AppState.agent_db` or `AppState.agent_writer` in active HTTP handlers. SQLite transaction helper types and compatibility/test functions remain in the module and require a separate isolation/removal pass.
 - Startup still initializes SQLite databases and Writer queues for legacy migration/preflight and other background code. Do not remove those startup resources until every remaining module has been audited and any one-time migration tooling is isolated from normal runtime.
 - No Rust compile/test or live PostgreSQL verification is claimed for these changes.
+
+## 2027-01-03 follow-up: lifecycle schema and ANN provenance correction
+
+- Added PostgreSQL migration 0082 to align Cognitive Experience lifecycle event and evaluation-cursor foreign keys with the actual `agent.cognitive_experiences` repository table. Migration 0061 had pointed those foreign keys at `agent.agent_experiences`, while the PostgreSQL lifecycle worker selects from `agent.cognitive_experiences`.
+- Migration 0082 checks for lifecycle rows whose experience IDs do not exist in `agent.cognitive_experiences` and aborts rather than silently orphaning or deleting those records. The migration must be applied and its precondition checked in the user's PostgreSQL environment during final verification.
+- PostgreSQL startup schema validation now requires migration version 82 and the Cognitive Experience lifecycle tables, preventing startup against an older/incompatible schema.
+- Fixed the HNSW full-build report to return the source embedding fingerprint captured by the build preflight. The previous expression referenced `current_hash`, which was not defined in the full-build function; this was a source-level compile defect.
+- HNSW graph/data payload checksum fields remain unpopulated and full payload integrity verification remains outstanding. Do not claim the ANN artifact integrity gate is complete.
+- These changes are implementation changes only. No PostgreSQL migration was applied to the user's local database, and no Build/Test/CI or data-parity result is claimed.
