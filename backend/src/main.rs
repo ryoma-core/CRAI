@@ -3119,7 +3119,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/projects/{id}/memory",
-            get(workspace::list_project_memory).post(workspace_planning::remember),
+            get(workspace::list_project_memory).post(workspace::remember_project_memory),
         )
         .route(
             "/api/projects/{project_id}/memory/{memory_id}",

@@ -2013,6 +2013,192 @@ pub async fn create_project_task(
     Ok(Json(json!({"id":id,"project_id":project_id,"title":title,
         "status":"planned","details":payload.details,"storage":"postgresql"})))
 }
+
+#[derive(Deserialize)]
+pub struct ProjectMemoryWrite {
+    memory_type: String,
+    memory_key: String,
+    content: Value,
+}
+
+pub async fn list_projects(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_control_auth(&headers)?;
+    let pool = &state.postgres.as_ref().ok_or_else(|| api_error(
+        StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project repository is unavailable"
+    ))?.agent;
+    let rows = sqlx::query(
+        "SELECT id,name,description,root_path,created_at::TEXT AS created_at,updated_at::TEXT AS updated_at
+         FROM agent.projects ORDER BY updated_at DESC,id"
+    ).fetch_all(pool).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let projects: Vec<Value> = rows.into_iter().map(|row| json!({
+        "id":row.get::<String,_>("id"),
+        "name":row.get::<String,_>("name"),
+        "description":row.get::<Option<String>,_>("description"),
+        "root_path":row.get::<Option<String>,_>("root_path"),
+        "created_at":row.get::<String,_>("created_at"),
+        "updated_at":row.get::<String,_>("updated_at")
+    })).collect();
+    Ok(Json(json!({"projects":projects,"storage":"postgresql"})))
+}
+
+pub async fn get_patch_proposal(
+    State(state): State<Arc<AppState>>,
+    Path((project_id,patch_id)): Path<(String,String)>,
+) -> Result<Json<Value>, (StatusCode,Json<Value>)> {
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?.agent;
+    let row=sqlx::query(
+        "SELECT id,project_id,path,expected_sha256,proposed_sha256,original_content,proposed_content,
+                unified_diff,status,applied_sha256,created_at::TEXT AS created_at,updated_at::TEXT AS updated_at
+         FROM agent.project_patch_proposals WHERE project_id=$1 AND id=$2"
+    ).bind(&project_id).bind(&patch_id).fetch_optional(pool).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch proposal was not found"))?;
+    Ok(Json(json!({
+        "id":row.get::<String,_>("id"),"project_id":row.get::<String,_>("project_id"),
+        "path":row.get::<String,_>("path"),"expected_sha256":row.get::<String,_>("expected_sha256"),
+        "proposed_sha256":row.get::<String,_>("proposed_sha256"),
+        "original_content":row.get::<String,_>("original_content"),
+        "proposed_content":row.get::<String,_>("proposed_content"),
+        "unified_diff":row.get::<String,_>("unified_diff"),"status":row.get::<String,_>("status"),
+        "applied_sha256":row.get::<Option<String>,_>("applied_sha256"),
+        "created_at":row.get::<String,_>("created_at"),"updated_at":row.get::<String,_>("updated_at"),
+        "storage":"postgresql"
+    })))
+}
+
+pub async fn get_patch_events(
+    State(state): State<Arc<AppState>>,
+    Path((project_id,patch_id)): Path<(String,String)>,
+) -> Result<Json<Value>, (StatusCode,Json<Value>)> {
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?.agent;
+    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.project_patch_proposals WHERE id=$1 AND project_id=$2)")
+        .bind(&patch_id).bind(&project_id).fetch_one(pool).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if !exists { return Err(api_error(StatusCode::NOT_FOUND,"Patch proposal was not found")); }
+    let rows=sqlx::query(
+        "SELECT id,event_type,from_status,to_status,actor,created_at::TEXT AS created_at
+         FROM agent.project_patch_events WHERE project_id=$1 AND proposal_id=$2 ORDER BY created_at,id"
+    ).bind(&project_id).bind(&patch_id).fetch_all(pool).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let events:Vec<Value>=rows.into_iter().map(|row|json!({
+        "id":row.get::<String,_>("id"),"event_type":row.get::<String,_>("event_type"),
+        "from_status":row.get::<Option<String>,_>("from_status"),"to_status":row.get::<String,_>("to_status"),
+        "actor":row.get::<String,_>("actor"),"created_at":row.get::<String,_>("created_at")
+    })).collect();
+    Ok(Json(json!({"project_id":project_id,"patch_id":patch_id,"events":events,"storage":"postgresql"})))
+}
+
+pub async fn list_project_memory(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project Memory repository is unavailable"))?.agent;
+    let rows=sqlx::query(
+        "SELECT id,memory_type,memory_key,content_json,created_at_unix,updated_at_unix
+         FROM agent.project_memory WHERE project_id=$1 ORDER BY updated_at_unix DESC,id LIMIT 2000"
+    ).bind(&project_id).fetch_all(pool).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let items:Vec<Value>=rows.into_iter().map(|row|json!({
+        "id":row.get::<String,_>("id"),"memory_type":row.get::<String,_>("memory_type"),
+        "memory_key":row.get::<String,_>("memory_key"),"content":row.get::<Value,_>("content_json"),
+        "created_at_unix":row.get::<i64,_>("created_at_unix"),"updated_at_unix":row.get::<i64,_>("updated_at_unix")
+    })).collect();
+    Ok(Json(json!({"project_id":project_id,"items":items,"storage":"postgresql"})))
+}
+
+pub async fn remember_project_memory(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(payload): Json<ProjectMemoryWrite>,
+) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let kind=payload.memory_type.trim();
+    let key=payload.memory_key.trim();
+    if kind.is_empty() || kind.len()>80 || key.is_empty() || key.len()>512 || payload.content.to_string().len()>64*1024 {
+        return Err(api_error(StatusCode::BAD_REQUEST,"Project memory type, key or content is outside supported bounds"));
+    }
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project Memory repository is unavailable"))?.agent;
+    let now=workspace_unix_timestamp();
+    let id=Uuid::new_v4().to_string();
+    let mut tx=pool.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let row=sqlx::query(
+        "INSERT INTO agent.project_memory(id,project_id,memory_type,memory_key,content_json,created_at_unix,updated_at_unix)
+         VALUES($1,$2,$3,$4,$5,$6,$6)
+         ON CONFLICT(project_id,memory_type,memory_key) DO UPDATE
+         SET content_json=EXCLUDED.content_json,updated_at_unix=EXCLUDED.updated_at_unix
+         RETURNING id"
+    ).bind(&id).bind(&project_id).bind(kind).bind(key).bind(&payload.content).bind(now)
+     .fetch_one(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let memory_id:String=row.get("id");
+    let event_id=Uuid::new_v4().to_string();
+    let event_payload=json!({"memory_id":memory_id,"memory_type":kind,"memory_key":key});
+    crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"project_memory.saved",Some(&memory_id),"local_user",event_payload.clone(),now)
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","project_memory",&memory_id,"agent.project_memory.saved",&event_payload,&event_id,now)
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":memory_id,"project_id":project_id,"memory_type":kind,"memory_key":key,"saved":true,"storage":"postgresql"})))
+}
+
+pub async fn list_project_changes(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project Audit repository is unavailable"))?.runtime;
+    let rows=sqlx::query(
+        "SELECT id,event_type,resource_id,actor,details_json,created_at_unix
+         FROM runtime.project_execution_audit WHERE project_id=$1 ORDER BY ledger_sequence DESC LIMIT 500"
+    ).bind(&project_id).fetch_all(pool).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let changes:Vec<Value>=rows.into_iter().map(|row|json!({
+        "id":row.get::<String,_>("id"),"event_type":row.get::<String,_>("event_type"),
+        "resource_id":row.get::<Option<String>,_>("resource_id"),"actor":row.get::<String,_>("actor"),
+        "details":row.get::<Value,_>("details_json"),"created_at_unix":row.get::<i64,_>("created_at_unix")
+    })).collect();
+    Ok(Json(json!({"project_id":project_id,"changes":changes,"storage":"postgresql"})))
+}
+
+pub async fn update_project_task(
+    State(state): State<Arc<AppState>>,
+    Path((project_id,task_id)): Path<(String,String)>,
+    Json(payload): Json<UpdateProjectTask>,
+) -> Result<Json<Value>,(StatusCode,Json<Value>)> {
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let status=payload.status.trim();
+    if !valid_task_status(status) || payload.verification_evidence.as_deref().is_some_and(|v|!valid_verification_evidence(v)) {
+        return Err(api_error(StatusCode::BAD_REQUEST,"Project Task status or verification evidence is invalid"));
+    }
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project Task repository is unavailable"))?.agent;
+    let mut tx=pool.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let current=sqlx::query("SELECT status,details_json FROM agent.project_tasks WHERE id=$1 AND project_id=$2 FOR UPDATE")
+        .bind(&task_id).bind(&project_id).fetch_optional(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project Task was not found"))?;
+    let current_status:String=current.get("status");
+    if !valid_task_transition(&current_status,status) {
+        return Err(api_error(StatusCode::CONFLICT,format!("Invalid Project Task transition: {current_status} -> {status}")));
+    }
+    if status=="verified" && payload.verification_evidence.as_deref().is_none_or(|v|!valid_verification_evidence(v)) {
+        return Err(api_error(StatusCode::BAD_REQUEST,"Verified status requires bounded verification evidence"));
+    }
+    let details:Option<Value>=current.get("details_json");
+    let mut next_details=details.unwrap_or_else(||json!({}));
+    if let Some(evidence)=payload.verification_evidence.as_deref(){next_details["verification_evidence"]=json!(evidence);}
+    let now=workspace_unix_timestamp();
+    sqlx::query("UPDATE agent.project_tasks SET status=$1,details_json=$2,updated_at=now() WHERE id=$3 AND project_id=$4")
+        .bind(status).bind(&next_details).bind(&task_id).bind(&project_id).execute(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let event_id=Uuid::new_v4().to_string();
+    let event_payload=json!({"task_id":task_id,"project_id":project_id,"from_status":current_status,"to_status":status,"verification_evidence":payload.verification_evidence});
+    crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"project_task.status_changed",Some(&task_id),"local_user",event_payload.clone(),now)
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","project_task",&task_id,"agent.project_task.status_changed",&event_payload,&event_id,now)
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"task_id":task_id,"project_id":project_id,"status":status,"details":next_details,"updated_at_unix":now,"storage":"postgresql"})))
+}
+
 pub async fn create_project(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
