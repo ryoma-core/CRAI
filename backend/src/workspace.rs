@@ -1777,6 +1777,19 @@ pub async fn create_project(
              .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
             let created_at: String = row.get("created_at");
             let updated_at: String = row.get("updated_at");
+            let conversation_id = Uuid::new_v4().to_string();
+            let archive_title = format!("{} 프로젝트", name);
+            crate::postgres::pg_enqueue_domain_outbox(
+                &mut tx,
+                &Uuid::new_v4().to_string(),
+                "workspace",
+                "project",
+                &id,
+                "workspace.project.archive_upsert",
+                &json!({"project_id":id,"conversation_id":conversation_id,"title":archive_title}),
+                &format!("workspace.project.created:{id}"),
+                1,
+            ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
             tx.commit().await
                 .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
             (created_at, updated_at, Vec::<String>::new())
@@ -2307,6 +2320,17 @@ pub async fn connect_project(
             .bind(&root_path).bind(&id).execute(&mut *tx).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let name: String = project.get("name");
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &Uuid::new_v4().to_string(),
+            "workspace",
+            "project",
+            &id,
+            "workspace.project.archive_upsert",
+            &json!({"project_id":id,"title":format!("{name} 프로젝트")}),
+            &format!("workspace.project.connected:{}:{}", id, root_path),
+            1,
+        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         tx.commit().await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         name
@@ -2557,6 +2581,17 @@ pub async fn delete_project(
         if deleted.rows_affected() == 0 {
             return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
         }
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &Uuid::new_v4().to_string(),
+            "workspace",
+            "project",
+            &id,
+            "workspace.project.archive_delete",
+            &json!({"project_id":id}),
+            &format!("workspace.project.deleted:{id}"),
+            1,
+        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         tx.commit().await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         cleanup_warnings.push(
