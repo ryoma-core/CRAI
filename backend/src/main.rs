@@ -1284,6 +1284,74 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(&legacy_database_path),
     )
     .await?;
+    // Explicit one-shot operator workflow. This runs before any background workers
+    // or HTTP listeners start, and never enables PostgreSQL domain writes itself.
+    let postgres_import_requested = std::env::var("CRAI_POSTGRES_IMPORT_USER_EVIDENCE")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_import_requested {
+        const CONFIRMATION: &str = "IMPORT_USER_EVIDENCE_FROM_SQLITE";
+        let confirmation = std::env::var("CRAI_POSTGRES_IMPORT_CONFIRM").unwrap_or_default();
+        if confirmation != CONFIRMATION {
+            return Err(std::io::Error::other(
+                "PostgreSQL import refused: set CRAI_POSTGRES_IMPORT_CONFIRM=IMPORT_USER_EVIDENCE_FROM_SQLITE explicitly.",
+            ).into());
+        }
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "PostgreSQL import refused while a PostgreSQL domain write-routing flag is enabled. Run the import in an offline maintenance window with all CRAI_POSTGRES_*_WRITES flags disabled.",
+            ).into());
+        }
+        let pools = postgres_pool.as_ref().ok_or_else(|| {
+            std::io::Error::other("PostgreSQL import requires CRAI_POSTGRES_URL and verified domain pools")
+        })?;
+        println!("CRAI PostgreSQL operator import: User and Evidence source snapshot import started.");
+        let imported = postgres::import_user_and_evidence_from_sqlite(
+            &databases.user,
+            &pools.user,
+            &pools.evidence,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("PostgreSQL User/Evidence import failed: {error}"))
+        })?;
+        println!(
+            "CRAI PostgreSQL import counts: conversations={}, messages={}, attachments={}, query_executions={}, retrieval_runs={}, retrieval_channel_hits={}, retrieval_fallbacks={}",
+            imported.0.0, imported.0.1, imported.0.2,
+            imported.1.0, imported.1.1, imported.1.2, imported.1.3,
+        );
+        let parity = postgres::verify_user_and_evidence_identity_parity(
+            &databases.user,
+            &pools.user,
+            &pools.evidence,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("PostgreSQL User/Evidence parity failed: {error}"))
+        })?;
+        for item in parity {
+            println!("CRAI PostgreSQL User/Evidence parity: {item}");
+        }
+        let archive_tables_exist: bool = sqlx::query_scalar(
+            "SELECT COUNT(*)=3 FROM sqlite_master WHERE type='table' AND name IN ('cold_archives','cold_archive_conversations','cold_archive_terms')",
+        ).fetch_one(&databases.user).await?;
+        if archive_tables_exist {
+            let archive_parity = postgres::verify_cold_archive_catalog_parity(
+                &databases.user,
+                &pools.user,
+            ).await.map_err(|error| {
+                std::io::Error::other(format!("PostgreSQL Cold Archive parity failed: {error}"))
+            })?;
+            for item in archive_parity {
+                println!("CRAI PostgreSQL Cold Archive parity: {item}");
+            }
+        }
+        println!("CRAI PostgreSQL operator import and parity verification completed. SQLite source data was not modified; domain write routing remains unchanged.");
+        return Ok(());
+    }
     database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
     if let Some(postgres_pools) = postgres_pool.as_ref() {
         println!("CRAI PostgreSQL foundation verified (repository migration 0071); SQLite remains active only for domains not yet cut over.");
