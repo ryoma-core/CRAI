@@ -1439,11 +1439,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => eprintln!("Unregistered Snapshot blob cleanup deferred: {error}"),
     }
 
-    cold_archive::initialize_queued(&databases.user, &user_writer, &cold_archive_root)
-        .await
-        .map_err(|error| {
-            std::io::Error::other(format!("Cold Archive initialization failed: {error}"))
-        })?;
+    if postgres_user_writes_enabled {
+        println!("Cold Archive: PostgreSQL catalog is authoritative; SQLite initialization is skipped.");
+    } else {
+        cold_archive::initialize_queued(&databases.user, &user_writer, &cold_archive_root)
+            .await
+            .map_err(|error| {
+                std::io::Error::other(format!("Cold Archive initialization failed: {error}"))
+            })?;
+    }
     if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
         let pools=postgres_pool.as_ref().ok_or_else(||std::io::Error::other("PostgreSQL Agent writes are enabled but PostgreSQL pools are unavailable"))?;
         asset_research::recover_interrupted_jobs_postgres(&pools.agent).await?;
