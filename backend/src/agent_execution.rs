@@ -14294,32 +14294,12 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         request_payload.clone(),
     )
     .await?;
-    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    let completed: BTreeSet<usize> = if postgres_agent_writes {
-        let pools = state.postgres.as_ref().ok_or_else(|| {
-            "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned()
-        })?;
-        crate::postgres::pg_list_agent_checkpoints(
-            &pools.agent, &run_id, &project_id, Some(action_round as i64)
-        ).await.map_err(|error| format!("Load PostgreSQL Agent checkpoints: {error}"))?
-            .into_iter()
-            .map(|checkpoint| checkpoint.action_index as usize)
-            .collect()
-    } else {
-        let rows = sqlx::query(
-            "SELECT action_index FROM agent_run_checkpoints
-             WHERE run_id=? AND project_id=? AND action_round=?",
-        )
-        .bind(run_id.clone())
-        .bind(project_id.clone())
-        .fetch_all(&state.agent_db)
-        .await
-        .map_err(|error| error.to_string())?;
-        rows.into_iter()
-            .map(|row| row.get::<i64, _>("action_index") as usize)
-            .collect()
-    };
+    let pools=state.postgres.as_ref()
+        .ok_or_else(||"PostgreSQL Agent pools are unavailable for checkpoint resume".to_owned())?;
+    let completed:BTreeSet<usize>=crate::postgres::pg_list_agent_checkpoints(
+        &pools.agent,&run_id,&project_id,Some(action_round as i64)
+    ).await.map_err(|error|format!("Load PostgreSQL Agent checkpoints: {error}"))?
+      .into_iter().map(|checkpoint|checkpoint.action_index as usize).collect();
     let next_action_index = next_uncompleted_action_index(round_actions.len(), &completed);
     let query_execution_id = request_payload
         .get("crai_query_execution_id")
