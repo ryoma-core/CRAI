@@ -163,7 +163,7 @@ Invoke-RestMethod http://127.0.0.1:9200
 - `CRAI_ELASTICSEARCH_INDEX_PREFIX=crai-workspace-v1`
 - `CRAI_COGNITIVE_WORKSPACE_TTL_SECS=21600`
 
-새 터미널에서 Backend를 재시작하면 설정이 적용됩니다. Backend 초기화 시 Workspace index가 자동으로 생성됩니다. Elasticsearch를 사용하지 않을 때는 사용자 환경 변수 `CRAI_ELASTICSEARCH_REQUIRED`와 `CRAI_ELASTICSEARCH_URL`을 제거하거나 설정을 변경하고 Backend를 재시작하세요.
+새 터미널에서 Backend를 재시작하면 설정이 적용됩니다. Backend 초기화 시 Workspace index가 자동으로 생성됩니다. **Architecture Constitution 기준으로 모든 Agent/LLM 추론 실행에는 Elasticsearch Workspace가 필수**입니다. `CRAI_ELASTICSEARCH_REQUIRED=false` 또는 URL 미설정으로 실행되는 degraded/legacy mode는 전환 중 호환 동작일 뿐 아키텍처 준수 상태가 아닙니다. Elasticsearch 없이 실행하면 Workspace를 요구하는 추론 작업을 성공 처리하거나 임시 context를 PostgreSQL/SQLite에 저장해서는 안 됩니다.
 
 **로컬 개발 전용 보안 설정:** 이 스크립트는 HTTP 보안을 비활성화하는 대신 Elasticsearch HTTP/Transport 인터페이스를 `127.0.0.1`에만 바인딩합니다. 외부 네트워크에 노출하거나 운영 환경에서 사용하지 마세요. 기존 `elasticsearch.yml`이 있으면 덮어쓰지 않으며, 데이터는 설치 디렉터리와 분리된 `%LOCALAPPDATA%\CRAI\Elasticsearch\data`에 보존됩니다. 설치 파일을 다시 받으려면 `-ForceDownload`를 지정할 수 있으며 기존 설치는 timestamp backup으로 보존됩니다.
 
