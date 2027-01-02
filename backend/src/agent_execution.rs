@@ -7725,8 +7725,6 @@ async fn run_tool_followup_inner(
         .or_else(|| request_payload.get("crai_task_id"))
         .and_then(Value::as_str);
     if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
-        state.agent_db.clone(),
-        &state.agent_writer,
         state.postgres.as_ref(),
         crate::engineering_intelligence::AgentRuntimeEventInput {
             project_id: project_id.to_owned(),
@@ -7765,8 +7763,6 @@ async fn run_tool_followup_inner(
         )
         .await?;
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
-            state.agent_db.clone(),
-            &state.agent_writer,
             state.postgres.as_ref(),
             crate::engineering_intelligence::AgentRuntimeEventInput {
                 project_id: project_id.to_owned(),
@@ -7785,8 +7781,6 @@ async fn run_tool_followup_inner(
     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
         let error = format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}");
         if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
-            state.agent_db.clone(),
-            &state.agent_writer,
             state.postgres.as_ref(),
             crate::engineering_intelligence::AgentRuntimeEventInput {
                 project_id: project_id.to_owned(),
@@ -7880,8 +7874,6 @@ async fn run_tool_followup_inner(
                 .as_millis()
                 .min(i64::MAX as u128) as i64;
             if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
-                state.agent_db.clone(),
-                &state.agent_writer,
                 state.postgres.as_ref(),
                 crate::engineering_intelligence::AgentRuntimeEventInput {
                     project_id: project_id.to_owned(),
@@ -7925,8 +7917,6 @@ async fn run_tool_followup_inner(
             .as_millis()
             .min(i64::MAX as u128) as i64;
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
-            state.agent_db.clone(),
-            &state.agent_writer,
             state.postgres.as_ref(),
             crate::engineering_intelligence::AgentRuntimeEventInput {
                 project_id: project_id.to_owned(),
@@ -7946,8 +7936,6 @@ async fn run_tool_followup_inner(
         .as_millis()
         .min(i64::MAX as u128) as i64;
     if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
-        state.agent_db.clone(),
-        &state.agent_writer,
         state.postgres.as_ref(),
         crate::engineering_intelligence::AgentRuntimeEventInput {
             project_id: project_id.to_owned(),
