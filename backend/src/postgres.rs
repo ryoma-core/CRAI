@@ -5275,6 +5275,18 @@ pub async fn pg_approve_domain_cutover(
     if total != required_set.len() as i64 || matched != total {
         return Err(format!("CUTOVER_APPROVAL_PARITY_FAILED: domain={domain} required={} checksum_rows={total} matching_rows={matched}",required_set.len()));
     }
+    let aggregates = sqlx::query(
+        "SELECT string_agg(table_name||':'||source_digest,',' ORDER BY table_name) AS source_digest,
+                string_agg(table_name||':'||target_digest,',' ORDER BY table_name) AS target_digest
+         FROM runtime.domain_table_checksums WHERE domain=$1 AND source_revision=$2
+           AND imported_revision=$2 AND source_row_count=target_row_count
+           AND source_digest=target_digest"
+    ).bind(domain).bind(source_revision).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    let current_source_digest: Option<String> = aggregates.try_get("source_digest").map_err(|e|e.to_string())?;
+    let current_target_digest: Option<String> = aggregates.try_get("target_digest").map_err(|e|e.to_string())?;
+    if current_source_digest != source_digest || current_target_digest != target_digest {
+        return Err(format!("CUTOVER_APPROVAL_AGGREGATE_DIGEST_STALE: domain={domain}"));
+    }
     let r=sqlx::query(
         "UPDATE runtime.domain_migration_state
          SET status='cutover',cutover_approved_at=now(),
