@@ -127,6 +127,7 @@ pub fn build_artifact(
             source_embedding_sha256: source_hash.clone(),
             graph_sha256: String::new(),
             data_sha256: String::new(),
+            artifact_payload_sha256: artifact_payload_sha256(&staging)?,
             parameters,
         };
         let expected = AnnArtifactExpectation {
@@ -464,6 +465,7 @@ pub fn build_incremental_artifact(
             source_embedding_sha256: source_hash,
             graph_sha256: String::new(),
             data_sha256: String::new(),
+            artifact_payload_sha256: artifact_payload_sha256(&staging)?,
             parameters,
         };
         let expected = AnnArtifactExpectation {
@@ -695,6 +697,7 @@ pub fn validate_artifact(
     // Artifact identity and generation scoping remain mandatory.
     let offsets_path = artifact_path.join("chunk_id_offsets.bin");
     validate_chunk_id_offsets(&offsets_path, manifest.vector_count)?;
+    validate_artifact_payload(artifact_path, &manifest)?;
     Ok(manifest.vector_count)
 }
 

@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-pub const ANN_ARTIFACT_SCHEMA_VERSION: u32 = 2;
+pub const ANN_ARTIFACT_SCHEMA_VERSION: u32 = 3;
 pub const ANN_BACKEND_HNSW: &str = "hnsw";
 
 /// Provenance contract for an ANN index. The graph/data payload is stored
@@ -27,6 +27,9 @@ pub struct AnnArtifactManifest {
     pub graph_sha256: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub data_sha256: String,
+    /// SHA-256 over every immutable payload file in this artifact generation.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artifact_payload_sha256: String,
     pub parameters: BTreeMap<String, String>,
 }
 
@@ -88,6 +91,9 @@ impl AnnArtifactManifest {
         {
             return Err("ANN artifact source embedding fingerprint mismatch".into());
         }
+        if !is_sha256_hex(&self.artifact_payload_sha256) {
+            return Err("ANN artifact payload checksum is missing or malformed".into());
+        }
         if self.parameters.is_empty() {
             return Err("ANN artifact parameters must be explicit and versioned".into());
         }
@@ -144,12 +150,83 @@ impl AnnArtifactManifest {
             || self.dimensions == 0
             || self.vector_count == 0
             || !is_sha256_hex(&self.source_embedding_sha256)
+            || !is_sha256_hex(&self.artifact_payload_sha256)
             || self.parameters.is_empty()
         {
             return Err("ANN manifest contains missing or invalid provenance fields".into());
         }
         Ok(())
     }
+}
+
+
+/// Hash all immutable artifact payload files in deterministic relative-path
+/// order. The manifest is excluded to avoid a self-referential checksum.
+pub fn artifact_payload_sha256(artifact_path: &Path) -> Result<String, String> {
+    use sha2::Digest;
+    use std::io::Read;
+
+    fn collect(root: &Path, directory: &Path, files: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+        let entries = fs::read_dir(directory)
+            .map_err(|error| format!("ANN payload directory read failed: {error}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("ANN payload entry read failed: {error}"))?;
+            let path = entry.path();
+            let kind = entry.file_type()
+                .map_err(|error| format!("ANN payload file type read failed: {error}"))?;
+            if kind.is_dir() {
+                collect(root, &path, files)?;
+            } else if kind.is_file() && path.file_name().and_then(|name| name.to_str()) != Some("manifest.json") {
+                files.push(path);
+            } else if kind.is_symlink() {
+                return Err("ANN artifact payload must not contain symbolic links".into());
+            }
+        }
+        Ok(())
+    }
+
+    let mut files = Vec::new();
+    collect(artifact_path, artifact_path, &mut files)?;
+    files.sort_by(|left, right| {
+        left.strip_prefix(artifact_path).unwrap_or(left)
+            .to_string_lossy()
+            .cmp(&right.strip_prefix(artifact_path).unwrap_or(right).to_string_lossy())
+    });
+    if files.is_empty() {
+        return Err("ANN artifact contains no payload files".into());
+    }
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"CRAI-ANN-ARTIFACT-PAYLOAD-V1");
+    for path in files {
+        let relative = path.strip_prefix(artifact_path)
+            .map_err(|error| format!("ANN payload path is outside artifact: {error}"))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let relative_bytes = relative.as_bytes();
+        hasher.update((relative_bytes.len() as u64).to_le_bytes());
+        hasher.update(relative_bytes);
+        let mut file = fs::File::open(&path)
+            .map_err(|error| format!("ANN payload file open failed: {error}"))?;
+        let mut buffer = [0u8; 1024 * 1024];
+        loop {
+            let read = file.read(&mut buffer)
+                .map_err(|error| format!("ANN payload file read failed: {error}"))?;
+            if read == 0 { break; }
+            hasher.update(&buffer[..read]);
+        }
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+pub fn validate_artifact_payload(
+    artifact_path: &Path,
+    manifest: &AnnArtifactManifest,
+) -> Result<(), String> {
+    let actual = artifact_payload_sha256(artifact_path)?;
+    if !actual.eq_ignore_ascii_case(&manifest.artifact_payload_sha256) {
+        return Err("ANN artifact payload checksum mismatch".into());
+    }
+    Ok(())
 }
 
 /// Atomically publishes a complete staged artifact directory without replacing
@@ -197,6 +274,7 @@ mod tests {
             source_embedding_sha256: "a".repeat(64),
             graph_sha256: "b".repeat(64),
             data_sha256: "c".repeat(64),
+            artifact_payload_sha256: "d".repeat(64),
             parameters: BTreeMap::from([
                 ("m".into(), "16".into()),
                 ("ef_construction".into(), "200".into()),
