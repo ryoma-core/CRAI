@@ -1084,7 +1084,7 @@ pub fn serialize_workspace_analysis(
 /// Searches the latest indexed semantic workspace snapshot for symbol definitions.
 /// Results are bounded and ranked locally; this does not execute source code.
 pub async fn search_project_symbols(
-    pool: SqlitePool,
+    pool: PgPool,
     project_id: String,
     query: String,
     limit: usize,
