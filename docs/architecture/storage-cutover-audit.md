@@ -447,3 +447,12 @@ No Build, unit/integration tests, local database migration, data parity check, o
 - This removes the previous unbound legacy fallback that could persist the full transient role output in PostgreSQL.
 - Chat-associated Agent Runs join their parent QueryExecution root before role output persistence. Independent Agent/background roots remain unavailable until their own workspace ownership and retained lease lifecycle is implemented.
 - This intentionally prioritizes storage-boundary correctness over silently accepting an execution without its required workspace.
+
+
+## 2027-01-03 follow-up: Domain Outbox confirmation workers
+
+- Added one generic lease-fenced confirmation worker for Agent, Knowledge, Asset, and Evidence domain Outboxes.
+- Each worker claims events using PostgreSQL `FOR UPDATE SKIP LOCKED`, validates the immutable event identity/payload against the durable row, computes a deterministic payload digest, and acknowledges only the exact worker lease generation and registered consumer identity.
+- Failed verification/acknowledgement is NACKed through the PostgreSQL retry schedule; exhausted events are moved to dead-letter state by the periodic sweep.
+- These consumers intentionally do not materialize permanent Elasticsearch copies. Domain records are already durable in PostgreSQL; the Outbox consumer records the required delivery receipt.
+- This is not a complete implementation of domain-specific external side effects. Any event requiring a non-PostgreSQL action must have an explicit consumer and idempotent handler before the domain can claim that side effect is complete.
