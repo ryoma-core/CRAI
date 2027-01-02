@@ -5751,7 +5751,6 @@ pub async fn promote_asset(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
     let _target_project_id = require_asset_project_write_postgres(&state, &project_id).await?;
-    if postgres_asset_enabled() {
         let pool = &state.postgres.as_ref().ok_or_else(|| err(
             StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"
         ))?.agent;
@@ -5826,7 +5825,6 @@ pub async fn promote_asset(
             err(status,error)
         })?;
         return Ok(Json(response));
-    }
 }
 pub async fn cancel_asset_job_in_transaction(
     connection: &mut sqlx::SqliteConnection,
