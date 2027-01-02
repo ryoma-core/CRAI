@@ -2113,6 +2113,9 @@ pub async fn get_resource_status(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let latest=sqlx::query("SELECT * FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -2644,6 +2647,9 @@ pub async fn attach_acceptance_evidence(
     Path((project_id, task_id, link_id)): Path<(String, String, String)>,
     Json(p): Json<AcceptanceEvidenceInput>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let command = AcceptanceEvidenceCommand {
         project_id,
@@ -2776,6 +2782,9 @@ pub async fn attach_manual_acceptance_evidence(
     headers: HeaderMap,
     Json(p): Json<ManualAcceptanceEvidenceInput>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if !bounded_text(&p.operator_note, 4096) || !bounded_text(&p.evidence_reference, 2048) {
@@ -3254,6 +3263,9 @@ pub async fn run_completion_judge(
     State(state): State<Arc<AppState>>,
     Path((project_id, run_id)): Path<(String, String)>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let command = CompletionJudgeCommand { project_id, run_id };
     let task = engineering_writer_task("engineering.completion_judge", 60_000);
@@ -3708,6 +3720,9 @@ pub async fn record_engineering_event(
     Path(project_id): Path<String>,
     Json(p): Json<EngineeringEventInput>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if !bounded_text(&p.component, 64)
         || !bounded_text(&p.event_type, 128)
@@ -4056,6 +4071,9 @@ pub async fn run_fault_injection_plan(
     State(state): State<Arc<AppState>>,
     Path((project_id, plan_id)): Path<(String, String)>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let enabled = std::env::var("CRAI_FAULT_INJECTION_ENABLED")
         .ok()
@@ -4130,6 +4148,9 @@ pub async fn plan_fault_injection(
     Path(project_id): Path<String>,
     Json(p): Json<FaultPlanInput>,
 ) -> ApiResult {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    }
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if !FAULT_SCENARIOS.contains(&p.scenario.as_str()) || p.parameters.to_string().len() > 8192 {
         return Err(err(
