@@ -2268,6 +2268,7 @@ pub async fn search(
                 .collect::<Vec<_>>();
             working_memory_stored = crate::memory_lifecycle::store_retrieval_items_queued(
                 &state.user_writer,
+                state.postgres.as_ref().map(|pools| &pools.user),
                 query_execution_id.to_string(),
                 evidence,
             )
@@ -2982,15 +2983,22 @@ pub async fn search_workspace(
         })?;
 
     if let Some(query_execution_id) = query_execution_id.as_deref() {
-        let row =
-            sqlx::query("SELECT project_id,parent_execution_id FROM query_executions WHERE id=?")
-                .bind(query_execution_id)
-                .fetch_optional(&state.user_db)
-                .await
-                .map_err(|error| error.to_string())?
+        let postgres_evidence_reads = std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES").is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        });
+        let (execution_project, execution_parent): (Option<String>, Option<String>) = if postgres_evidence_reads {
+            let pool = &state.postgres.as_ref().ok_or_else(|| "PostgreSQL Evidence storage is enabled but unavailable".to_string())?.evidence;
+            let row = sqlx::query("SELECT project_id,parent_execution_id FROM evidence.query_executions WHERE id=$1")
+                .bind(query_execution_id).fetch_optional(pool).await.map_err(|error| error.to_string())?
                 .ok_or_else(|| "query_execution_id does not exist".to_string())?;
-        let execution_project: Option<String> = row.try_get("project_id").unwrap_or(None);
-        let execution_parent: Option<String> = row.try_get("parent_execution_id").unwrap_or(None);
+            (row.try_get("project_id").map_err(|error| error.to_string())?,
+             row.try_get("parent_execution_id").map_err(|error| error.to_string())?)
+        } else {
+            let row = sqlx::query("SELECT project_id,parent_execution_id FROM query_executions WHERE id=?")
+                .bind(query_execution_id).fetch_optional(&state.user_db).await.map_err(|error| error.to_string())?
+                .ok_or_else(|| "query_execution_id does not exist".to_string())?;
+            (row.try_get("project_id").unwrap_or(None), row.try_get("parent_execution_id").unwrap_or(None))
+        };
         if !execution_scope_matches(
             execution_project.as_deref(),
             execution_parent.as_deref(),
@@ -3058,14 +3066,18 @@ pub async fn search_workspace(
 
     let mut working_memory_stored = 0usize;
     if let Some(query_execution_id) = query_execution_id.as_deref() {
-        let active: i64 = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM working_memory_entries WHERE run_id=?)",
-        )
-        .bind(query_execution_id)
-        .fetch_one(&state.user_db)
-        .await
-        .map_err(|error| error.to_string())?;
-        if active != 0 {
+        let postgres_user_writes = std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        });
+        let active: bool = if postgres_user_writes {
+            let pool = &state.postgres.as_ref().ok_or_else(|| "PostgreSQL Working Memory storage is enabled but unavailable".to_string())?.user;
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_domain.working_memory_entries WHERE run_id=$1)")
+                .bind(query_execution_id).fetch_one(pool).await.map_err(|error| error.to_string())?
+        } else {
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM working_memory_entries WHERE run_id=?)")
+                .bind(query_execution_id).fetch_one(&state.user_db).await.map_err(|error| error.to_string())?
+        };
+        if active {
             let evidence = items
                 .iter()
                 .map(|item| {
