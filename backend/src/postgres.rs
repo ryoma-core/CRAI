@@ -582,6 +582,45 @@ pub async fn pg_domain_outbox_health_report(
     }))
 }
 
+/// Require one cutover domain's outbox (including Asset events owned by
+/// the Agent cutover) to be completely quiescent before freeze/approval.
+async fn pg_assert_domain_outbox_quiescent(
+    pool: &PgPool,
+    domain: &str,
+) -> Result<(), String> {
+    let domains: &[&str] = match domain {
+        "agent" => &["agent", "asset"],
+        "user" | "runtime" | "evidence" | "knowledge" | "telemetry" => &[domain],
+        _ => return Err(format!("Unsupported cutover outbox domain: {domain}")),
+    };
+    for outbox_domain in domains {
+        let report = pg_domain_outbox_health_report(pool, outbox_domain).await?;
+        let fields = [
+            "pending",
+            "leased",
+            "expired_leases",
+            "exhausted_not_dead_lettered",
+            "dead_lettered",
+            "incomplete_consumer_delivery",
+            "unexpected_consumer_delivery",
+        ];
+        let mut nonzero = Vec::new();
+        for field in fields {
+            let count = report.get(field).and_then(serde_json::Value::as_i64).unwrap_or(-1);
+            if count != 0 {
+                nonzero.push(format!("{field}={count}"));
+            }
+        }
+        if !nonzero.is_empty() {
+            return Err(format!(
+                "OUTBOX_NOT_QUIESCENT: cutover_domain={domain}, outbox_domain={outbox_domain}, {}",
+                nonzero.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Fail-closed cutover gate for transactional outbox domains.
 /// A domain is ready only when no pending, leased, expired, exhausted,
 /// dead-lettered, incomplete, or unexpected deliveries remain.
@@ -4644,6 +4683,7 @@ pub async fn pg_freeze_domain_writes(
     if !matches!(domain,"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry") {
         return Err(format!("Unsupported cutover domain: {domain}"));
     }
+    pg_assert_domain_outbox_quiescent(pool, domain).await?;
     let unguarded:i64=sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM runtime.domain_write_guard_coverage()
          WHERE schema_name=CASE $1
@@ -4701,6 +4741,7 @@ pub async fn pg_approve_domain_cutover(
             "Cutover approval requires actor, reason and a 1-hour to 30-day rollback window".into(),
         );
     }
+    pg_assert_domain_outbox_quiescent(pool, domain).await?;
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let r=sqlx::query("UPDATE runtime.domain_migration_state SET status='cutover',cutover_approved_at=now(),rollback_window_until=now()+($2::bigint*interval '1 second'),updated_at=now() WHERE domain=$1 AND status='frozen' AND writes_frozen_at IS NOT NULL AND source_digest=target_digest")
   .bind(domain).bind(rollback_seconds).execute(&mut *tx).await.map_err(|e|e.to_string())?;
