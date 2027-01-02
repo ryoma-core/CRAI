@@ -12690,6 +12690,39 @@ pub async fn process_chat_response(
         };
         api_error(status, message)
     })?;
+    // Bind the Agent Run before any role output can be persisted. The parent
+    // QueryExecution owns the root workspace; this run joins that same scope.
+    if let Some(parent_id) = parent_execution_id.as_deref() {
+        let pools = state.postgres.as_ref().ok_or_else(|| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Agent workspace binding repository is unavailable",
+            )
+        })?;
+        let parent_binding =
+            crate::postgres::pg_get_agent_execution_workspace_binding(&pools.agent, parent_id)
+                .await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+                .ok_or_else(|| {
+                    api_error(
+                        StatusCode::CONFLICT,
+                        "Parent execution has no durable Elasticsearch workspace binding",
+                    )
+                })?;
+        crate::postgres::pg_bind_agent_execution_workspace(
+            &pools.agent,
+            &run_id,
+            &parent_binding.root_execution_id,
+            &parent_binding.workspace_id,
+            &project_id,
+            Some(&run_id),
+            None,
+            Some(parent_id),
+            "child",
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    }
     if let (Some(dispatch_id), Some(owner), Some(epoch)) = (
         request_payload
             .get("crai_task_dispatch_id")
