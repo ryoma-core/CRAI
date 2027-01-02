@@ -2873,34 +2873,42 @@ pub async fn list_conversation(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
     let _target_project_id = require_asset_project_read(&state, &project_id).await?;
-    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?")
+    let items: Vec<Value> = if postgres_asset_enabled() {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
+            .agent;
+        let rows = sqlx::query(
+            "SELECT id,job_id,role,content,created_at_unix FROM agent.asset_conversation_messages
+             WHERE asset_project_id=$1 ORDER BY created_at_unix ASC,id ASC LIMIT 500"
+        )
         .bind(&project_id)
-        .fetch_one(&state.agent_db)
+        .fetch_all(pool)
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if exists == 0 {
-        return Err(err(StatusCode::NOT_FOUND, "Asset Project was not found"));
-    }
-    let rows = sqlx::query(
-        "SELECT id,job_id,role,content,created_at_unix FROM asset_conversation_messages
-         WHERE asset_project_id=? ORDER BY created_at_unix ASC,id ASC LIMIT 500",
-    )
-    .bind(&project_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let items: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id":row.get::<String,_>("id"),
-                "job_id":row.get::<Option<String>,_>("job_id"),
-                "role":row.get::<String,_>("role"),
-                "content":row.get::<String,_>("content"),
-                "created_at_unix":row.get::<i64,_>("created_at_unix")
-            })
-        })
-        .collect();
+        rows.into_iter().map(|row| json!({
+            "id":row.get::<String,_>("id"),
+            "job_id":row.get::<Option<String>,_>("job_id"),
+            "role":row.get::<String,_>("role"),
+            "content":row.get::<String,_>("content"),
+            "created_at_unix":row.get::<i64,_>("created_at_unix")
+        })).collect()
+    } else {
+        let rows = sqlx::query(
+            "SELECT id,job_id,role,content,created_at_unix FROM asset_conversation_messages
+             WHERE asset_project_id=? ORDER BY created_at_unix ASC,id ASC LIMIT 500"
+        )
+        .bind(&project_id)
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        rows.into_iter().map(|row| json!({
+            "id":row.get::<String,_>("id"),
+            "job_id":row.get::<Option<String>,_>("job_id"),
+            "role":row.get::<String,_>("role"),
+            "content":row.get::<String,_>("content"),
+            "created_at_unix":row.get::<i64,_>("created_at_unix")
+        })).collect()
+    };
     Ok(Json(json!({"items":items})))
 }
 
@@ -2925,44 +2933,88 @@ pub async fn add_conversation_message(
             "Conversation message must contain 1 to 8000 characters",
         ));
     }
-    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?")
-        .bind(&project_id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if exists == 0 {
-        return Err(err(StatusCode::NOT_FOUND, "Asset Project was not found"));
-    }
-    if let Some(job_id) = request.job_id.as_deref() {
-        let job_exists: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM asset_jobs WHERE id=? AND asset_project_id=?")
-                .bind(job_id)
-                .bind(&project_id)
-                .fetch_one(&state.agent_db)
-                .await
-                .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if job_exists == 0 {
-            return Err(err(
-                StatusCode::NOT_FOUND,
-                "Conversation Job does not belong to this Asset Project",
-            ));
-        }
-    }
     let id = Uuid::new_v4().to_string();
     let timestamp = now();
-    state.agent_writer.execute(
-        "asset.add_conversation_message",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix) VALUES(?,?,?,'user',?,?)",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                request.job_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                crate::sqlite_writer::SqliteValue::Text(content.to_owned()),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-            ],
-        )],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if postgres_asset_enabled() {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
+            .agent;
+        let mut tx = pool.begin().await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_projects WHERE id=$1")
+            .bind(&project_id).fetch_one(&mut *tx).await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if exists != 1 {
+            return Err(err(StatusCode::NOT_FOUND, "Asset Project was not found"));
+        }
+        if let Some(job_id) = request.job_id.as_deref() {
+            let job_exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM agent.asset_jobs WHERE id=$1 AND asset_project_id=$2"
+            )
+            .bind(job_id).bind(&project_id).fetch_one(&mut *tx).await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            if job_exists != 1 {
+                return Err(err(StatusCode::NOT_FOUND, "Conversation Job does not belong to this Asset Project"));
+            }
+        }
+        sqlx::query(
+            "INSERT INTO agent.asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
+             VALUES($1,$2,$3,'user',$4,$5)"
+        )
+        .bind(&id).bind(&project_id).bind(&request.job_id).bind(content).bind(timestamp)
+        .execute(&mut *tx).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let event_id = format!("{id}:created");
+        let payload = json!({
+            "asset_project_id": project_id,
+            "job_id": request.job_id,
+            "message_id": id,
+            "role": "user"
+        });
+        sqlx::query(
+            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
+             VALUES($1,'asset_conversation_message',$2,'asset.conversation.message.created',$3::jsonb,to_timestamp($4),to_timestamp($4))
+             ON CONFLICT(event_id) DO NOTHING"
+        )
+        .bind(event_id).bind(&id).bind(payload.to_string()).bind(timestamp)
+        .execute(&mut *tx).await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    } else {
+        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?")
+            .bind(&project_id)
+            .fetch_one(&state.agent_db)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if exists == 0 {
+            return Err(err(StatusCode::NOT_FOUND, "Asset Project was not found"));
+        }
+        if let Some(job_id) = request.job_id.as_deref() {
+            let job_exists: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM asset_jobs WHERE id=? AND asset_project_id=?")
+                    .bind(job_id)
+                    .bind(&project_id)
+                    .fetch_one(&state.agent_db)
+                    .await
+                    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            if job_exists == 0 {
+                return Err(err(StatusCode::NOT_FOUND, "Conversation Job does not belong to this Asset Project"));
+            }
+        }
+        state.agent_writer.execute(
+            "asset.add_conversation_message",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix) VALUES(?,?,?,'user',?,?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                    request.job_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    crate::sqlite_writer::SqliteValue::Text(content.to_owned()),
+                    crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                ],
+            )],
+        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
     Ok(Json(json!({
         "id": id,
         "asset_project_id": project_id,
