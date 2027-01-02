@@ -1870,202 +1870,100 @@ pub(crate) async fn delete_project_in_writer_transaction(
 }
 
 pub async fn delete_project(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let _compiler_guard = crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
-        .map_err(|_| {
-            api_error(
-                StatusCode::CONFLICT,
-                "Project deletion is blocked while Compiler Check is running",
-            )
-        })?;
-    // Project deletion is an owner-level lifecycle operation, not an Agent write
-    // capability. A missing workspace.write grant must never strand a project.
-    // Serialize lifecycle changes with conversation saves. Acquire lifecycle
-    // before storage everywhere to keep a single lock order.
-    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
-    // Serialize project deletion and blob reclamation with Snapshot creation.
-    let _storage_guard = state.snapshot_storage_lock.lock().await;
-    let mut cleanup_warnings = Vec::new();
-    if let Some(pools) = state.postgres.as_ref() {
-        let mut tx = pools.agent.begin().await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("crai:project-lifecycle:{id}"))
-            .execute(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let active_patch_locks: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM agent.project_patch_locks WHERE project_id=$1"
-        ).bind(&id).fetch_one(&mut *tx).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if active_patch_locks > 0 {
-            return Err(api_error(StatusCode::CONFLICT, format!(
-                "Project has {active_patch_locks} active patch operation(s). Wait for them to finish before deleting the project."
-            )));
-        }
-        let deleted = sqlx::query("DELETE FROM agent.projects WHERE id=$1")
-            .bind(&id).execute(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if deleted.rows_affected() == 0 {
-            return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
-        }
-            if postgres_user_writes_enabled() {
+    State(state):State<Arc<AppState>>,
+    Path(id):Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let _compiler_guard=crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
+        .map_err(|_|api_error(StatusCode::CONFLICT,"Project deletion is blocked while Compiler Check is running"))?;
+    let _lifecycle_guard=state.project_lifecycle_lock.lock().await;
+    let _storage_guard=state.snapshot_storage_lock.lock().await;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL domain repositories are unavailable"))?;
+    let mut cleanup_warnings=Vec::new();
+    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("crai:project-lifecycle:{id}")).execute(&mut *tx).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let active_patch_locks:i64=sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent.project_patch_locks WHERE project_id=$1"
+    ).bind(&id).fetch_one(&mut *tx).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if active_patch_locks>0{
+        return Err(api_error(StatusCode::CONFLICT,format!(
+            "Project has {active_patch_locks} active patch operation(s). Wait for them to finish before deleting the project."
+        )));
+    }
+    let deleted=sqlx::query("DELETE FROM agent.projects WHERE id=$1")
+        .bind(&id).execute(&mut *tx).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if deleted.rows_affected()==0{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
+    let project_event_id=Uuid::new_v4().to_string();
+    let project_payload=json!({"project_id":id});
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,&project_event_id,"agent","project",&id,"workspace.project.archive_delete",
+        &project_payload,&format!("workspace.project.deleted:{id}"),chrono::Utc::now().timestamp()
+    ).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+
+    // Agent and User are separate PostgreSQL domains. The Agent Outbox event
+    // above is the durable cross-domain recovery path; this direct idempotent
+    // cleanup reduces latency when the User pool is healthy.
+    let mut user_tx=pools.user.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let user_deleted=sqlx::query("DELETE FROM user_domain.conversations WHERE project_id=$1")
+        .bind(&id).execute(&mut *user_tx).await;
+    match user_deleted{
+        Ok(result)=>{
+            let event_id=Uuid::new_v4().to_string();
+            let payload=json!({"project_id":id,"deleted_conversations":result.rows_affected()});
             crate::postgres::pg_enqueue_domain_outbox(
-                &mut tx,
-                &Uuid::new_v4().to_string(),
-                "agent",
-                "project",
-                &id,
-                "workspace.project.archive_delete",
-                &json!({"project_id":id}),
-                &format!("workspace.project.deleted:{id}"),
-                1,
-            ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-            }
-        tx.commit().await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        cleanup_warnings.push(
-            "Snapshot blob reclamation is deferred: PostgreSQL orphan-blob collection is not yet implemented".to_owned()
-        );
-    } else {
-        let exists = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM projects WHERE id = ?"
-        ).bind(&id).fetch_one(&state.agent_db).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if exists == 0 {
-            return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+                &mut user_tx,&event_id,"user","project_conversations",&id,
+                "user.project_conversations.deleted",&payload,&event_id,chrono::Utc::now().timestamp()
+            ).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            user_tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         }
-        let task = crate::workspace::workspace_writer_task("workspace.project.delete");
-        let ticket = state.agent_writer.submit_delete_project_task(
-            &task, DeleteProjectCommand { project_id: id.clone() }
-        ).await.map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
-        if let Err(delete_error) = ticket.wait().await {
-            match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-                .bind(&id).fetch_one(&state.agent_db).await {
-                Ok(0) => cleanup_warnings.push(format!(
-                    "Agent DB delete task returned an error, but project deletion was verified: {delete_error}"
-                )),
-                Ok(_) if delete_error.starts_with("ACTIVE_PATCH_LOCKS:") => {
-                    let count = delete_error.trim_start_matches("ACTIVE_PATCH_LOCKS:")
-                        .parse::<i64>().unwrap_or(1);
-                    return Err(api_error(StatusCode::CONFLICT, format!(
-                        "Project has {count} active patch operation(s). Wait for them to finish before deleting the project."
-                    )));
-                }
-                Ok(_) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!(
-                    "Agent DB project deletion did not commit; User DB conversations were left unchanged: {delete_error}"
-                ))),
-                Err(verify_error) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!(
-                    "Agent DB deletion outcome could not be verified; User DB conversations were left unchanged: {delete_error}; verification: {verify_error}"
-                ))),
-            }
-        }
-    }
-
-    if postgres_user_writes_enabled() {
-        let pools = state.postgres.as_ref().ok_or_else(|| {
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
-        })?;
-        if let Err(commit_error) = sqlx::query(
-            "DELETE FROM user_domain.conversations WHERE project_id=$1",
-        ).bind(&id).execute(&pools.user).await {
-            let retry = sqlx::query(
-                "DELETE FROM user_domain.conversations WHERE project_id=$1",
-            ).bind(&id).execute(&pools.user).await;
-            if let Err(retry_error) = retry {
-                let remaining: Result<i64, sqlx::Error> = sqlx::query_scalar(
-                    "SELECT COUNT(*)::BIGINT FROM user_domain.conversations WHERE project_id=$1",
+        Err(commit_error)=>{
+            user_tx.rollback().await.ok();
+            let retry_result=async{
+                let mut retry_tx=pools.user.begin().await.map_err(|e|e.to_string())?;
+                let result=sqlx::query("DELETE FROM user_domain.conversations WHERE project_id=$1")
+                    .bind(&id).execute(&mut *retry_tx).await.map_err(|e|e.to_string())?;
+                let event_id=Uuid::new_v4().to_string();
+                let payload=json!({"project_id":id,"deleted_conversations":result.rows_affected(),"retry":true});
+                crate::postgres::pg_enqueue_domain_outbox(
+                    &mut retry_tx,&event_id,"user","project_conversations",&id,
+                    "user.project_conversations.deleted",&payload,&event_id,chrono::Utc::now().timestamp()
+                ).await.map_err(|e|e.to_string())?;
+                retry_tx.commit().await.map_err(|e|e.to_string())
+            }.await;
+            if let Err(retry_error)=retry_result{
+                let remaining:Result<i64,sqlx::Error>=sqlx::query_scalar(
+                    "SELECT COUNT(*)::BIGINT FROM user_domain.conversations WHERE project_id=$1"
                 ).bind(&id).fetch_one(&pools.user).await;
-                match remaining {
-                    Ok(0) => cleanup_warnings.push(format!(
-                        "PostgreSQL User cleanup returned errors, but verification found no remaining project conversations: {commit_error}; {retry_error}"
+                match remaining{
+                    Ok(0)=>cleanup_warnings.push(format!(
+                        "User conversation cleanup reported errors but verification found no remaining rows: {commit_error}; retry: {retry_error}"
                     )),
-                    Ok(count) => return Err(api_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("Project was deleted from Agent DB, but {count} project conversation(s) remain in PostgreSQL User domain: {commit_error}; retry: {retry_error}"),
-                    )),
-                    Err(verify_error) => return Err(api_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("Project was deleted from Agent DB, but PostgreSQL User cleanup could not be verified: {commit_error}; retry: {retry_error}; verification: {verify_error}"),
-                    )),
-                }
-            }
-        }
-    } else {
-        if let Err(commit_error) = state
-            .user_writer
-            .execute(
-                "workspace.delete_project_conversations",
-                vec![crate::sqlite_writer::WriteStatement::new(
-                    "DELETE FROM conversations WHERE project_id = ?",
-                    vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-                )],
-            )
-            .await
-        {
-            // The Agent DB project is already gone. Retry this idempotent User DB
-            // cleanup and verify the final state instead of leaving stale links.
-            match state.user_writer.execute(
-                "workspace.reconcile_project_archive_cleanup",
-                vec![crate::sqlite_writer::WriteStatement::new(
-                    "DELETE FROM conversations WHERE project_id = ?",
-                    vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-                )],
-            ).await {
-                Ok(_) => cleanup_warnings.push(format!(
-                    "User DB conversation cleanup returned an error; fallback cleanup was applied: {commit_error}"
-                )),
-                Err(cleanup_error) => {
-                    let remaining = sqlx::query_scalar::<_, i64>(
-                        "SELECT COUNT(*) FROM conversations WHERE project_id = ?",
-                    ).bind(&id).fetch_one(&state.user_db).await;
-                    match remaining {
-                        Ok(0) => cleanup_warnings.push(format!(
-                            "User DB cleanup returned errors, but verification found no remaining project conversations: {commit_error}; {cleanup_error}"
-                        )),
-                        Ok(count) => return Err(api_error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("Project was deleted from Agent DB, but {count} project conversation(s) remain in User DB. Manual reconciliation is required: {commit_error}; cleanup: {cleanup_error}"),
-                        )),
-                        Err(verify_error) => return Err(api_error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("Project was deleted from Agent DB, but User DB cleanup could not be verified. Manual reconciliation is required: {commit_error}; cleanup: {cleanup_error}; verification: {verify_error}"),
-                        )),
-                    }
+                    Ok(count)=>return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!(
+                        "Agent project was deleted, but {count} User conversation(s) remain: {commit_error}; retry: {retry_error}"
+                    ))),
+                    Err(verify_error)=>return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!(
+                        "Agent project was deleted, but User cleanup could not be verified: {commit_error}; retry: {retry_error}; verification: {verify_error}"
+                    )))
                 }
             }
         }
     }
-
-    // Blob garbage collection is post-commit maintenance. Release the
-    // lifecycle-held storage guard before the collector acquires it itself.
     drop(_storage_guard);
-    let snapshot_pool=state.postgres.as_ref().ok_or_else(||api_error(
-        StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Snapshot repository is unavailable"
-    ))?.agent.clone();
+    let snapshot_pool=pools.agent.clone();
     let reclaimed_blobs=match crate::snapshot::collect_orphaned_blobs_postgres(
         &snapshot_pool,&state.snapshot_storage_lock
     ).await{
         Ok(count)=>count,
-        Err(error)=>{
-            cleanup_warnings.push(format!("PostgreSQL Snapshot Blob cleanup deferred: {error}"));
-            0
-        }
+        Err(error)=>{cleanup_warnings.push(format!("PostgreSQL Snapshot Blob cleanup deferred: {error}"));0}
     };
-    let cleanup_warning = if cleanup_warnings.is_empty() {
-        None
-    } else {
-        Some(cleanup_warnings.join("; "))
-    };
-    Ok(Json(json!({
-        "deleted": true,
-        "id": id,
-        "orphaned_blobs_reclaimed": reclaimed_blobs,
-        "cleanup_warning": cleanup_warning
-    })))
+    let cleanup_warning=if cleanup_warnings.is_empty(){None}else{Some(cleanup_warnings.join("; "))};
+    Ok(Json(json!({"deleted":true,"id":id,"orphaned_blobs_reclaimed":reclaimed_blobs,
+        "cleanup_warning":cleanup_warning,"storage":"postgresql"})))
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaveConversationCommand {
     pub id: String,
