@@ -369,9 +369,10 @@ pub(crate) struct AgentExecutionSpanStart {
 }
 
 pub async fn start_agent_execution_span_queued(
-    writer: crate::sqlite_writer::SqliteWriteQueue,
-    request: AgentExecutionSpanStart,
-) -> Result<String, String> {
+    writer:crate::sqlite_writer::SqliteWriteQueue,
+    postgres:Option<&sqlx::PgPool>,
+    request:AgentExecutionSpanStart,
+)->Result<String,String>{
     let AgentExecutionSpanStart {
         project_id,
         task_id,
@@ -392,8 +393,14 @@ pub async fn start_agent_execution_span_queued(
     {
         return Err("Invalid Agent execution span identity".into());
     }
-    let span_id = Uuid::new_v4().to_string();
-    let now = now_unix();
+    let span_id=Uuid::new_v4().to_string();
+    let now=now_unix();
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
+        let pool=postgres.ok_or_else(||"PostgreSQL Agent Execution Span repository is unavailable".to_owned())?;
+        let inserted=crate::postgres::pg_start_agent_execution_span(pool,&span_id,&project_id,&task_id,&dispatch_id,
+            agent_run_id.as_deref(),&span_kind,&agent_role,&lease_owner,lease_epoch,now_unix_ms()).await?;
+        return if inserted{Ok(span_id)}else{Err("Dispatch lease changed or expired before Agent span creation".into())};
+    }
     writer
         .execute(
             "engineering.agent_span.start",
@@ -453,8 +460,9 @@ pub async fn start_agent_execution_span_queued(
 }
 
 pub async fn finish_agent_execution_span_queued(
-    writer: crate::sqlite_writer::SqliteWriteQueue,
-    span_id: String,
+    writer:crate::sqlite_writer::SqliteWriteQueue,
+    postgres:Option<&sqlx::PgPool>,
+    span_id:String,
     dispatch_id: String,
     lease_owner: String,
     lease_epoch: i64,
@@ -467,7 +475,12 @@ pub async fn finish_agent_execution_span_queued(
     ) {
         return Err("Invalid Agent execution span terminal status".into());
     }
-    let now = now_unix_ms();
+    let now=now_unix_ms();
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
+        let pool=postgres.ok_or_else(||"PostgreSQL Agent Execution Span repository is unavailable".to_owned())?;
+        return crate::postgres::pg_finish_agent_execution_span(pool,&span_id,&dispatch_id,&lease_owner,lease_epoch,
+            &status,failure_stage.as_deref(),now).await;
+    }
     let result = writer
         .execute(
             "engineering.agent_span.finish",
@@ -527,6 +540,7 @@ pub async fn start_agent_execution_span(
         .map_err(|error| error.to_string())?;
     let result = start_agent_execution_span_queued(
         writer.clone(),
+        None,
         AgentExecutionSpanStart {
             project_id,
             task_id,
@@ -564,6 +578,7 @@ pub async fn finish_agent_execution_span(
         .map_err(|error| error.to_string())?;
     let result = finish_agent_execution_span_queued(
         writer.clone(),
+        None,
         span_id,
         dispatch_id,
         lease_owner,
