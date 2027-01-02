@@ -63,14 +63,14 @@ const PRODUCER_EVIDENCE_MAX_FILE_BYTES: u64 = 1024 * 1024;
 const PRODUCER_EVIDENCE_MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 
 async fn attest_producer_evidence_refs(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     project_id: &str,
     run_id: &str,
     task_id: &str,
     producer_role: &str,
     mut references: Value,
 ) -> Value {
-    let root_row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
+    let root_row = sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1")
         .bind(project_id)
         .fetch_optional(pool)
         .await
@@ -452,205 +452,74 @@ pub async fn send_message(
         || input.lease_owner.len() > 256
         || input.lease_epoch < 1
     {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Invalid task or dispatch lease identity",
-        ));
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid task or dispatch lease identity"));
     }
-    if !valid_role(&input.sender_role) || !valid_role(&input.recipient_role) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Unsupported sender or recipient role",
-        ));
+    if !valid_role(&input.sender_role)||!valid_role(&input.recipient_role) {
+        return Err(err(StatusCode::BAD_REQUEST,"Unsupported sender or recipient role"));
     }
-    if !matches!(
-        input.message_type.as_str(),
-        "task" | "result" | "evidence" | "status" | "delegation"
-    ) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Unsupported Agent message type",
-        ));
+    if !matches!(input.message_type.as_str(),"task"|"result"|"evidence"|"status"|"delegation") {
+        return Err(err(StatusCode::BAD_REQUEST,"Unsupported Agent message type"));
     }
-    if input.body.len() > 64 * 1024 {
-        return Err(err(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Agent message body exceeds 64 KiB",
-        ));
+    if input.body.len()>64*1024 {
+        return Err(err(StatusCode::PAYLOAD_TOO_LARGE,"Agent message body exceeds 64 KiB"));
     }
-    let mut normalized_refs = normalize_evidence_refs(input.evidence_refs.clone())
-        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
+    let postgres=state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent repository is unavailable"))?;
+    let mut normalized_refs=normalize_evidence_refs(input.evidence_refs.clone())
+        .map_err(|error|err(StatusCode::BAD_REQUEST,error))?;
     deduplicate_evidence_refs(&mut normalized_refs)
-        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
-    let producer_evidence_refs = attest_producer_evidence_refs(
-        &state.agent_db,
-        &project_id,
-        &run_id,
-        &input.task_id,
-        &input.sender_role,
-        normalized_refs,
-    )
-    .await;
-    let evidence_attested_count = producer_evidence_refs.as_array().map_or(0, |items| {
-        items
-            .iter()
-            .filter(|item| {
-                item.pointer("/producer_attestation/status")
-                    .and_then(Value::as_str)
-                    == Some("verified")
-            })
-            .count()
+        .map_err(|error|err(StatusCode::BAD_REQUEST,error))?;
+    let producer_evidence_refs=attest_producer_evidence_refs(
+        &postgres.agent,&project_id,&run_id,&input.task_id,&input.sender_role,normalized_refs
+    ).await;
+    let evidence_attested_count=producer_evidence_refs.as_array().map_or(0,|items|{
+        items.iter().filter(|item|{
+            item.pointer("/producer_attestation/status").and_then(Value::as_str)==Some("verified")
+        }).count()
     });
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    }) {
-        if let Some(postgres) = state.postgres.as_ref() {
-            let message_id = Uuid::new_v4().to_string();
-            let created = now_unix();
-            let mapped_type = match input.message_type.as_str() {
-                "task" => "request",
-                "result" => "response",
-                "evidence" => "finding",
-                "status" => "status",
-                "delegation" => "handoff",
-                _ => "status",
-            };
-            let refs = producer_evidence_refs.clone();
-            let message = crate::postgres::PgAgentInterMessage {
-                id: message_id.clone(),
-                project_id: project_id.clone(),
-                run_id: run_id.clone(),
-                task_id: input.task_id.clone(),
-                dispatch_id: input.dispatch_id.clone(),
-                lease_epoch: input.lease_epoch,
-                sequence: 0,
-                sender_role: input.sender_role.clone(),
-                recipient_role: input.recipient_role.clone(),
-                message_type: mapped_type.into(),
-                body: input.body.clone(),
-                evidence_refs_json: refs.clone(),
-                created_at_unix: created,
-            };
-            let mut attestations = Vec::new();
-            if let Some(items) = refs.as_array() {
-                for item in items {
-                    let Some(a) = item.get("producer_attestation") else {
-                        continue;
-                    };
-                    if a.get("status").and_then(Value::as_str) != Some("verified") {
-                        continue;
-                    }
-                    attestations.push(crate::postgres::PgAgentEvidenceAttestation {
-                        attestation_id: a
-                            .get("attestation_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        message_id: message_id.clone(),
-                        project_id: project_id.clone(),
-                        run_id: run_id.clone(),
-                        task_id: input.task_id.clone(),
-                        producer_role: input.sender_role.clone(),
-                        artifact_locator: item
-                            .get("locator")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        sha256: a
-                            .get("sha256")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        byte_length: a.get("byte_length").and_then(Value::as_i64).unwrap_or(0),
-                        verified_at_unix: a
-                            .get("verified_at_unix")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(created),
-                    });
-                }
-            }
-            let sequence = crate::postgres::pg_publish_agent_inter_message(
-                &postgres.agent,
-                &message,
-                &input.lease_owner,
-                &attestations,
-            )
-            .await
-            .map_err(|error| {
-                if error.contains("MESSAGE_LEASE_CONFLICT") {
-                    err(StatusCode::CONFLICT, error)
-                } else {
-                    err(StatusCode::INTERNAL_SERVER_ERROR, error)
-                }
-            })?;
-            return Ok(Json(json!({
-                "id":message_id,"project_id":project_id,"run_id":run_id,
-                "task_id":input.task_id,"sequence":sequence,
-                "evidence_attested_count":attestations.len(),
-                "append_only":true,"lease_fenced":true,"storage":"postgresql"
-            })));
-        } else {
-            return Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Agent writes are enabled but PostgreSQL is not configured"));
+    let message_id=Uuid::new_v4().to_string();
+    let created=now_unix();
+    let mapped_type=match input.message_type.as_str() {
+        "task"=>"request","result"=>"response","evidence"=>"finding",
+        "status"=>"status","delegation"=>"handoff",_=>"status"
+    };
+    let refs=producer_evidence_refs;
+    let message=crate::postgres::PgAgentInterMessage {
+        id:message_id.clone(),project_id:project_id.clone(),run_id:run_id.clone(),
+        task_id:input.task_id.clone(),dispatch_id:input.dispatch_id.clone(),
+        lease_epoch:input.lease_epoch,sequence:0,sender_role:input.sender_role.clone(),
+        recipient_role:input.recipient_role.clone(),message_type:mapped_type.into(),
+        body:input.body.clone(),evidence_refs_json:refs.clone(),created_at_unix:created
+    };
+    let mut attestations=Vec::new();
+    if let Some(items)=refs.as_array() {
+        for item in items {
+            let Some(a)=item.get("producer_attestation") else { continue; };
+            if a.get("status").and_then(Value::as_str)!=Some("verified") { continue; }
+            attestations.push(crate::postgres::PgAgentEvidenceAttestation {
+                attestation_id:a.get("attestation_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                message_id:message_id.clone(),project_id:project_id.clone(),run_id:run_id.clone(),
+                task_id:input.task_id.clone(),producer_role:input.sender_role.clone(),
+                artifact_locator:item.get("locator").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                sha256:a.get("sha256").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                byte_length:a.get("byte_length").and_then(Value::as_i64).unwrap_or(0),
+                verified_at_unix:a.get("verified_at_unix").and_then(Value::as_i64).unwrap_or(created)
+            });
         }
     }
-    let command = MessagePublishCommand {
-        project_id,
-        run_id,
-        input,
-        producer_evidence_refs,
-        evidence_attested_count,
-    };
-    let task_id = Uuid::new_v4().to_string();
-    let created_at_unix_ms = now_unix().saturating_mul(1000).max(1);
-    let task = crate::task_protocol::TaskEnvelope {
-        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
-        task_id: task_id.clone(),
-        correlation_id: task_id,
-        requester_id: "backend.agent_message_bus".into(),
-        target_id: "sqlite_writer.agent".into(),
-        task_type: "sqlite_writer".into(),
-        operation: "agent_message.publish".into(),
-        payload: None,
-        payload_ref: None,
-        status: crate::task_protocol::TaskStatus::Pending,
-        created_at_unix_ms,
-        deadline_at_unix_ms: created_at_unix_ms.saturating_add(30_000),
-        attempt: 1,
-        max_attempts: 3,
-        lease_owner: None,
-        lease_expires_at_unix_ms: None,
-        error: None,
-        cancel_requested_at_unix_ms: None,
-        acknowledged_at_unix_ms: None,
-    };
-    let ticket = state
-        .agent_writer
-        .submit_agent_message_publish_task(&task, command)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket.wait().await.map_err(|error| {
-        if error.contains("MESSAGE_DISPATCH_NOT_FOUND:") {
-            err(StatusCode::NOT_FOUND, error)
-        } else if error.contains("MESSAGE_FORBIDDEN:") {
-            err(StatusCode::FORBIDDEN, error)
-        } else if error.contains("MESSAGE_LEASE_CONFLICT:") {
-            err(StatusCode::CONFLICT, error)
-        } else {
-            err(StatusCode::INTERNAL_SERVER_ERROR, error)
-        }
+    let sequence=crate::postgres::pg_publish_agent_inter_message(
+        &postgres.agent,&message,&input.lease_owner,&attestations
+    ).await.map_err(|error|{
+        if error.contains("MESSAGE_LEASE_CONFLICT") { err(StatusCode::CONFLICT,error) }
+        else if error.contains("MESSAGE_DISPATCH_NOT_FOUND") { err(StatusCode::NOT_FOUND,error) }
+        else { err(StatusCode::INTERNAL_SERVER_ERROR,error) }
     })?;
-    let payload = result.returned_text.as_deref().ok_or_else(|| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Agent message Writer result is missing",
-        )
-    })?;
-    let value = serde_json::from_str::<Value>(payload)
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(value))
+    Ok(Json(json!({
+        "id":message_id,"project_id":project_id,"run_id":run_id,
+        "task_id":input.task_id,"sequence":sequence,
+        "evidence_attested_count":evidence_attested_count,
+        "append_only":true,"lease_fenced":true,"storage":"postgresql"
+    })))
 }
 
 #[derive(Clone, Deserialize)]
@@ -686,115 +555,49 @@ fn validate_list_cursor(query: &ListQuery) -> Result<(), &'static str> {
 
 pub async fn list_messages(
     State(state): State<Arc<AppState>>,
-    Path((project_id, run_id)): Path<(String, String)>,
+    Path((project_id,run_id)): Path<(String,String)>,
     headers: HeaderMap,
     Query(query): Query<ListQuery>,
 ) -> ApiResult {
     authorize(&headers)?;
-    validate_list_cursor(&query).map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
-    let limit = query.limit.unwrap_or(100).clamp(1, 200);
-    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v| {
-        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    });
-    if postgres_agent_writes {
-        let Some(postgres) = state.postgres.as_ref() else {
-            return Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Agent reads are enabled but PostgreSQL is not configured"));
-        };
-        let Some(task_id) = query.task_id.as_deref() else {
-            return Err(err(StatusCode::BAD_REQUEST, "PostgreSQL Agent message listing requires task_id and an after_sequence cursor"));
-        };
-        let run_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)",
-        )
-        .bind(&run_id)
-        .bind(&project_id)
-        .fetch_one(&postgres.agent)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if !run_exists {
-            return Err(err(StatusCode::NOT_FOUND, "Agent Run not found"));
-        }
-        let rows = crate::postgres::pg_list_agent_inter_messages(
-            &postgres.agent, &project_id, &run_id, task_id,
-            query.after_sequence.unwrap_or(0), limit + 1,
-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let page_len = rows.len().min(limit as usize);
-        let has_more = rows.len() > page_len;
-        let next_cursor = rows.get(page_len.saturating_sub(1)).filter(|_| page_len > 0)
-            .map(|row| json!({"after_sequence":row.sequence}));
-        let messages: Vec<Value> = rows.into_iter().take(page_len).map(|row| json!({
-            "id":row.id,"task_id":row.task_id,"sequence":row.sequence,
-            "sender_role":row.sender_role,"recipient_role":row.recipient_role,
-            "message_type":row.message_type,"body":row.body,
-            "evidence_refs":row.evidence_refs_json,"dispatch_id":row.dispatch_id,
-            "lease_epoch":row.lease_epoch,"created_at_unix":row.created_at_unix
-        })).collect();
-        return Ok(Json(json!({
-            "project_id":project_id,"run_id":run_id,"messages":messages,
-            "has_more":has_more,"next_cursor":next_cursor,
-            "append_only":true,"sequence_scope":"per_run_and_task",
-            "lease_fenced":true,"storage":"postgresql"
-        })));
+    validate_list_cursor(&query).map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
+    let limit=query.limit.unwrap_or(100).clamp(1,200);
+    let Some(task_id)=query.task_id.as_deref() else {
+        return Err(err(StatusCode::BAD_REQUEST,
+            "PostgreSQL Agent message listing requires task_id; global rowid cursors are not supported"));
+    };
+    if query.after_rowid.is_some() {
+        return Err(err(StatusCode::BAD_REQUEST,
+            "after_rowid is a legacy SQLite cursor; use after_sequence with task_id"));
     }
-
-    let run_exists: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM agent_runs WHERE id=? AND project_id=?")
-            .bind(&run_id)
-            .bind(&project_id)
-            .fetch_optional(&state.agent_db)
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if run_exists.is_none() {
-        return Err(err(StatusCode::NOT_FOUND, "Agent Run not found"));
-    }
-    let rows = if let Some(task_id) = query.task_id.as_deref() {
-        sqlx::query(
-            "SELECT id,task_id,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,dispatch_id,lease_epoch,created_at_unix
-             FROM agent_inter_messages WHERE project_id=? AND run_id=? AND task_id=? AND sequence>?
-             ORDER BY sequence ASC LIMIT ?"
-        ).bind(&project_id).bind(&run_id).bind(task_id)
-         .bind(query.after_sequence.unwrap_or(0)).bind(limit + 1)
-         .fetch_all(&state.agent_db).await
-    } else {
-        sqlx::query(
-            "SELECT rowid AS global_rowid,id,task_id,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,dispatch_id,lease_epoch,created_at_unix
-             FROM agent_inter_messages
-             WHERE project_id=? AND run_id=? AND (? IS NULL OR rowid>?)
-             ORDER BY rowid ASC LIMIT ?"
-        ).bind(&project_id).bind(&run_id)
-         .bind(query.after_rowid).bind(query.after_rowid).bind(limit + 1)
-         .fetch_all(&state.agent_db).await
-    }.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let page_len = rows.len().min(limit as usize);
-    let has_more = rows.len() > page_len;
-    let next_cursor = rows
-        .get(page_len.saturating_sub(1))
-        .filter(|_| page_len > 0)
-        .map(|row| {
-            if query.task_id.is_some() {
-                json!({"after_sequence":row.get::<i64,_>("sequence")})
-            } else {
-                json!({"after_rowid":row.get::<i64,_>("global_rowid")})
-            }
-        });
-    let rows = rows.into_iter().take(page_len).collect::<Vec<_>>();
-    let messages: Vec<Value> = rows.into_iter().map(|row| {
-        let encoded: String = row.get("evidence_refs_json");
-        json!({
-            "id":row.get::<String,_>("id"),"task_id":row.get::<String,_>("task_id"),
-            "sequence":row.get::<i64,_>("sequence"),"sender_role":row.get::<String,_>("sender_role"),
-            "recipient_role":row.get::<String,_>("recipient_role"),"message_type":row.get::<String,_>("message_type"),
-            "body":row.get::<String,_>("body"),
-            "evidence_refs":serde_json::from_str::<Value>(&encoded).unwrap_or(json!([])),
-            "dispatch_id":row.get::<String,_>("dispatch_id"),"lease_epoch":row.get::<i64,_>("lease_epoch"),
-            "created_at_unix":row.get::<i64,_>("created_at_unix")
-        })
-    }).collect();
-    Ok(Json(
-        json!({"project_id":project_id,"run_id":run_id,"messages":messages,
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent repository is unavailable"))?
+        .agent;
+    let run_exists:bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)"
+    ).bind(&run_id).bind(&project_id).fetch_one(pool).await
+      .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if !run_exists { return Err(err(StatusCode::NOT_FOUND,"Agent Run not found")); }
+    let rows=crate::postgres::pg_list_agent_inter_messages(
+        pool,&project_id,&run_id,task_id,query.after_sequence.unwrap_or(0),limit+1
+    ).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let page_len=rows.len().min(limit as usize);
+    let has_more=rows.len()>page_len;
+    let next_cursor=rows.get(page_len.saturating_sub(1)).filter(|_|page_len>0)
+        .map(|row|json!({"after_sequence":row.sequence}));
+    let messages:Vec<Value>=rows.into_iter().take(page_len).map(|row|json!({
+        "id":row.id,"task_id":row.task_id,"sequence":row.sequence,
+        "sender_role":row.sender_role,"recipient_role":row.recipient_role,
+        "message_type":row.message_type,"body":row.body,
+        "evidence_refs":row.evidence_refs_json,"dispatch_id":row.dispatch_id,
+        "lease_epoch":row.lease_epoch,"created_at_unix":row.created_at_unix
+    })).collect();
+    Ok(Json(json!({
+        "project_id":project_id,"run_id":run_id,"messages":messages,
         "has_more":has_more,"next_cursor":next_cursor,
-        "append_only":true,"sequence_scope":"per_run_and_task","lease_fenced":true}),
-    ))
+        "append_only":true,"sequence_scope":"per_run_and_task",
+        "lease_fenced":true,"storage":"postgresql"
+    })))
 }
 
 #[cfg(test)]
