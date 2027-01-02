@@ -5041,6 +5041,25 @@ async fn list_knowledge_artifact_evaluations(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(artifact_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if postgres_knowledge_writes_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+        ))?.knowledge;
+        let rows=sqlx::query(
+            "SELECT id,report_json,created_at_unix FROM knowledge.acquisition_evaluations
+             WHERE artifact_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 100"
+        ).bind(&artifact_id).fetch_all(pool).await.map_err(|error|(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Acquisition evaluation history could not be loaded","details":error.to_string()}))
+        ))?;
+        let evaluations:Vec<Value>=rows.into_iter().map(|row|json!({
+            "evaluation_id":sqlx::Row::get::<String,_>(&row,"id"),
+            "report":sqlx::Row::get::<Value,_>(&row,"report_json"),
+            "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
+        })).collect();
+        return Ok(Json(json!({"artifact_id":artifact_id,"evaluations":evaluations,"storage":"postgresql"})));
+    }
     let rows = sqlx::query(
         "SELECT id, report_json, created_at_unix
          FROM knowledge_acquisition_evaluations
