@@ -4444,7 +4444,10 @@ pub async fn pg_append_agent_round_two_actions(pool:&PgPool,project_id:&str,run_
     if state!="completed" || round.len() as i64!=expected{return Err("Second-round actions must be fully checkpointed before adding repair actions".into());}
     round.extend(additions.iter().cloned());
     if round.len()>12 || all_actions.as_array().map(Vec::len).unwrap_or(usize::MAX)>12{return Err("Extended Agent action plan exceeds the total action budget".into());}
-    let combined_all=all_actions.clone();
+    let mut combined_all=all_actions.clone();
+    let all=combined_all.as_array_mut().ok_or_else(||"Combined Agent action plan is malformed".to_owned())?;
+    all.extend(additions.iter().cloned());
+    if all.len()>12{return Err("Extended Agent action plan exceeds the total action budget".into());}
     let updated=sqlx::query("UPDATE agent.agent_runs SET actions_json=$3,tool_feedback_text=$4,updated_at_unix=$5 WHERE id=$1 AND project_id=$2 AND status='running'")
         .bind(run_id).bind(project_id).bind(&combined_all).bind(tool_feedback).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     if updated.rows_affected()!=1{return Err("Agent Run stopped accepting additional repair actions".into());}
