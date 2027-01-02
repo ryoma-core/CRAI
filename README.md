@@ -214,7 +214,7 @@ Legacy index inspection and cleanup are separate operator-controlled maintenance
 
 - `CRAI_REASONING_RUNTIME_URL`이 Primary와 다른 Runtime Origin을 가리킬 때만 Korean Query Translation을 실행합니다. 전용 Runtime이 없으면 Primary 추론 부하를 늘리지 않고 번역 Fallback을 건너뜁니다. 필요하면 `CRAI_REASONING_MODEL`로 해당 Runtime의 Model ID를 지정하세요.
 
-Backend 시작 로그의 `CRAI Retrieval configuration`과 각 Retrieval Run의 `retrieval_configuration`, `channel_metrics`, `fallback_reasons`를 함께 확인하세요. `retrieval_channel_hits=0`만으로 SQLite Writer 장애를 판정하지 마세요. 실제 채널 실행 여부와 Fallback 사유를 먼저 확인해야 합니다.
+Backend 시작 로그의 `CRAI Retrieval configuration`과 각 Retrieval Run의 `retrieval_configuration`, `channel_metrics`, `fallback_reasons`를 함께 확인하세요. `retrieval_channel_hits=0`만으로 PostgreSQL 저장소 장애를 판정하지 마세요. 실제 채널 실행 여부와 Fallback 사유를 먼저 확인해야 합니다. 운영 도메인 경로에 SQLite Writer가 남아 있다면 Architecture Constitution 위반으로 조사하세요.
 
 Reviewer와 Tester는 단순히 서로 다른 Port를 설정하는 것만으로 독립성이 확보되지 않습니다. 각 Runtime이 실제로 응답하고, Primary 및 서로 간의 Model ID와 Model File SHA-256이 모두 구분되어야 합니다. 독립 모델 파일이 준비되지 않은 상태에서는 검증을 성공으로 표시하지 않고 unavailable 상태로 유지합니다. 현재 워크스테이션에서 8083/8084가 응답하지 않는다면 Reviewer/Tester 검증은 아직 구성되지 않은 것입니다.
 
