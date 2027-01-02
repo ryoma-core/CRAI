@@ -255,3 +255,12 @@ Dead-letter event requeue operations now write to `runtime.domain_outbox_recover
 ### Atomic reviewed cutover inventory refresh
 
 Refreshing `runtime.domain_cutover_requirements` is now performed in one PostgreSQL transaction across all domains discovered from current-fingerprint reviewed mappings. Before writing any requirement row, the operation locks each existing `runtime.domain_migration_state` row with `FOR UPDATE` and refuses domains already frozen or cut over. This prevents a partial inventory refresh when a later domain is protected, and serializes the refresh against concurrent freeze transitions. A failed validation or write rolls back the entire refresh; it does not change write routing or approve cutover.
+
+
+### Freeze and cutover approval parity gates
+
+Domain checksum rows are now immutable per source revision: a checksum update must advance the revision, and checksum writes are fenced by a lock on the corresponding `runtime.domain_migration_state` row. Once a domain is frozen or cut over, checksum writes are rejected.
+
+The freeze operation locks the domain state row and rechecks the exact configured table set, row counts, per-table digests, source/import revision, and aggregate source/target digest before changing the state to `frozen`. Missing, extra, stale, or mismatched checksum rows block the freeze.
+
+Cutover approval repeats the frozen-state and exact table-set checks under the same domain-state lock. The requested rollback window must be at least the configured `minimum_rollback_seconds` and remain within the supported 1-hour to 30-day range. These checks do not automatically initiate a freeze or cutover; the existing explicit operator action is still required.
