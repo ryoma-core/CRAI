@@ -3968,6 +3968,10 @@ pub async fn pg_compare_reviewed_mapped_domain(
          FROM runtime.migration_table_runs r
          JOIN runtime.sqlite_table_contract_reviews review
            ON review.source_database=r.source_database AND review.table_name=r.source_table
+         JOIN runtime.sqlite_source_catalog catalog
+           ON catalog.source_database=r.source_database
+          AND catalog.table_name=r.source_table
+          AND catalog.schema_fingerprint=r.source_fingerprint
          WHERE r.source_database=$1 AND r.import_mode IN ('copy','rebuild')
            AND review.ownership_status='reviewed'
          ORDER BY r.target_schema,r.target_table"
