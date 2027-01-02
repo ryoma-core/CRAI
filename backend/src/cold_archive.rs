@@ -1351,18 +1351,30 @@ async fn archive_one_conversation_postgres(
         return Err("Conversation ownership changed before archive commit".into());
     };
     let current_updated_at: String = locked.try_get("updated_at").map_err(|e| e.to_string())?;
-    let current_messages: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::BIGINT FROM user_domain.messages WHERE conversation_id=$1",
-    ).bind(&conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    let current_message_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM user_domain.messages WHERE conversation_id=$1 ORDER BY sequence_no,id",
+    ).bind(&conversation_id).fetch_all(&mut *tx).await.map_err(|e| e.to_string())?;
+    let mut expected_message_ids = message_ids.clone();
+    expected_message_ids.sort();
+    let mut actual_message_ids = current_message_ids.clone();
+    actual_message_ids.sort();
     let current_attachments: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM user_domain.attachments a \
          JOIN user_domain.messages m ON m.id=a.message_id WHERE m.conversation_id=$1",
     ).bind(&conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
-    if current_updated_at != original_updated_at || current_messages != messages.len() as i64
-        || current_attachments != 0 {
+    let active_linked_at_commit: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM evidence.query_executions \
+         WHERE message_id=ANY($1) AND status NOT IN ('answered','failed','interrupted')",
+    ).bind(&message_ids).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    let active_global_at_commit: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM evidence.query_executions \
+         WHERE status IN ('planned','retrieved') AND lease_expires_at>now()",
+    ).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    if current_updated_at != original_updated_at || actual_message_ids != expected_message_ids
+        || current_attachments != 0 || active_linked_at_commit > 0 || active_global_at_commit > 0 {
         tx.rollback().await.map_err(|e| e.to_string())?;
         let _ = fs::remove_file(&final_path);
-        return Err("Conversation changed while its archive was being prepared; retry later".into());
+        return Err("Conversation or execution state changed while its archive was being prepared; retry later".into());
     }
 
     sqlx::query(
