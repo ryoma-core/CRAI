@@ -470,11 +470,23 @@ pub async fn pg_ack_domain_outbox(
             return Ok(false);
         }
     }
-    sqlx::query(
-        "INSERT INTO runtime.domain_outbox_deliveries(event_id,consumer,result_digest)
-         VALUES($1,$2,$3) ON CONFLICT(event_id,consumer) DO NOTHING"
-    ).bind(event_id).bind(consumer).bind(result_digest)
-      .execute(&mut *tx).await?;
+    let prior_digest: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT result_digest FROM runtime.domain_outbox_deliveries
+         WHERE event_id=$1 AND consumer=$2 FOR UPDATE"
+    ).bind(event_id).fetch_optional(&mut *tx).await?;
+    if let Some(prior_digest) = prior_digest {
+        if prior_digest.as_deref() != result_digest {
+            return Err(sqlx::Error::Protocol(
+                "Outbox consumer replay produced a different result digest".into()
+            ));
+        }
+    } else {
+        sqlx::query(
+            "INSERT INTO runtime.domain_outbox_deliveries(event_id,consumer,result_digest)
+             VALUES($1,$2,$3)"
+        ).bind(event_id).bind(consumer).bind(result_digest)
+          .execute(&mut *tx).await?;
+    }
     let delivered: i64 = if required > 0 {
         sqlx::query_scalar(
             "SELECT COUNT(*) FROM runtime.domain_outbox_deliveries delivery
