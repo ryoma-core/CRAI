@@ -1172,9 +1172,9 @@ pub(crate) async fn recover_orphan_files_postgres(
             "SELECT EXISTS(SELECT 1 FROM user_domain.conversations WHERE id=$1)",
         ).bind(&conversation_id).fetch_one(pool).await.map_err(|e| e.to_string())?;
         if live {
-            // The file was published before its catalog transaction committed.
-            // The live conversation remains authoritative, so discard only this unreferenced file.
-            fs::remove_file(entry.path()).map_err(|e| format!("Unable to remove uncommitted archive orphan {name}: {e}"))?;
+            // The file may still be referenced by the legacy SQLite catalog while
+            // User-domain import is incomplete. Never delete it during cutover.
+            // A later reviewed import can attach the catalog row safely.
             continue;
         }
 
