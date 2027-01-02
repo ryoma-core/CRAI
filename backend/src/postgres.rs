@@ -5492,7 +5492,7 @@ pub async fn import_user_domain_from_sqlite(
                 r#"INSERT INTO user_domain.conversations
                    (id,project_id,title,is_archived,created_at,updated_at)
                    VALUES ($1,$2,$3,$4,$5::timestamptz,$6::timestamptz)
-                   ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title,
+                   ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title,created_at=EXCLUDED.created_at,
                      is_archived=EXCLUDED.is_archived,updated_at=EXCLUDED.updated_at
                    WHERE user_domain.conversations.project_id
                      IS NOT DISTINCT FROM EXCLUDED.project_id"#,
@@ -5557,7 +5557,7 @@ pub async fn import_user_domain_from_sqlite(
                    VALUES ($1,$2,$3,$4,$5,$6::timestamptz,$7)
                    ON CONFLICT (id) DO UPDATE SET role=EXCLUDED.role,
                      content=EXCLUDED.content,evidence_envelope_json=EXCLUDED.evidence_envelope_json,
-                     sequence_no=EXCLUDED.sequence_no
+                     created_at=EXCLUDED.created_at,sequence_no=EXCLUDED.sequence_no
                    WHERE user_domain.messages.conversation_id=EXCLUDED.conversation_id"#,
             ).bind(id).bind(conversation).bind(role).bind(content).bind(envelope)
              .bind(created).bind(sequence_no).execute(&mut *tx).await.map_err(|error| error.to_string())?;
@@ -5602,7 +5602,7 @@ pub async fn import_user_domain_from_sqlite(
                    (id,message_id,filename,file_path,mime_type,created_at)
                    VALUES ($1,$2,$3,$4,$5,$6::timestamptz)
                    ON CONFLICT (id) DO UPDATE SET filename=EXCLUDED.filename,
-                     file_path=EXCLUDED.file_path,mime_type=EXCLUDED.mime_type
+                     file_path=EXCLUDED.file_path,mime_type=EXCLUDED.mime_type,created_at=EXCLUDED.created_at
                    WHERE user_domain.attachments.message_id=EXCLUDED.message_id"#,
             )
             .bind(id)
@@ -5656,7 +5656,7 @@ pub async fn import_user_domain_from_sqlite(
                      ON CONFLICT(id) DO UPDATE SET format_version=EXCLUDED.format_version,codec=EXCLUDED.codec, \
                      archive_sha256=EXCLUDED.archive_sha256,payload_sha256=EXCLUDED.payload_sha256, \
                      compressed_size_bytes=EXCLUDED.compressed_size_bytes,uncompressed_size_bytes=EXCLUDED.uncompressed_size_bytes, \
-                     record_count=EXCLUDED.record_count,status=EXCLUDED.status \
+                     record_count=EXCLUDED.record_count,status=EXCLUDED.status,created_at=EXCLUDED.created_at \
                      WHERE user_domain.cold_archives.relative_path=EXCLUDED.relative_path",
                 ).bind(id).bind(format_version).bind(codec).bind(relative_path).bind(archive_sha256)
                  .bind(payload_sha256).bind(compressed_size).bind(uncompressed_size).bind(record_count)
@@ -5689,7 +5689,7 @@ pub async fn import_user_domain_from_sqlite(
                      (archive_id,conversation_id,title,created_at,updated_at,message_count,restored_at,is_archived) \
                      VALUES($1,$2,$3,$4,$5,$6,$7::timestamptz,$8) \
                      ON CONFLICT(archive_id,conversation_id) DO UPDATE SET title=EXCLUDED.title, \
-                     updated_at=EXCLUDED.updated_at,message_count=EXCLUDED.message_count, \
+                     created_at=EXCLUDED.created_at,updated_at=EXCLUDED.updated_at,message_count=EXCLUDED.message_count, \
                      restored_at=EXCLUDED.restored_at,is_archived=EXCLUDED.is_archived \
                      WHERE user_domain.cold_archive_conversations.conversation_id=EXCLUDED.conversation_id",
                 ).bind(archive_id).bind(conversation_id).bind(title).bind(created_at).bind(updated_at)
