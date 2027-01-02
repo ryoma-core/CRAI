@@ -124,7 +124,7 @@ pub fn build_artifact(
             embedding_model_id: embedding_model_id.into(),
             dimensions,
             vector_count,
-            source_embedding_sha256: String::new(),
+            source_embedding_sha256: source_hash.clone(),
             graph_sha256: String::new(),
             data_sha256: String::new(),
             parameters,
@@ -154,7 +154,7 @@ pub fn build_artifact(
         embedding_model_id: embedding_model_id.into(),
         dimensions,
         vector_count,
-        source_embedding_sha256: String::new(),
+        source_embedding_sha256: current_hash.clone(),
         build_duration_ms: started.elapsed().as_millis(),
     })
 }
@@ -461,7 +461,7 @@ pub fn build_incremental_artifact(
             embedding_model_id: embedding_model_id.into(),
             dimensions: current_dimensions,
             vector_count: current_count,
-            source_embedding_sha256: String::new(),
+            source_embedding_sha256: source_hash,
             graph_sha256: String::new(),
             data_sha256: String::new(),
             parameters,
@@ -491,7 +491,7 @@ pub fn build_incremental_artifact(
         embedding_model_id: embedding_model_id.into(),
         dimensions: current_dimensions,
         vector_count: current_count,
-        source_embedding_sha256: String::new(),
+        source_embedding_sha256: current_hash,
         build_duration_ms: started.elapsed().as_millis(),
     })
 }
