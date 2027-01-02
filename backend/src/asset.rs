@@ -3944,37 +3944,46 @@ pub async fn report_asset_job_result_postgres(
         "result": result,
         "followup_job": followup_job
     });
-    sqlx::query(
-        "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
-         VALUES($1,'asset_job',$2,$3,$4::jsonb,to_timestamp($5),to_timestamp($5))
-         ON CONFLICT(event_id) DO NOTHING",
+    let mut payload = payload;
+    payload["project_id"] = json!(project_id);
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_job",
+        &command.job_id,
+        &format!("asset.job.{status}"),
+        &payload,
+        &event_id,
+        now(),
     )
-    .bind(event_id)
-    .bind(&command.job_id)
-    .bind(format!("asset.job.{status}"))
-    .bind(payload.to_string())
-    .bind(now())
-    .execute(&mut *tx)
     .await
-    .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+    .map_err(|e| format!("ASSET_JOB_RESULT_OUTBOX_ERROR: {e}"))?;
     if let Some(followup) = followup_job.as_ref() {
         let followup_event_id = format!(
             "asset-job-rework:{}:{}",
             command.job_id,
             followup.get("id").and_then(Value::as_str).unwrap_or("blocked")
         );
-        sqlx::query(
-            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
-             VALUES($1,'asset_job',$2,'asset.job.rework_requested',$3::jsonb,to_timestamp($4),to_timestamp($4))
-             ON CONFLICT(event_id) DO NOTHING",
+        let followup_payload = json!({
+            "project_id": project_id,
+            "asset_project_id": project_id,
+            "source_job_id": command.job_id,
+            "followup_job": followup
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &followup_event_id,
+            "asset",
+            "asset_job",
+            &command.job_id,
+            "asset.job.rework_requested",
+            &followup_payload,
+            &followup_event_id,
+            now(),
         )
-        .bind(followup_event_id)
-        .bind(&command.job_id)
-        .bind(json!({"source_job_id":command.job_id,"followup_job":followup}).to_string())
-        .bind(now())
-        .execute(&mut *tx)
         .await
-        .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+        .map_err(|e| format!("ASSET_JOB_RESULT_OUTBOX_ERROR: {e}"))?;
     }
     let linked_project_ids: Vec<String> = sqlx::query_scalar(
         "SELECT game_project_id FROM agent.asset_game_project_directories WHERE asset_project_id=$1
