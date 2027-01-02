@@ -427,7 +427,15 @@ No Build, unit/integration tests, local database migration, data parity check, o
 
 - The current change set has not been compiled or tested. No CI run was started for these commits.
 - Agent Runs without a parent QueryExecution still need an independently owned root workspace and a retained lease lifecycle. They must not fall back to an unbound durable output path.
-- The cleanup ledger currently records state transitions at delivery ACK, but no background PG-to-ES recovery worker yet scans `closing` / `cleanup_pending` roots and reconciles them after process crash.
+- The cleanup ledger records state transitions at delivery ACK, and a 30-second PostgreSQL recovery worker now scans `closing` / `cleanup_pending` roots, retries ES cleanup, and marks a root `cleaned` when the workspace is absent or deletion completes. Runtime crash/restart behavior remains unverified.
 - Child-role dispatch and output staging must be audited for every non-chat and background path. Legacy SQLite Agent execution functions still exist and require caller-by-caller isolation/removal.
 - Domain Outbox consumer implementations and scheduler functions remain compile blockers in the current Backend source; consumer registration and durable delivery/replay are not complete.
 - HNSW payload checksum validation is present in the artifact validation path, but startup/recovery must ensure every active generation passes that validator before being admitted.
+
+
+## 2027-01-03 follow-up: Workspace cleanup recovery worker
+
+- Added a PostgreSQL query for root workspace bindings in `closing` or `cleanup_pending`.
+- Added a backend-owned 30-second recovery worker. It checks whether the root workspace still exists in Elasticsearch, retries the fenced cleanup operation, and updates all root/child binding rows to `cleaned` when the workspace is absent or deletion completes.
+- If ES cleanup is deferred because active admissions/tasks remain, the worker leaves the durable state pending for a later pass. ES lookup/cleanup failures are logged and retain the pending state.
+- This worker is source-level implementation only. It has not been compiled or exercised under process crash, concurrent cleanup, or live PostgreSQL/Elasticsearch conditions.
