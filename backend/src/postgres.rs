@@ -13531,7 +13531,6 @@ pub async fn pg_set_agent_workspace_lifecycle(
     Ok(result.rows_affected())
 }
 
-
 /// Return root workspace identities whose durable cleanup state needs retry.
 pub async fn pg_list_agent_workspace_cleanup_roots(
     pool: &PgPool,
@@ -13551,4 +13550,3 @@ pub async fn pg_list_agent_workspace_cleanup_roots(
     .await
     .map_err(|error| format!("List pending Agent workspace cleanup roots: {error}"))
 }
-

@@ -9290,18 +9290,16 @@ fn spawn_agent_workspace_recovery_worker(state: Arc<AppState>) {
             let Some(pools) = state.postgres.as_ref() else {
                 continue;
             };
-            let roots = match crate::postgres::pg_list_agent_workspace_cleanup_roots(
-                &pools.agent,
-                100,
-            )
-            .await
-            {
-                Ok(roots) => roots,
-                Err(error) => {
-                    eprintln!("Agent Workspace recovery scan failed: {error}");
-                    continue;
-                }
-            };
+            let roots =
+                match crate::postgres::pg_list_agent_workspace_cleanup_roots(&pools.agent, 100)
+                    .await
+                {
+                    Ok(roots) => roots,
+                    Err(error) => {
+                        eprintln!("Agent Workspace recovery scan failed: {error}");
+                        continue;
+                    }
+                };
             for root_execution_id in roots {
                 match state
                     .workspace_manager
@@ -9326,12 +9324,13 @@ fn spawn_agent_workspace_recovery_worker(state: Arc<AppState>) {
                             .await
                         {
                             Ok(deleted) if deleted > 0 => {
-                                if let Err(error) = crate::postgres::pg_set_agent_workspace_lifecycle(
-                                    &pools.agent,
-                                    &root_execution_id,
-                                    "cleaned",
-                                )
-                                .await
+                                if let Err(error) =
+                                    crate::postgres::pg_set_agent_workspace_lifecycle(
+                                        &pools.agent,
+                                        &root_execution_id,
+                                        "cleaned",
+                                    )
+                                    .await
                                 {
                                     eprintln!("Agent Workspace cleanup completion update failed for {root_execution_id}: {error}");
                                 }
@@ -9367,10 +9366,12 @@ async fn acknowledge_cognitive_workspace_delivery(
     let binding = if let Some(pools) = state.postgres.as_ref() {
         crate::postgres::pg_get_agent_execution_workspace_binding(&pools.agent, &execution_id)
             .await
-            .map_err(|error| (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"Workspace binding lookup failed","details":error})),
-            ))?
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"Workspace binding lookup failed","details":error})),
+                )
+            })?
     } else {
         None
     };
@@ -9393,7 +9394,11 @@ async fn acknowledge_cognitive_workspace_delivery(
     {
         Ok(deleted) => {
             if let (Some(pools), Some(binding)) = (state.postgres.as_ref(), binding.as_ref()) {
-                let lifecycle = if deleted > 0 { "cleaned" } else { "cleanup_pending" };
+                let lifecycle = if deleted > 0 {
+                    "cleaned"
+                } else {
+                    "cleanup_pending"
+                };
                 crate::postgres::pg_set_agent_workspace_lifecycle(
                     &pools.agent,
                     &binding.root_execution_id,
@@ -9425,7 +9430,10 @@ async fn acknowledge_cognitive_workspace_delivery(
             } else {
                 StatusCode::SERVICE_UNAVAILABLE
             };
-            Err((status, Json(json!({ "error": error, "cleanup": "deferred" }))))
+            Err((
+                status,
+                Json(json!({ "error": error, "cleanup": "deferred" })),
+            ))
         }
     }
 }
