@@ -2615,6 +2615,144 @@ pub async fn resolve(
             StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Navigation storage is unavailable"
         ))?;
         let resolved=match request.source_kind.as_str() {
+            "project" => {
+                let row=sqlx::query(
+                    "SELECT id,name,description,root_path,created_at,updated_at
+                     FROM agent.projects WHERE id=$1"
+                ).bind(&request.source_id).fetch_optional(&pools.agent).await
+                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({
+                    "source_kind":"project","source_id":r.get::<String,_>("id"),
+                    "name":r.get::<String,_>("name"),"description":r.get::<Option<String>,_>("description"),
+                    "root_path":r.get::<Option<String>,_>("root_path"),
+                    "created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")
+                }))
+            }
+            "asset_project" => {
+                let row=sqlx::query(
+                    "SELECT id,name,description,target_project_id FROM agent.asset_projects
+                     WHERE id=$1 AND ($2::TEXT IS NULL OR target_project_id=$2)"
+                ).bind(&request.source_id).bind(request.project_id.as_deref())
+                 .fetch_optional(&pools.agent).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({
+                    "source_kind":"asset_project","source_id":r.get::<String,_>("id"),
+                    "name":r.get::<String,_>("name"),"description":r.get::<Option<String>,_>("description"),
+                    "project_id":r.get::<Option<String>,_>("target_project_id")
+                }))
+            }
+            "asset_job" => {
+                let row=sqlx::query(
+                    "SELECT j.id,j.asset_project_id,j.agent_id,j.job_type,j.title,j.brief,
+                            j.parameters_json,j.status,j.priority,j.parent_job_id,j.revision_number,
+                            j.result_json,j.created_at_unix,j.updated_at_unix,p.target_project_id
+                     FROM agent.asset_jobs j JOIN agent.asset_projects p ON p.id=j.asset_project_id
+                     WHERE j.id=$1 AND ($2::TEXT IS NULL OR p.target_project_id=$2)"
+                ).bind(&request.source_id).bind(request.project_id.as_deref())
+                 .fetch_optional(&pools.agent).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({
+                    "source_kind":"asset_job","source_id":r.get::<String,_>("id"),
+                    "asset_project_id":r.get::<String,_>("asset_project_id"),
+                    "project_id":r.get::<Option<String>,_>("target_project_id"),
+                    "agent_id":r.get::<Option<String>,_>("agent_id"),"job_type":r.get::<String,_>("job_type"),
+                    "title":r.get::<String,_>("title"),"brief":r.get::<String,_>("brief"),
+                    "parameters":r.get::<Value,_>("parameters_json"),"status":r.get::<String,_>("status"),
+                    "priority":r.get::<i32,_>("priority"),"parent_job_id":r.get::<Option<String>,_>("parent_job_id"),
+                    "revision_number":r.get::<i32,_>("revision_number"),"result":r.get::<Option<Value>,_>("result_json"),
+                    "created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")
+                }))
+            }
+            "asset_artifact" => {
+                let row=sqlx::query(
+                    "SELECT a.id,a.asset_project_id,a.job_id,a.filename,a.content_type,a.size_bytes,
+                            a.sha256,a.storage_path,a.created_at_unix,p.target_project_id
+                     FROM agent.asset_artifacts a JOIN agent.asset_projects p ON p.id=a.asset_project_id
+                     WHERE a.id=$1 AND ($2::TEXT IS NULL OR p.target_project_id=$2)"
+                ).bind(&request.source_id).bind(request.project_id.as_deref())
+                 .fetch_optional(&pools.agent).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({
+                    "source_kind":"asset_artifact","source_id":r.get::<String,_>("id"),
+                    "asset_project_id":r.get::<String,_>("asset_project_id"),
+                    "project_id":r.get::<Option<String>,_>("target_project_id"),
+                    "job_id":r.get::<String,_>("job_id"),"filename":r.get::<String,_>("filename"),
+                    "content_type":r.get::<String,_>("content_type"),"size_bytes":r.get::<i64,_>("size_bytes"),
+                    "sha256":r.get::<String,_>("sha256"),"storage_path":r.get::<String,_>("storage_path"),
+                    "created_at_unix":r.get::<i64,_>("created_at_unix")
+                }))
+            }
+            "asset_research_job" => {
+                let row=sqlx::query(
+                    "SELECT r.id,r.asset_project_id,r.query,r.status,r.error,r.created_at_unix,
+                            r.started_at_unix,r.completed_at_unix,r.updated_at_unix,p.target_project_id
+                     FROM agent.asset_research_jobs r JOIN agent.asset_projects p ON p.id=r.asset_project_id
+                     WHERE r.id=$1 AND ($2::TEXT IS NULL OR p.target_project_id=$2)"
+                ).bind(&request.source_id).bind(request.project_id.as_deref())
+                 .fetch_optional(&pools.agent).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({
+                    "source_kind":"asset_research_job","source_id":r.get::<String,_>("id"),
+                    "asset_project_id":r.get::<String,_>("asset_project_id"),
+                    "project_id":r.get::<Option<String>,_>("target_project_id"),
+                    "query":r.get::<String,_>("query"),"status":r.get::<String,_>("status"),
+                    "error":r.get::<Option<String>,_>("error"),
+                    "created_at_unix":r.get::<i64,_>("created_at_unix"),
+                    "started_at_unix":r.get::<Option<i64>,_>("started_at_unix"),
+                    "completed_at_unix":r.get::<Option<i64>,_>("completed_at_unix"),
+                    "updated_at_unix":r.get::<i64,_>("updated_at_unix")
+                }))
+            }
+            "cognitive_memory" => {
+                let row=sqlx::query(
+                    "SELECT id,tier,category,confidence,content_json,updated_at_unix
+                     FROM agent.cognitive_memory_nodes WHERE id=$1"
+                ).bind(&request.source_id).fetch_optional(&pools.agent).await
+                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({
+                    "source_kind":"cognitive_memory","source_id":r.get::<String,_>("id"),
+                    "tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),
+                    "confidence":r.get::<f64,_>("confidence"),"content":r.get::<Value,_>("content_json"),
+                    "updated_at_unix":r.get::<i64,_>("updated_at_unix")
+                }))
+            }
+            "workspace_file" => {
+                let row=sqlx::query(
+                    "SELECT f.path,f.language,f.analysis_json,s.project_id,s.root_path,s.scanned_at_unix
+                     FROM agent.workspace_semantic_files f
+                     JOIN agent.workspace_scan_runs s ON s.id=f.scan_id
+                     WHERE f.scan_id=$1 AND f.path=$2 AND s.persistence_status='complete'
+                       AND ($3::TEXT IS NULL OR s.project_id=$3)"
+                ).bind(request.namespace.as_deref().unwrap_or(""))
+                 .bind(&request.source_id).bind(request.project_id.as_deref())
+                 .fetch_optional(&pools.agent).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({
+                    "source_kind":"workspace_file","source_id":r.get::<String,_>("path"),
+                    "scan_id":request.namespace,"project_id":r.get::<String,_>("project_id"),
+                    "root_path":r.get::<String,_>("root_path"),"language":r.get::<String,_>("language"),
+                    "analysis":r.get::<Option<Value>,_>("analysis_json"),
+                    "scanned_at_unix":r.get::<i64,_>("scanned_at_unix")
+                }))
+            }
+            "workspace_symbol" => {
+                let Some((scan_id,path))=request.namespace.as_deref().and_then(|value|value.split_once('|'))
+                else { return Err(error(StatusCode::BAD_REQUEST,"workspace_symbol resolution requires namespace=scan_id|path")); };
+                let row=sqlx::query(
+                    "SELECT f.analysis_json,s.project_id
+                     FROM agent.workspace_semantic_files f
+                     JOIN agent.workspace_scan_runs s ON s.id=f.scan_id
+                     WHERE f.scan_id=$1 AND f.path=$2 AND s.persistence_status='complete'
+                       AND ($3::TEXT IS NULL OR s.project_id=$3)"
+                ).bind(scan_id).bind(path).bind(request.project_id.as_deref())
+                 .fetch_optional(&pools.agent).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.and_then(|r|{
+                    let analysis=r.try_get::<Option<Value>,_>("analysis_json").ok().flatten()?;
+                    let symbol=analysis.get("symbols")?.as_array()?.iter().find(|symbol|
+                        symbol.get("qualified_name").or_else(||symbol.get("name")).and_then(Value::as_str)==Some(request.source_id.as_str())
+                    )?.clone();
+                    Some(json!({
+                        "source_kind":"workspace_symbol","source_id":request.source_id,
+                        "namespace":request.namespace,"project_id":r.get::<String,_>("project_id"),
+                        "path":path,"symbol":symbol
+                    }))
+                })
+            }
             "conversation" => {
                 let row=sqlx::query(
                     "SELECT m.id,m.conversation_id,m.role,m.content,
