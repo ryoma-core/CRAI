@@ -3256,11 +3256,7 @@ async fn knowledge_ready(
     }
 }
 
-fn postgres_knowledge_writes_enabled() -> bool {
-    std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    })
-}
+fn postgres_knowledge_writes_enabled() -> bool { true }
 
 async fn knowledge_index_status(
     State(state):State<Arc<AppState>>,
@@ -3430,12 +3426,7 @@ async fn acquire_knowledge_source(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let postgres_knowledge_writes =
-        std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
+        postgres_knowledge_writes_enabled();
     if let Some(candidate_id) = request.candidate_id.as_deref() {
         let request_id = request.research_request_id.as_deref().ok_or_else(|| (
             StatusCode::BAD_REQUEST,
@@ -4393,8 +4384,7 @@ async fn structure_knowledge_artifact(
     axum::extract::Path(artifact_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let postgres_knowledge_writes=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|
-        matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_knowledge_writes=postgres_knowledge_writes_enabled();
     let (extracted_json,source_version_id,source_sha256):(String,String,String)=if postgres_knowledge_writes {
         let pool=&state.postgres.as_ref().ok_or_else(||(
             StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
@@ -4627,9 +4617,7 @@ async fn structure_knowledge_artifact(
     let content_hash = hex::encode(sha2::Sha256::digest(content.as_bytes()));
     let structured_artifact_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
-        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    }) {
+    if postgres_knowledge_writes_enabled() {
         let postgres=state.postgres.as_ref().ok_or_else(||(
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"error":"PostgreSQL Knowledge writes are enabled but PostgreSQL is not configured"}))
@@ -4800,9 +4788,7 @@ async fn extract_knowledge_source_version(
     axum::extract::Path(version_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
-        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    }) {
+    if postgres_knowledge_writes_enabled() {
         let postgres=state.postgres.as_ref().ok_or_else(||(
             StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge writes are enabled but PostgreSQL is not configured"}))
         ))?;
