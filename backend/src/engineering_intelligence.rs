@@ -748,22 +748,24 @@ pub async fn get_resource_policy(
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let row=if postgres_enabled {
+    let row:Option<(i64,f64,f64,f64,i64,i64)>=if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
         sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix FROM agent.engineering_resource_policies WHERE project_id=$1")
-            .bind(&project_id).fetch_optional(pool).await
+            .bind(&project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .map(|r|(r.get("max_parallelism"),r.get("cpu_threshold_percent"),r.get("memory_threshold_percent"),r.get("gpu_memory_threshold_percent"),r.get("min_free_memory_mb"),r.get("updated_at_unix")))
     }else{
         sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix FROM engineering_resource_policies WHERE project_id=?")
-            .bind(&project_id).fetch_optional(&state.agent_db).await
-    }.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if let Some(row) = row {
+            .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .map(|r|(r.get("max_parallelism"),r.get("cpu_threshold_percent"),r.get("memory_threshold_percent"),r.get("gpu_memory_threshold_percent"),r.get("min_free_memory_mb"),r.get("updated_at_unix")))
+    };
+    if let Some((max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix))=row {
         Ok(Json(json!({"project_id":project_id,"configured":true,
-            "max_parallelism":row.get::<i64,_>("max_parallelism"),
-            "cpu_threshold_percent":row.get::<f64,_>("cpu_threshold_percent"),
-            "memory_threshold_percent":row.get::<f64,_>("memory_threshold_percent"),
-            "gpu_memory_threshold_percent":row.get::<f64,_>("gpu_memory_threshold_percent"),
-            "min_free_memory_mb":row.get::<i64,_>("min_free_memory_mb"),
-            "updated_at_unix":row.get::<i64,_>("updated_at_unix")})))
+            "max_parallelism":max_parallelism,
+            "cpu_threshold_percent":cpu_threshold_percent,
+            "memory_threshold_percent":memory_threshold_percent,
+            "gpu_memory_threshold_percent":gpu_memory_threshold_percent,
+            "min_free_memory_mb":min_free_memory_mb,
+            "updated_at_unix":updated_at_unix})))
     } else {
         Ok(Json(
             json!({"project_id":project_id,"configured":false,"max_parallelism":4,
