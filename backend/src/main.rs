@@ -10625,9 +10625,8 @@ async fn chat(
         let navigation_started = std::time::Instant::now();
         let mut ranked_chunk_refs = match hybrid_results {
             Some(results) if !results.is_empty() => results,
-            _ => navigation::search_knowledge_chunk_refs(
-                &state.agent_db,
-                &state.knowledge_root,
+            _ => navigation::search_knowledge_chunk_refs_for_state(
+                &state,
                 queries.clone(),
                 None,
                 retrieval_top_k,
@@ -10733,9 +10732,8 @@ async fn chat(
                             &translated,
                             &query,
                         );
-                        match navigation::search_knowledge_chunk_refs(
-                            &state.agent_db,
-                            &state.knowledge_root,
+                        match navigation::search_knowledge_chunk_refs_for_state(
+                            &state,
                             vec![translated_query],
                             None,
                             retrieval_top_k,
@@ -10864,9 +10862,8 @@ async fn chat(
                 .chunks(WORKSPACE_CHUNK_BATCH_SIZE)
                 .enumerate()
             {
-                let chunk_batch = navigation::load_knowledge_chunk_batch_bounded(
-                    &state.agent_db,
-                    &state.knowledge_root,
+                let chunk_batch = navigation::load_knowledge_chunk_batch_for_state(
+                    &state,
                     ranked_batch,
                     retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
                 )
@@ -11142,8 +11139,8 @@ async fn chat(
             if workspace_evidence_ready {
                 Vec::<retriever::RetrievedChunk>::new()
             } else {
-                navigation::load_knowledge_chunk_batch_bounded(
-                &state.agent_db, &state.knowledge_root, &selected_ranked_refs,
+                navigation::load_knowledge_chunk_batch_for_state(
+                &state, &selected_ranked_refs,
                 retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
             ).await.map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -11571,8 +11568,8 @@ async fn chat(
                 }
                 // Optional Workspace mode may use the bounded compatibility
                 // path, but never mixes it with a partial Elasticsearch result.
-                chunks = navigation::load_knowledge_chunk_batch_bounded(
-                    &state.agent_db, &state.knowledge_root, &selected_ranked_refs,
+                chunks = navigation::load_knowledge_chunk_batch_for_state(
+                    &state, &selected_ranked_refs,
                     retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
                 ).await.map_err(|error| (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -11692,9 +11689,8 @@ async fn chat(
                     if remaining == 0 {
                         break;
                     }
-                    let ranked_refs = navigation::search_knowledge_chunk_refs(
-                        &state.agent_db,
-                        &state.knowledge_root,
+                    let ranked_refs = navigation::search_knowledge_chunk_refs_for_state(
+                        &state,
                         vec![follow_up_query.clone()],
                         None,
                         FOLLOW_UP_RETRIEVAL_TOP_K,
@@ -11711,8 +11707,8 @@ async fn chat(
                         continue;
                     }
 
-                    let follow_up_batch = navigation::load_knowledge_chunk_batch_bounded(
-                        &state.agent_db, &state.knowledge_root, &new_refs,
+                    let follow_up_batch = navigation::load_knowledge_chunk_batch_for_state(
+                        &state, &new_refs,
                         retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
                     ).await.map_err(|error| (
                         StatusCode::INTERNAL_SERVER_ERROR,
