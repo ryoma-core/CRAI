@@ -2935,22 +2935,26 @@ pub async fn approve_job(
         target_project_id,
         timestamp_unix: now(),
     };
-    let task = crate::workspace::workspace_writer_task("asset.job.approve");
-    let ticket = state
-        .agent_writer
-        .submit_approve_asset_job_task(&task, command)
-        .await
-        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_JOB_APPROVAL_CONFLICT") {
-            StatusCode::CONFLICT
-        } else {
-            StatusCode::INTERNAL_SERVER_ERROR
-        };
-        err(status, error)
+    if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let updated=sqlx::query("UPDATE agent.asset_jobs SET status='queued',updated_at_unix=$1 WHERE id=$2 AND asset_project_id=$3 AND status='awaiting_approval'")
+            .bind(command.timestamp_unix).bind(&command.job_id).bind(&command.asset_project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if updated.rows_affected()!=1 { return Err(err(StatusCode::CONFLICT,"ASSET_JOB_APPROVAL_CONFLICT: Job not found or is not awaiting approval")); }
+        let event_id=format!("{}:approved",command.job_id);
+        let payload=json!({"asset_project_id":command.asset_project_id,"job_id":command.job_id,"status":"queued","target_project_id":command.target_project_id,"approval":"explicit_user_action"});
+        sqlx::query("INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at) VALUES($1,'asset_job',$2,'asset.job.approved',$3::jsonb,to_timestamp($4),to_timestamp($4)) ON CONFLICT(event_id) DO NOTHING")
+            .bind(event_id).bind(&command.job_id).bind(payload.to_string()).bind(command.timestamp_unix).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"id":command.job_id,"status":"queued","audit_recorded":false,"outbox_event":"asset.job.approved"})));
+    }
+    let task=crate::workspace::workspace_writer_task("asset.job.approve");
+    let ticket=state.agent_writer.submit_approve_asset_job_task(&task,command).await.map_err(|e|err(StatusCode::SERVICE_UNAVAILABLE,e))?;
+    let result=ticket.wait().await.map_err(|error|{
+        let status=if error.contains("ASSET_JOB_APPROVAL_CONFLICT"){StatusCode::CONFLICT}else{StatusCode::INTERNAL_SERVER_ERROR};
+        err(status,error)
     })?;
-    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let response:Value=serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}")).map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(response))
 }
 

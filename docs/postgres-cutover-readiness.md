@@ -923,3 +923,8 @@ Migration 0047 adds PostgreSQL Asset Jobs, Artifact metadata, and Promotions tab
 ## PostgreSQL Asset Job creation
 
 Migration 0048 adds the Asset conversation-message table. In PostgreSQL mode, Asset Job creation now validates the PostgreSQL directory and source-artifact prerequisites, then inserts the job, its initial user conversation message, and an `asset.job.created` runtime outbox event in one transaction. The outbox event is the durable cross-domain notification boundary; it does not claim that downstream audit/ledger projections have already consumed it. SQLite writer remains active only in SQLite mode. Approval, priority, cancellation, dispatch, worker result and artifact bytes remain outstanding.
+
+
+## PostgreSQL Asset Job approval
+
+In PostgreSQL mode, explicit approval now performs the `awaiting_approval` to `queued` transition and inserts an `asset.job.approved` runtime outbox event in the same transaction. Duplicate or stale approvals return a conflict. The response deliberately reports `audit_recorded: false`: downstream audit/ledger projection is not claimed as synchronously complete. SQLite mode retains the existing writer transaction. Priority updates, cancellation, dispatch/lease, and worker result are still pending.
