@@ -4228,32 +4228,39 @@ pub async fn recover_patch_lock(
         ));
     }
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let row = sqlx::query(
-        "SELECT l.created_at, p.path, p.status, p.expected_sha256, p.proposed_sha256,
-                p.original_content, p.proposed_content, pr.root_path
-         FROM project_patch_locks l
-         JOIN project_patch_proposals p ON p.id = l.proposal_id AND p.project_id = l.project_id
-         JOIN projects pr ON pr.id = l.project_id
-         WHERE l.proposal_id = ? AND l.project_id = ?",
-    )
-    .bind(&patch_id)
-    .bind(&project_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch lock not found"))?;
-    let created_at: String = row.get("created_at");
-    let stale: i64 =
-        sqlx::query_scalar("SELECT CASE WHEN ? < datetime('now', '-5 minutes') THEN 1 ELSE 0 END")
-            .bind(&created_at)
-            .fetch_one(&state.agent_db)
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if stale == 0 {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Patch lock is newer than five minutes; recovery is refused",
-        ));
+    let row = if let Some(pools)=state.postgres.as_ref() {
+        sqlx::query(
+            "SELECT l.created_at,p.path,p.status,p.expected_sha256,p.proposed_sha256,
+                    p.original_content,p.proposed_content,pr.root_path,
+                    (l.created_at < now()-interval '5 minutes') AS stale
+             FROM agent.project_patch_locks l
+             JOIN agent.project_patch_proposals p ON p.id=l.proposal_id AND p.project_id=l.project_id
+             JOIN agent.projects pr ON pr.id=l.project_id
+             WHERE l.proposal_id=$1 AND l.project_id=$2"
+        ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query(
+            "SELECT l.created_at,p.path,p.status,p.expected_sha256,p.proposed_sha256,
+                    p.original_content,p.proposed_content,pr.root_path
+             FROM project_patch_locks l
+             JOIN project_patch_proposals p ON p.id=l.proposal_id AND p.project_id=l.project_id
+             JOIN projects pr ON pr.id=l.project_id
+             WHERE l.proposal_id=? AND l.project_id=?"
+        ).bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    }.ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch lock not found"))?;
+    let stale:bool=if state.postgres.is_some() {
+        row.get("stale")
+    } else {
+        let created_at:String=row.get("created_at");
+        sqlx::query_scalar("SELECT CASE WHEN ? < datetime('now','-5 minutes') THEN 1 ELSE 0 END")
+            .bind(created_at).fetch_one(&state.agent_db).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))? == 1
+    };
+    if !stale {
+        return Err(api_error(StatusCode::CONFLICT,
+            "Patch lock is newer than five minutes; recovery is refused"));
     }
     let root: Option<String> = row.get("root_path");
     let root =
@@ -4284,12 +4291,42 @@ pub async fn recover_patch_lock(
         proposed_hash: proposed,
         path,
     };
+    if let Some(pools)=state.postgres.as_ref() {
+        let mut tx=pools.agent.begin().await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if outcome=="reconciled_applied" {
+            let updated=sqlx::query(
+                "UPDATE agent.project_patch_proposals SET status='applied',applied_sha256=$1,updated_at=now()
+                 WHERE id=$2 AND project_id=$3 AND status='approved' AND proposed_sha256=$4"
+            ).bind(&actual_hash).bind(&patch_id).bind(&project_id).bind(&proposed)
+             .execute(&mut *tx).await
+             .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            if updated.rows_affected()!=1 {
+                return Err(api_error(StatusCode::CONFLICT,"Proposal state changed during recovery"));
+            }
+        }
+        let deleted=sqlx::query(
+            "DELETE FROM agent.project_patch_locks WHERE proposal_id=$1 AND project_id=$2"
+        ).bind(&patch_id).bind(&project_id).execute(&mut *tx).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if deleted.rows_affected()!=1 {
+            return Err(api_error(StatusCode::CONFLICT,"Patch lock changed during recovery"));
+        }
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,&project_id,"patch_lock.recovered",Some(&patch_id),"local_user",
+            json!({"recovery":outcome,"file_sha256":actual_hash,"path":path}),
+            chrono::Utc::now().timestamp()
+        ).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({
+            "project_id":project_id,"patch_id":patch_id,"recovery":outcome,
+            "file_sha256":actual_hash,"status":"recovered","audit_recorded":true
+        })));
+    }
     let task = workspace_writer_task("workspace.patch_lock.recover");
-    let ticket = state
-        .agent_writer
-        .submit_recover_patch_lock_task(&task, command)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let ticket = state.agent_writer.submit_recover_patch_lock_task(&task, command)
+        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+
     let result = ticket.wait().await.map_err(|error| {
         if error.contains("PATCH_STATE_CONFLICT:") || error.contains("PATCH_LOCK_CONFLICT:") {
             api_error(StatusCode::CONFLICT, error)
