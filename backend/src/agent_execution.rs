@@ -12014,10 +12014,17 @@ pub(crate) async fn assert_agent_dispatch_lease_in_writer_transaction(
 
 async fn assert_dispatch_lease_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
     request_payload: Value,
 ) -> Result<(), String> {
+    let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_agent_writes {
+        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for dispatch lease assertion".to_owned())?.agent;
+        return crate::postgres::pg_assert_agent_dispatch_lease(pool,&project_id,&run_id,&request_payload,now_unix()).await;
+    }
     let command = AssertAgentDispatchLeaseCommand {
         project_id,
         run_id,
@@ -15007,6 +15014,7 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         }
         assert_dispatch_lease_queued(
             &state.agent_writer,
+            state.postgres.as_ref(),
             project_id.clone(),
             run_id.clone(),
             request_payload.clone(),
