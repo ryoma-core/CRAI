@@ -2567,12 +2567,64 @@ pub async fn pg_record_agent_arbitration_label(
 ) -> Result<bool, String> {
     if !["accept", "reject", "defer"].contains(&expected)
         || !["accept", "reject", "defer"].contains(&actual)
+        || id.trim().is_empty() || project_id.trim().is_empty()
+        || run_id.trim().is_empty() || finding_id.trim().is_empty()
+        || labeler.trim().is_empty() || rationale.trim().is_empty()
+        || !evidence.is_array() || evidence.as_array().is_some_and(|items| items.len() > 32)
     {
-        return Err("Invalid arbitration decision".into());
+        return Err("Invalid arbitration label payload".into());
     }
-    let r=sqlx::query("INSERT INTO agent.agent_arbitration_labels(id,project_id,run_id,finding_id,expected_decision,actual_decision,labeler_id,rationale,evidence_refs_json,created_at_unix) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2) ON CONFLICT(id) DO NOTHING")
- .bind(id).bind(project_id).bind(run_id).bind(finding_id).bind(expected).bind(actual).bind(labeler).bind(rationale).bind(evidence).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;
-    Ok(r.rows_affected() == 1)
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let result = sqlx::query(
+        "INSERT INTO agent.agent_arbitration_labels(
+            id,project_id,run_id,finding_id,expected_decision,actual_decision,
+            labeler_id,rationale,evidence_refs_json,created_at_unix
+         )
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
+         WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2)
+         ON CONFLICT(id) DO NOTHING"
+    )
+    .bind(id).bind(project_id).bind(run_id).bind(finding_id).bind(expected)
+    .bind(actual).bind(labeler).bind(rationale).bind(evidence).bind(created_at)
+    .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    let inserted = result.rows_affected() == 1;
+    if inserted {
+        let payload = serde_json::json!({
+            "label_id": id,
+            "project_id": project_id,
+            "run_id": run_id,
+            "finding_id": finding_id,
+            "expected_decision": expected,
+            "actual_decision": actual,
+            "agreement": expected == actual,
+            "labeler_id": labeler,
+            "rationale": rationale,
+            "evidence_refs": evidence,
+            "created_at_unix": created_at
+        });
+        pg_enqueue_domain_outbox(
+            &mut tx,
+            &uuid::Uuid::new_v4().to_string(),
+            "agent",
+            "agent_arbitration_label",
+            id,
+            "agent.arbitration.human_label_submitted",
+            &payload,
+            &format!("agent.arbitration.human_label_submitted:{id}"),
+            created_at,
+        ).await.map_err(|error| error.to_string())?;
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,
+            project_id,
+            "agent.arbitration.human_label_submitted",
+            Some(id),
+            labeler,
+            payload,
+            created_at,
+        ).await?;
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(inserted)
 }
 #[derive(Debug, Clone)]
 pub struct PgKnowledgeSource {
