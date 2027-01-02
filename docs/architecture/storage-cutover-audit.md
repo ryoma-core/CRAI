@@ -1,0 +1,66 @@
+# PostgreSQL Storage Cutover Audit
+
+> Status: **INCOMPLETE**. This document records source-level findings from the current `master` snapshot. It is not a claim that runtime behavior, data parity, Build, Test, or CI has been verified.
+
+## Audit baseline
+
+- Audited branch: `master`
+- Baseline commits include `30d35064` (persistent Elasticsearch vector retrieval disabled), `93146123` (Knowledge Outbox confirmation error handling), and README architecture commits `083561c4` / `b8d7c306`.
+- Scope of this pass: Backend PostgreSQL initialization, shared application state, Asset, Navigation, and database initialization.
+- No database was modified. No migration, purge, Build, Test, or CI command was run.
+
+## Confirmed blockers
+
+### 1. PostgreSQL is still optional at startup
+
+`backend/src/postgres.rs` (`connect_and_migrate_from_env`) returns `Ok(None)` when `CRAI_POSTGRES_URL` is absent and logs that SQLite remains active. `backend/src/main.rs` stores `postgres` as `Option<PostgresPools>`.
+
+`backend/src/main.rs` initializes split SQLite databases via `database::initialize_split(...)` even when PostgreSQL is configured. It also starts `SqliteWriteQueue` instances for user and agent databases. Therefore PostgreSQL is not yet the only persistent domain authority.
+
+### 2. Domain routing is controlled by independent feature flags
+
+`backend/src/main.rs` still reads `CRAI_POSTGRES_USER_READS`, `CRAI_POSTGRES_USER_WRITES`, `CRAI_POSTGRES_AGENT_WRITES`, `CRAI_POSTGRES_EVIDENCE_WRITES`, and `CRAI_POSTGRES_KNOWLEDGE_WRITES`.
+
+User writes require User reads, but the remaining flags still permit mixed per-domain routing. This is a staged migration model, not the target single-authority model in the Architecture Constitution.
+
+### 3. Asset still contains SQLite production fallback paths
+
+`backend/src/asset.rs` contains many `postgres_asset_enabled()` branches with direct `state.agent_db` reads and `state.agent_writer` writes in the alternate branch. It also retains `SqliteConnection`-typed helpers. The presence of PostgreSQL SQL in a handler does not prove the handler is PostgreSQL-only.
+
+### 4. Navigation still contains SQLite-backed retrieval and catalog paths
+
+`backend/src/navigation.rs` uses `postgres_navigation_enabled()` and other PostgreSQL feature gates. Several paths still read `state.agent_db`; the module also retains SQLite pool initialization, connection-typed helpers, and SQLite writer-based operations.
+
+### 5. Shared state and database infrastructure remain SQLite-coupled
+
+`backend/src/main.rs` `AppState` still owns `user_db`, `agent_db`, `user_writer`, and `agent_writer` alongside optional PostgreSQL pools.
+
+`backend/src/database.rs` remains a large SQLite schema initialization and legacy import module. It includes SQLite pool creation, schema initialization, and SQLite-specific worker/test helpers. It cannot be removed until all production callers and recovery workflows have been migrated and verified.
+
+`backend/Cargo.toml` still enables SQLx `sqlite` and includes `rusqlite`. These dependencies may remain temporarily for explicitly isolated legacy import tooling or tests, but must not remain as production domain storage after cutover.
+
+## Required migration sequence
+
+1. **Inventory and classify:** enumerate every production SQLite open/read/write, writer queue, schema initializer, background worker, and route. Mark each as domain persistence, immutable artifact/file access, legacy import-only, or test-only.
+2. **Agent and Asset:** migrate every route, worker, permission check, lease, artifact metadata operation, and recovery path to PostgreSQL transactions. Remove runtime SQLite branches only after parity tests cover the complete workflows.
+3. **Knowledge and Navigation:** make PostgreSQL the sole source for source/version/artifact metadata, Navigation terms/catalog, BM25 candidate lookup, and Knowledge lifecycle state. Keep Generation files and immutable HNSW artifacts in Local Storage.
+4. **User, Evidence, Runtime, Telemetry:** complete the remaining PostgreSQL read/write paths and transaction boundaries. Remove per-domain routing flags after all domains are cut over.
+5. **Outbox and Recovery:** verify same-transaction domain mutation + outbox enqueue, idempotent consumers, lease fencing, retry, replay, and crash recovery across domains.
+6. **Startup simplification:** make PostgreSQL required and fail-closed; remove SQLite domain pool initialization and writer queues from production `AppState`. Retain a separately invoked, offline, explicit legacy importer only if still required.
+7. **Dependency and schema cleanup:** remove production SQLite dependencies, schema initializers, fallback SQL, and obsolete environment variables. Keep test-only SQLite only where a test explicitly validates the legacy importer.
+8. **Cutover proof:** validate row counts, checksums, foreign-key/reference integrity, event delivery parity, and recovery behavior before any legacy database is archived or deleted. Define and rehearse rollback without silently restoring dual-write operation.
+
+## Acceptance gates
+
+- No production code path opens or writes a SQLite domain database.
+- No runtime flag selects between PostgreSQL and SQLite for a domain.
+- Every domain read/write path and background worker uses PostgreSQL with explicit transaction semantics.
+- PostgreSQL unavailability fails closed and is surfaced in health/readiness.
+- Local Knowledge Generation and HNSW artifacts remain local and immutable; PostgreSQL stores their metadata and references.
+- Elasticsearch is used only for execution-scoped retrieval workspace data; no persistent domain or Knowledge ANN index is created.
+- Outbox consumers are idempotent and recoverable after process termination.
+- Full Build, unit/integration tests, and CI pass. Until run, these gates remain unverified.
+
+## Next implementation target
+
+Start with **Agent/Asset**, because both share the `agent` PostgreSQL pool/schema but currently expose extensive SQLite fallback paths. Migrate one complete workflow at a time, including reads, writes, workers, permissions, and recovery. Do not flip the global startup switch until all production domains are migrated.
