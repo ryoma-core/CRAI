@@ -17,50 +17,18 @@ use uuid::Uuid;
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 fn engineering_writer_task(operation: &str, timeout_ms: i64) -> crate::task_protocol::TaskEnvelope {
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Lifecycle repository is unavailable"))?.agent;
-        let row=sqlx::query("SELECT category,outcome,confidence,verification_status,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,GREATEST(0,EXTRACT(EPOCH FROM (now()-created_at))/86400.0)::double precision AS age_days FROM agent.cognitive_experiences WHERE id=$1")
-            .bind(&experience_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
-        let category:String=row.get("category"); let outcome:String=row.get("outcome"); let confidence:f64=row.get("confidence");
-        let verification_status:String=row.get("verification_status");
-        let source_run:Option<String>=row.get("source_run_id"); let verification_run:Option<String>=row.get("verification_run_id");
-        let artifact_path:Option<String>=row.get("artifact_path"); let artifact_hash:String=row.get("artifact_sha256");
-        let verifier:String=row.get("verifier_identity"); let verified_at:Option<i64>=row.get("verified_at_unix");
-        let age_days:f64=row.get("age_days");
-        let provenance=crate::cognitive_memory::experience_provenance_is_valid(source_run.as_deref(),verification_run.as_deref(),artifact_path.as_deref(),&artifact_hash,&verifier,verified_at,&verification_status);
-        let outcome_class=crate::cognitive_memory::experience_outcome_class_with_provenance(crate::cognitive_memory::ExperienceOutcomeProvenance{outcome:&outcome,source_run_id:source_run.as_deref(),verification_run_id:verification_run.as_deref(),artifact_path:artifact_path.as_deref(),artifact_sha256:&artifact_hash,verifier_identity:&verifier,verified_at_unix:verified_at,verification_status:&verification_status});
-        let (next_state,reason)=classify_memory_lifecycle(outcome_class,confidence,age_days);
-        let evidence=json!({"category":category,"outcome_class":outcome_class,"confidence":confidence,"verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days});
-        let id=Uuid::new_v4().to_string(); let now=now_unix();
-        sqlx::query("INSERT INTO agent.cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES($1,$2,$3,$4,$5,'crai-memory-lifecycle-policy/1',$6)")
-            .bind(&id).bind(&experience_id).bind(next_state).bind(reason).bind(&evidence).bind(now)
-            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"experience_id":experience_id,"state":next_state,"reason":reason,"evidence":evidence,"recorded":true,"storage":"postgresql","policy":"Evaluation never deletes memory."})));
-    }
-    let task_id = Uuid::new_v4().to_string();
-    let created_at_unix_ms = now_unix().saturating_mul(1000).max(1);
+    let task_id=Uuid::new_v4().to_string();
+    let created_at_unix_ms=now_unix().saturating_mul(1000).max(1);
     crate::task_protocol::TaskEnvelope {
-        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
-        task_id: task_id.clone(),
-        correlation_id: task_id,
-        requester_id: "backend.engineering_intelligence".into(),
-        target_id: "sqlite_writer.agent".into(),
-        task_type: "sqlite_writer".into(),
-        operation: operation.into(),
-        payload: None,
-        payload_ref: None,
-        status: crate::task_protocol::TaskStatus::Pending,
-        created_at_unix_ms,
-        deadline_at_unix_ms: created_at_unix_ms.saturating_add(timeout_ms),
-        attempt: 1,
-        max_attempts: 3,
-        lease_owner: None,
-        lease_expires_at_unix_ms: None,
-        error: None,
-        cancel_requested_at_unix_ms: None,
-        acknowledged_at_unix_ms: None,
+        protocol_version:crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id:task_id.clone(),correlation_id:task_id,
+        requester_id:"backend.engineering_intelligence".into(),
+        target_id:"sqlite_writer.agent".into(),task_type:"sqlite_writer".into(),
+        operation:operation.into(),payload:None,payload_ref:None,
+        status:crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,deadline_at_unix_ms:created_at_unix_ms.saturating_add(timeout_ms),
+        attempt:1,max_attempts:3,lease_owner:None,lease_expires_at_unix_ms:None,
+        error:None,cancel_requested_at_unix_ms:None,acknowledged_at_unix_ms:None
     }
 }
 
@@ -3312,50 +3280,61 @@ pub async fn evaluate_memory_lifecycle(
     headers: HeaderMap,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    let task_id = Uuid::new_v4().to_string();
-    let created_at_unix_ms = now_unix().saturating_mul(1000).max(1);
-    let task = crate::task_protocol::TaskEnvelope {
-        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
-        task_id: task_id.clone(),
-        correlation_id: task_id,
-        requester_id: "backend.engineering_intelligence".into(),
-        target_id: "sqlite_writer.agent".into(),
-        task_type: "sqlite_writer".into(),
-        operation: "cognitive_memory.evaluate_one".into(),
-        payload: None,
-        payload_ref: None,
-        status: crate::task_protocol::TaskStatus::Pending,
-        created_at_unix_ms,
-        deadline_at_unix_ms: created_at_unix_ms.saturating_add(30_000),
-        attempt: 1,
-        max_attempts: 3,
-        lease_owner: None,
-        lease_expires_at_unix_ms: None,
-        error: None,
-        cancel_requested_at_unix_ms: None,
-        acknowledged_at_unix_ms: None,
-    };
-    let ticket = state
-        .agent_writer
-        .submit_cognitive_memory_evaluate_one_task(&task, experience_id)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket.wait().await.map_err(|error| {
-        if error.contains("EXPERIENCE_NOT_FOUND:") {
-            err(StatusCode::NOT_FOUND, error)
-        } else {
-            err(StatusCode::INTERNAL_SERVER_ERROR, error)
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Lifecycle repository is unavailable"))?
+        .agent;
+    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let row=sqlx::query(
+        "SELECT category,outcome,confidence,verification_status,source_run_id,
+                verification_run_id,artifact_path,artifact_sha256,verifier_identity,
+                verified_at_unix,
+                GREATEST(0,EXTRACT(EPOCH FROM (now()-created_at))/86400.0)::double precision AS age_days
+         FROM agent.cognitive_experiences WHERE id=$1 FOR SHARE"
+    ).bind(&experience_id).fetch_optional(&mut *tx).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+      .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
+    let category:String=row.get("category");
+    let outcome:String=row.get("outcome");
+    let confidence:f64=row.get("confidence");
+    let verification_status:String=row.get("verification_status");
+    let source_run:Option<String>=row.get("source_run_id");
+    let verification_run:Option<String>=row.get("verification_run_id");
+    let artifact_path:Option<String>=row.get("artifact_path");
+    let artifact_hash:String=row.get("artifact_sha256");
+    let verifier:String=row.get("verifier_identity");
+    let verified_at:Option<i64>=row.get("verified_at_unix");
+    let age_days:f64=row.get("age_days");
+    let provenance=crate::cognitive_memory::experience_provenance_is_valid(
+        source_run.as_deref(),verification_run.as_deref(),artifact_path.as_deref(),
+        &artifact_hash,&verifier,verified_at,&verification_status
+    );
+    let outcome_class=crate::cognitive_memory::experience_outcome_class_with_provenance(
+        crate::cognitive_memory::ExperienceOutcomeProvenance{
+            outcome:&outcome,source_run_id:source_run.as_deref(),
+            verification_run_id:verification_run.as_deref(),artifact_path:artifact_path.as_deref(),
+            artifact_sha256:&artifact_hash,verifier_identity:&verifier,
+            verified_at_unix:verified_at,verification_status:&verification_status
         }
-    })?;
-    let payload = result.returned_text.as_deref().ok_or_else(|| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Memory lifecycle result is missing",
-        )
-    })?;
-    let value = serde_json::from_str::<Value>(payload)
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(value))
+    );
+    let (next_state,reason)=classify_memory_lifecycle(outcome_class,confidence,age_days);
+    let evidence=json!({
+        "category":category,"outcome_class":outcome_class,"confidence":confidence,
+        "verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days
+    });
+    let id=Uuid::new_v4().to_string();
+    let now=now_unix();
+    sqlx::query(
+        "INSERT INTO agent.cognitive_experience_lifecycle_events
+         (id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix)
+         VALUES($1,$2,$3,$4,$5,'crai-memory-lifecycle-policy/1',$6)"
+    ).bind(&id).bind(&experience_id).bind(next_state).bind(reason).bind(&evidence).bind(now)
+      .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({
+        "experience_id":experience_id,"state":next_state,"reason":reason,
+        "evidence":evidence,"recorded":true,"storage":"postgresql",
+        "policy":"Evaluation never deletes memory. Quarantine and archive are reversible lifecycle states."
+    })))
 }
 
 pub async fn memory_lifecycle_status(
