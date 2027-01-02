@@ -2444,6 +2444,9 @@ pub async fn create_acceptance_link(
         sqlx::query("INSERT INTO agent.acceptance_test_links(id,project_id,task_id,criterion_id,criterion_text,test_kind,test_ref,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$8)")
             .bind(&id).bind(&project_id).bind(&task_id).bind(p.criterion_id.trim()).bind(p.criterion_text.trim()).bind(&p.test_kind).bind(p.test_ref.trim()).bind(now)
             .execute(&mut *tx).await.map_err(|e|err(StatusCode::CONFLICT,e))?;
+        crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"acceptance.test_link_created",Some(&id),"agent_control",
+            json!({"task_id":task_id,"criterion_id":p.criterion_id.trim(),"test_kind":p.test_kind,"test_ref":p.test_ref.trim()}),now)
+            .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"id":id,"task_id":task_id,"status":"pending","traceability":"criterion_linked_to_test","storage":"postgresql"})));
     }
