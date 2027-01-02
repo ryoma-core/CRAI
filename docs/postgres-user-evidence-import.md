@@ -62,7 +62,7 @@ A separate offline mode imports every SQLite table that already has all of the f
 - an approved and applied target DDL;
 - a resumable per-batch import ledger.
 
-The mode is intentionally separate from the User/Evidence/Telemetry one-shot workflow. It processes both the User and Agent SQLite source databases, routing each reviewed table to its registered PostgreSQL target schema. Tables without a complete reviewed contract are skipped and remain blocked in the coverage report. It does not infer table ownership or create/approve DDL.
+The mode is intentionally separate from the User/Evidence/Telemetry one-shot workflow. It processes both the User and Agent SQLite source databases, routing each reviewed table to its registered PostgreSQL target schema. Tables without a complete reviewed contract are skipped and remain blocked in the coverage report. Coverage also checks whether each registered target table actually exists in its approved PostgreSQL schema; missing target DDL is reported as `target_ddl_not_applied` before the import loop is entered. The report includes the registered target schema/table so an operator can resolve the exact missing mapping. It does not infer table ownership or create/approve DDL.
 
 PowerShell example (replace the executable path with the installed binary path):
 
