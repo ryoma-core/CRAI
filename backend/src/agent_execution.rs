@@ -7332,7 +7332,7 @@ async fn run_tool_followup_inner(
     // dispatch before network I/O so a restart can identify in-flight role work.
     persist_agent_role_state_fenced_queued(
             state.postgres.as_ref(),
-        state.workspace_manager.as_ref(),
+            state.workspace_manager.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -7776,7 +7776,7 @@ async fn run_tool_followup_inner(
     budget["runtime_identity"] = runtime_identity.clone();
     persist_agent_role_state_fenced_queued(
             state.postgres.as_ref(),
-        state.workspace_manager.as_ref(),
+            state.workspace_manager.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -8115,7 +8115,7 @@ async fn run_tool_followup_inner(
     };
     persist_agent_role_state_fenced_queued(
             state.postgres.as_ref(),
-        state.workspace_manager.as_ref(),
+            state.workspace_manager.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
