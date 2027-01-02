@@ -4220,22 +4220,21 @@ pub async fn pg_configure_reviewed_domain_cutover_requirements(
             "target_schema":schema,"target_table":target_table,"domain":domain
         }));
     }
-    // Validate every domain before mutating any requirement row. The previous
-    // per-domain autocommit loop could leave a partially refreshed inventory if
-    // a later domain was already frozen or had an invalid table set.
+    // Lock each existing domain state row before checking it. Freeze/cutover
+    // updates use the same row, so the state cannot transition between this
+    // validation and the atomic requirements write.
+    let mut tx = pool.begin().await.map_err(|e| format!("Cutover requirement transaction start failed: {e}"))?;
     for (domain, tables) in &grouped {
         if tables.is_empty() || tables.len() > 512 {
             return Err(format!("REVIEWED_CUTOVER_TABLE_COUNT_INVALID: {domain}"));
         }
-        let protected: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM runtime.domain_migration_state WHERE domain=$1 AND status IN ('frozen','cutover'))"
-        ).bind(domain).fetch_one(pool).await.map_err(|e|e.to_string())?;
-        if protected {
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM runtime.domain_migration_state WHERE domain=$1 FOR UPDATE"
+        ).bind(domain).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+        if matches!(status.as_deref(), Some("frozen" | "cutover")) {
             return Err(format!("CUTOVER_REQUIREMENTS_IMMUTABLE_AFTER_FREEZE: {domain}"));
         }
     }
-
-    let mut tx = pool.begin().await.map_err(|e| format!("Cutover requirement transaction start failed: {e}"))?;
     let mut configured = Vec::with_capacity(grouped.len());
     for (domain, tables) in grouped {
         let required: Vec<String> = tables.into_iter().collect();
