@@ -1227,75 +1227,159 @@ pub async fn heartbeat_job(
     })))
 }
 pub async fn request_directory_registration(
-    State(state): State<Arc<AppState>>, Path(id): Path<String>, headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _target_project_id=require_asset_project_write(&state,&id).await?;
-    let timestamp=now(); let command_id=Uuid::new_v4().to_string();
-    let affected=if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let changed=sqlx::query("INSERT INTO agent.asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) SELECT $1,$2,id,'select_directory','{}'::jsonb,$3 FROM agent.asset_agents WHERE asset_project_id=$2 AND status IN ('paired','online') AND last_seen_unix >= $4 ORDER BY last_seen_unix DESC,id LIMIT 1")
-            .bind(&command_id).bind(&id).bind(timestamp).bind(timestamp.saturating_sub(30)).execute(&mut *tx).await
-            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.rows_affected();
-        if changed==1 {
-            let event_id=format!("{command_id}:created");
-            let payload=json!({"asset_project_id":id,"command_id":command_id,"command_type":"select_directory"});
-            crate::postgres::pg_enqueue_domain_outbox(
-                &mut tx,&event_id,"asset","asset_agent_command",&command_id,
-                "asset.agent_command.created",&payload,&event_id,timestamp
-            ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        }
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        changed
-    } else {
-        state.agent_writer.execute("asset.request_directory_registration",vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) SELECT ?, ?, id, 'select_directory', '{}', ? FROM asset_agents WHERE asset_project_id=? AND status IN ('paired','online') AND last_seen_unix>=? ORDER BY last_seen_unix DESC,id LIMIT 1",
-            vec![crate::sqlite_writer::SqliteValue::Text(command_id.clone()),crate::sqlite_writer::SqliteValue::Text(id.clone()),crate::sqlite_writer::SqliteValue::Integer(timestamp),crate::sqlite_writer::SqliteValue::Text(id.clone()),crate::sqlite_writer::SqliteValue::Integer(timestamp.saturating_sub(30))]
-        ).expect_rows_affected(1)]).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.rows_affected
-    };
-    if affected!=1 { return Err(err(StatusCode::CONFLICT,"No paired Asset Agent is online")); }
+    require_asset_project_write_postgres(&state, &id).await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for directory registration",
+            )
+        })?
+        .agent;
+    let timestamp = now();
+    let command_id = Uuid::new_v4().to_string();
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let changed = sqlx::query(
+        "INSERT INTO agent.asset_agent_commands
+         (id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
+         SELECT $1,$2,id,'select_directory','{}'::jsonb,$3
+         FROM agent.asset_agents
+         WHERE asset_project_id=$2 AND status IN ('paired','online')
+           AND last_seen_unix >= $4
+         ORDER BY last_seen_unix DESC,id LIMIT 1",
+    )
+    .bind(&command_id)
+    .bind(&id)
+    .bind(timestamp)
+    .bind(timestamp.saturating_sub(30))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if changed.rows_affected() != 1 {
+        return Err(err(StatusCode::CONFLICT, "No paired Asset Agent is online"));
+    }
+    let event_id = format!("{command_id}:created");
+    let payload = json!({
+        "asset_project_id": id,
+        "command_id": command_id,
+        "command_type": "select_directory"
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_agent_command",
+        &command_id,
+        "asset.agent_command.created",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({"command_id":command_id,"status":"pending"})))
 }
 
 pub async fn request_game_project_directory_registration(
-    State(state): State<Arc<AppState>>, Path(asset_project_id): Path<String>, headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Path(asset_project_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _linked_project=require_asset_project_write(&state,&asset_project_id).await?;
-    let row=if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        sqlx::query("SELECT target_project_id FROM agent.asset_projects WHERE id=$1").bind(&asset_project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    } else {
-        sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?").bind(&asset_project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    }.ok_or_else(||err(StatusCode::NOT_FOUND,"Asset Project was not found"))?;
-    let game_project_id:Option<String>=row.try_get("target_project_id").map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let game_project_id=game_project_id.filter(|v|!v.trim().is_empty()).ok_or_else(||err(StatusCode::CONFLICT,"Link a Game Project before registering its local directory"))?;
-    let timestamp=now(); let command_id=Uuid::new_v4().to_string(); let payload=json!({"game_project_id":game_project_id});
-    let affected=if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let changed=sqlx::query("INSERT INTO agent.asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) SELECT $1,$2,id,'select_game_project_directory',$3,$4 FROM agent.asset_agents WHERE asset_project_id=$2 AND status IN ('paired','online') AND last_seen_unix >= $5 ORDER BY last_seen_unix DESC,id LIMIT 1")
-            .bind(&command_id).bind(&asset_project_id).bind(sqlx::types::Json(payload.clone())).bind(timestamp).bind(timestamp.saturating_sub(30)).execute(&mut *tx).await
-            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.rows_affected();
-        if changed==1 {
-            let event_id=format!("{command_id}:created");
-            let event_payload=json!({"asset_project_id":asset_project_id,"command_id":command_id,"command_type":"select_game_project_directory","game_project_id":game_project_id});
-            crate::postgres::pg_enqueue_domain_outbox(
-                &mut tx,&event_id,"asset","asset_agent_command",&command_id,
-                "asset.agent_command.created",&event_payload,&event_id,timestamp
-            ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        }
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        changed
-    } else {
-        state.agent_writer.execute("asset.request_game_project_directory_registration",vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) SELECT ?, ?, id, 'select_game_project_directory', ?, ? FROM asset_agents WHERE asset_project_id=? AND status IN ('paired','online') AND last_seen_unix>=? ORDER BY last_seen_unix DESC,id LIMIT 1",
-            vec![crate::sqlite_writer::SqliteValue::Text(command_id.clone()),crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),crate::sqlite_writer::SqliteValue::Text(payload.to_string()),crate::sqlite_writer::SqliteValue::Integer(timestamp),crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),crate::sqlite_writer::SqliteValue::Integer(timestamp.saturating_sub(30))]
-        ).expect_rows_affected(1)]).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.rows_affected
-    };
-    if affected!=1 { return Err(err(StatusCode::CONFLICT,"No paired Asset Agent is online")); }
-    Ok(Json(json!({"command_id":command_id,"status":"pending","game_project_id":game_project_id})))
+    require_asset_project_write_postgres(&state, &asset_project_id).await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for game directory registration",
+            )
+        })?
+        .agent;
+    let game_project_id: Option<String> =
+        sqlx::query_scalar("SELECT target_project_id FROM agent.asset_projects WHERE id=$1")
+            .bind(&asset_project_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
+    let game_project_id = game_project_id
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            err(
+                StatusCode::CONFLICT,
+                "Link a Game Project before registering its local directory",
+            )
+        })?;
+    let timestamp = now();
+    let command_id = Uuid::new_v4().to_string();
+    let payload = json!({"game_project_id":game_project_id});
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let changed = sqlx::query(
+        "INSERT INTO agent.asset_agent_commands
+         (id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
+         SELECT $1,$2,id,'select_game_project_directory',$3,$4
+         FROM agent.asset_agents
+         WHERE asset_project_id=$2 AND status IN ('paired','online')
+           AND last_seen_unix >= $5
+         ORDER BY last_seen_unix DESC,id LIMIT 1",
+    )
+    .bind(&command_id)
+    .bind(&asset_project_id)
+    .bind(sqlx::types::Json(payload.clone()))
+    .bind(timestamp)
+    .bind(timestamp.saturating_sub(30))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if changed.rows_affected() != 1 {
+        return Err(err(StatusCode::CONFLICT, "No paired Asset Agent is online"));
+    }
+    let event_id = format!("{command_id}:created");
+    let event_payload = json!({
+        "asset_project_id": asset_project_id,
+        "command_id": command_id,
+        "command_type": "select_game_project_directory",
+        "game_project_id": game_project_id
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_agent_command",
+        &command_id,
+        "asset.agent_command.created",
+        &event_payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "command_id": command_id,
+        "status": "pending",
+        "game_project_id": game_project_id
+    })))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
