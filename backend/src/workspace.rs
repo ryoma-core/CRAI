@@ -2809,11 +2809,21 @@ pub async fn create_patch_batch_postgres_in_transaction(
             }
         }
     }
+    let event_payload=json!({
+        "batch_id":command.batch_id,"project_id":command.project_id,"task_id":command.task_id,
+        "title":command.title,"file_count":previews.len(),"total_bytes":command.total_bytes,
+        "agent_action_key":command.agent_action_key
+    });
+    let now=chrono::Utc::now().timestamp();
     crate::postgres_integrity::append_project_audit(
         connection,&command.project_id,"patch_batch.proposed",Some(&command.batch_id),"local_user",
-        json!({"title":command.title,"file_count":previews.len(),"total_bytes":command.total_bytes}),
-        chrono::Utc::now().timestamp()
+        event_payload.clone(),now
     ).await.map_err(|error|format!("Patch Batch audit append failed: {error}"))?;
+    let event_id=Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(
+        connection,&event_id,"agent","patch_batch",&command.batch_id,
+        "agent.patch_batch.proposed",&event_payload,&event_id,now
+    ).await.map_err(|error|format!("Patch Batch Outbox enqueue failed: {error}"))?;
     Ok(json!({
         "batch_id":command.batch_id,"project_id":command.project_id,"task_id":command.task_id,
         "title":command.title,"status":"proposed","file_count":previews.len(),
