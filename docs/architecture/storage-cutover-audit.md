@@ -316,3 +316,13 @@ A consolidated Windows CI run is requested for the current PostgreSQL cutover ch
 - User conversation save, personal delete, archive/restore, and archived conversation delete now enqueue User-domain Outbox events inside the same PostgreSQL transaction as the domain mutation. User events currently have no required downstream consumer configured; this is an event ledger record, not a claim that a User Outbox consumer exists.
 - The remaining `workspace.rs` Project/Patch/Task/Conversation helper paths still contain SQLite pool/Writer references and require further PostgreSQL migration. Startup still initializes SQLite and starts the Writer queues; neither has been removed yet.
 - These are source changes only. Rust formatting/build/tests and PostgreSQL runtime behavior remain unverified pending the next Windows CI run and the operator's local validation.
+
+## 2027-01-02 follow-up: Workspace User and Patch Proposal repositories
+
+- User conversation create/list/detail/delete/archive/restore endpoints now use PostgreSQL directly; the handler-level SQLite fallback branches were removed. Production User routing helpers are no longer controlled by `CRAI_POSTGRES_USER_READS` / `CRAI_POSTGRES_USER_WRITES`; SQLite fixture routing remains test-only while other Workspace/Project adapters are still under migration.
+- User conversation save/delete/archive/restore mutations now append User-domain Outbox events in the same PostgreSQL transaction as their domain change. No User downstream consumer is configured yet, so these events are durable records with zero required consumers, not proof of an active User consumer.
+- Patch Proposal create/approve/reject handlers now use PostgreSQL directly. Create/approve/reject persist domain state, patch event, project audit, and Outbox event in one transaction. Rejection also updates linked Patch Batch state, linked Agent Run outcome, and Agent Experience records in the same transaction.
+- Knowledge Search catalog count no longer has a SQLite fallback.
+- HNSW manifest validation now requires the SHA-256 fingerprint of the exact source embedding JSONL. Full and incremental HNSW builds persist that fingerprint, and legacy manifests with missing/malformed fingerprints are rejected rather than silently treated as compatible.
+- Remaining Workspace Project/Patch Batch/Task operations still contain SQLite Writer/Pool paths. Startup still creates SQLite pools and Writer queues. Elasticsearch workspace lifecycle metadata is still stored in the shared ES metadata index; PostgreSQL recovery-ledger ownership remains to be implemented.
+- Source changes are committed but not locally compiled or tested. CI and local PostgreSQL verification remain outstanding.
