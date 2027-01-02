@@ -6733,7 +6733,7 @@ async fn record_runtime_probe_health_queued(
         now_unix: unix_now_seconds(),
     };
     if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime probe health".to_owned())?.agent;
+        let pool=&postgres.ok_or_else(||"PostgreSQL Runtime pool is unavailable for Agent probe health".to_owned())?.runtime;
         return crate::postgres::pg_record_agent_runtime_probe_health(pool,&command.runtime_url,command.succeeded,command.now_unix).await;
     }
     let task = crate::workspace::workspace_writer_task("agent.runtime_probe.health.persist");
@@ -6787,7 +6787,7 @@ async fn claim_runtime_recovery_probe_queued(
         lease_until_unix: now_unix.saturating_add(10),
     };
     if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime recovery probe claim".to_owned())?.agent;
+        let pool=&postgres.ok_or_else(||"PostgreSQL Runtime pool is unavailable for Agent recovery probe claim".to_owned())?.runtime;
         return crate::postgres::pg_claim_agent_runtime_recovery_probe(pool,&command.runtime_url,command.now_unix,command.lease_until_unix).await;
     }
     let task = crate::workspace::workspace_writer_task("agent.runtime_probe.recovery.claim");
