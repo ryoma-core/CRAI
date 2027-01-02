@@ -1597,6 +1597,90 @@ impl WorkspaceManager {
     // Elasticsearch receives only execution-scoped retrieval context through
     // WorkspaceLease::index_records and is cleaned after response delivery.
 
+    /// Count only the legacy durable-domain document kinds that were
+    /// historically mirrored into Elasticsearch. Execution-scoped workspace
+    /// records are deliberately excluded from this inventory.
+    pub async fn inspect_legacy_domain_projections(&self) -> Result<Value, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is disabled; legacy projection inventory is unavailable".into());
+        }
+        let targets = [
+            (WorkspaceIndex::Documents, vec!["knowledge_source_version"]),
+            (WorkspaceIndex::AgentResults, vec![
+                "asset_job_lifecycle",
+                "agent_dispatch",
+                "agent_run",
+                "agent_round_plan",
+                "agent_action_checkpoint",
+                "agent_inter_message",
+            ]),
+        ];
+        let mut inventory = Vec::new();
+        for (kind, record_kinds) in targets {
+            let index = self.index_name(kind);
+            let url = self.url(&format!("{index}/_count"))?;
+            let response = self.authenticated(self.client.post(&url))
+                .json(&json!({"query":{"terms":{"record_kind":record_kinds}}}))
+                .send().await
+                .map_err(|error| format!("Legacy projection inventory failed for {index}: {error}"))?;
+            let status = response.status();
+            let payload = read_json_response_limited(response, MAX_ERROR_RESPONSE_BYTES, "Legacy projection inventory").await?;
+            if !status.is_success() {
+                return Err(format!("Legacy projection inventory failed for {index}: HTTP {status}: {payload}"));
+            }
+            inventory.push(json!({
+                "index":index,
+                "record_kinds":record_kinds,
+                "count":payload.get("count").and_then(Value::as_u64).unwrap_or(0)
+            }));
+        }
+        Ok(json!({"inventory":inventory,"deletion_performed":false}))
+    }
+
+    /// Delete only the exact legacy durable-domain record kinds. The explicit
+    /// confirmation token is required; no index or workspace-wide deletion is
+    /// ever issued by this operation.
+    pub async fn purge_legacy_domain_projections(&self, confirmation: &str) -> Result<Value, String> {
+        if confirmation != "PURGE_LEGACY_DOMAIN_PROJECTIONS" {
+            return Err("Legacy projection cleanup confirmation token is invalid".into());
+        }
+        let inventory = self.inspect_legacy_domain_projections().await?;
+        let targets = [
+            (WorkspaceIndex::Documents, vec!["knowledge_source_version"]),
+            (WorkspaceIndex::AgentResults, vec![
+                "asset_job_lifecycle",
+                "agent_dispatch",
+                "agent_run",
+                "agent_round_plan",
+                "agent_action_checkpoint",
+                "agent_inter_message",
+            ]),
+        ];
+        let mut results = Vec::new();
+        for (kind, record_kinds) in targets {
+            let index = self.index_name(kind);
+            let url = self.url(&format!("{index}/_delete_by_query?conflicts=abort&refresh=true&wait_for_completion=true"))?;
+            let response = self.authenticated(self.client.post(&url))
+                .json(&json!({"query":{"terms":{"record_kind":record_kinds}}}))
+                .send().await
+                .map_err(|error| format!("Legacy projection cleanup failed for {index}: {error}"))?;
+            let status = response.status();
+            let payload = read_json_response_limited(response, MAX_ERROR_RESPONSE_BYTES, "Legacy projection cleanup").await?;
+            if !status.is_success() {
+                return Err(format!("Legacy projection cleanup failed for {index}: HTTP {status}: {payload}"));
+            }
+            if payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty()) {
+                return Err(format!("Legacy projection cleanup reported item failures for {index}: {payload}"));
+            }
+            results.push(json!({
+                "index":index,
+                "deleted":payload.get("deleted").and_then(Value::as_u64).unwrap_or(0),
+                "version_conflicts":payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0)
+            }));
+        }
+        Ok(json!({"before":inventory,"cleanup":results,"deletion_performed":true}))
+    }
+
     pub async fn index_for_execution(
         &self,
         kind: WorkspaceIndex,
