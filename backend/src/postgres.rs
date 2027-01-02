@@ -4220,24 +4220,45 @@ pub async fn pg_configure_reviewed_domain_cutover_requirements(
             "target_schema":schema,"target_table":target_table,"domain":domain
         }));
     }
-    let mut configured = Vec::new();
-    for (domain, tables) in grouped {
+    // Validate every domain before mutating any requirement row. The previous
+    // per-domain autocommit loop could leave a partially refreshed inventory if
+    // a later domain was already frozen or had an invalid table set.
+    for (domain, tables) in &grouped {
         if tables.is_empty() || tables.len() > 512 {
             return Err(format!("REVIEWED_CUTOVER_TABLE_COUNT_INVALID: {domain}"));
         }
         let protected: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM runtime.domain_migration_state WHERE domain=$1 AND status IN ('frozen','cutover'))"
-        ).bind(&domain).fetch_one(pool).await.map_err(|e|e.to_string())?;
+        ).bind(domain).fetch_one(pool).await.map_err(|e|e.to_string())?;
         if protected {
             return Err(format!("CUTOVER_REQUIREMENTS_IMMUTABLE_AFTER_FREEZE: {domain}"));
         }
+    }
+
+    let mut tx = pool.begin().await.map_err(|e| format!("Cutover requirement transaction start failed: {e}"))?;
+    let mut configured = Vec::with_capacity(grouped.len());
+    for (domain, tables) in grouped {
         let required: Vec<String> = tables.into_iter().collect();
-        pg_set_domain_cutover_requirements(pool, &domain, &required, minimum_rollback_seconds).await?;
+        let value = serde_json::Value::Array(
+            required.iter().cloned().map(serde_json::Value::String).collect()
+        );
+        sqlx::query(
+            "INSERT INTO runtime.domain_cutover_requirements
+                (domain,required_tables,minimum_rollback_seconds)
+             VALUES($1,$2,$3)
+             ON CONFLICT(domain) DO UPDATE SET
+                required_tables=EXCLUDED.required_tables,
+                minimum_rollback_seconds=EXCLUDED.minimum_rollback_seconds,
+                updated_at=now()"
+        ).bind(&domain).bind(value).bind(minimum_rollback_seconds)
+         .execute(&mut *tx).await
+         .map_err(|e| format!("Cutover requirement update failed for {domain}: {e}"))?;
         configured.push(serde_json::json!({
             "domain":domain,"required_table_count":required.len(),
             "required_tables":required,"minimum_rollback_seconds":minimum_rollback_seconds
         }));
     }
+    tx.commit().await.map_err(|e| format!("Cutover requirement transaction commit failed: {e}"))?;
     Ok(serde_json::json!({
         "configured_domain_count":configured.len(),
         "domains":configured,
