@@ -1752,32 +1752,75 @@ pub async fn search(
 
     // User history remains owned by User DB. Project scoping is enforced in SQL.
     if source_enabled(&request, "conversation") {
-        let rows = sqlx::query(
-            "SELECT m.id AS message_id,m.conversation_id,m.role,m.content,m.created_at,c.title,c.project_id
-             FROM messages m JOIN conversations c ON c.id=m.conversation_id
-             WHERE lower(m.content) LIKE ? AND (? IS NULL OR c.project_id=?)
-               AND (?=1 OR c.is_archived=0)
-             ORDER BY m.created_at DESC LIMIT ?",
-        )
-        .bind(&pattern)
-        .bind(request.project_id.as_deref())
-        .bind(request.project_id.as_deref())
-        .bind(request.include_archived as i64)
-        .bind(limit as i64)
-        .fetch_all(&state.user_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        searched.push("conversation".into());
-        for row in rows {
-            let content: String = row.try_get("content").unwrap_or_default();
-            hits.push(json!({
-                "source_kind":"conversation", "source_id":row.try_get::<String,_>("message_id").unwrap_or_default(),
-                "namespace":row.try_get::<String,_>("conversation_id").unwrap_or_default(),
-                "project_id":row.try_get::<Option<String>,_>("project_id").unwrap_or(None),
-                "title":row.try_get::<String,_>("title").unwrap_or_default(),
-                "role":row.try_get::<String,_>("role").unwrap_or_default(),
-                "created_at":row.try_get::<String,_>("created_at").unwrap_or_default(),
-                "snippet":content.chars().take(1200).collect::<String>(),
-                "locator":{"conversation_id":row.try_get::<String,_>("conversation_id").unwrap_or_default()}
-            }));
+        let postgres_user_reads = std::env::var("CRAI_POSTGRES_USER_READS").is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        });
+        if postgres_user_reads {
+            let pool = &state.postgres.as_ref().ok_or_else(|| error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL User storage is enabled but unavailable",
+            ))?.user;
+            let rows = sqlx::query(
+                "SELECT m.id AS message_id,m.conversation_id,m.role,m.content,
+                        to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at,
+                        c.title,c.project_id
+                 FROM user_domain.messages m
+                 JOIN user_domain.conversations c ON c.id=m.conversation_id
+                 WHERE lower(m.content) LIKE $1
+                   AND ($2::TEXT IS NULL OR c.project_id=$2)
+                   AND ($3::BOOLEAN OR NOT c.is_archived)
+                 ORDER BY m.created_at DESC,m.id DESC LIMIT $4",
+            )
+            .bind(&pattern)
+            .bind(request.project_id.as_deref())
+            .bind(request.include_archived)
+            .bind(limit as i64)
+            .fetch_all(pool).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            searched.push("conversation".into());
+            for row in rows {
+                let content: String = row.try_get("content").unwrap_or_default();
+                let conversation_id: String = row.try_get("conversation_id").unwrap_or_default();
+                hits.push(json!({
+                    "source_kind":"conversation",
+                    "source_id":row.try_get::<String,_>("message_id").unwrap_or_default(),
+                    "namespace":conversation_id,
+                    "project_id":row.try_get::<Option<String>,_>("project_id").unwrap_or(None),
+                    "title":row.try_get::<String,_>("title").unwrap_or_default(),
+                    "role":row.try_get::<String,_>("role").unwrap_or_default(),
+                    "created_at":row.try_get::<String,_>("created_at").unwrap_or_default(),
+                    "snippet":content.chars().take(1200).collect::<String>(),
+                    "locator":{"conversation_id":conversation_id}
+                }));
+            }
+        } else {
+            let rows = sqlx::query(
+                "SELECT m.id AS message_id,m.conversation_id,m.role,m.content,m.created_at,c.title,c.project_id
+                 FROM messages m JOIN conversations c ON c.id=m.conversation_id
+                 WHERE lower(m.content) LIKE ? AND (? IS NULL OR c.project_id=?)
+                   AND (?=1 OR c.is_archived=0)
+                 ORDER BY m.created_at DESC LIMIT ?",
+            )
+            .bind(&pattern)
+            .bind(request.project_id.as_deref())
+            .bind(request.project_id.as_deref())
+            .bind(request.include_archived as i64)
+            .bind(limit as i64)
+            .fetch_all(&state.user_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            searched.push("conversation".into());
+            for row in rows {
+                let content: String = row.try_get("content").unwrap_or_default();
+                let conversation_id: String = row.try_get("conversation_id").unwrap_or_default();
+                hits.push(json!({
+                    "source_kind":"conversation", "source_id":row.try_get::<String,_>("message_id").unwrap_or_default(),
+                    "namespace":conversation_id,
+                    "project_id":row.try_get::<Option<String>,_>("project_id").unwrap_or(None),
+                    "title":row.try_get::<String,_>("title").unwrap_or_default(),
+                    "role":row.try_get::<String,_>("role").unwrap_or_default(),
+                    "created_at":row.try_get::<String,_>("created_at").unwrap_or_default(),
+                    "snippet":content.chars().take(1200).collect::<String>(),
+                    "locator":{"conversation_id":conversation_id}
+                }));
+            }
         }
     }
 
