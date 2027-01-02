@@ -119,8 +119,8 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 59 {
-        return Err(format!("PostgreSQL migration version {migration_version} is below required version 59 (Agent experience and native telemetry repositories)").into());
+    if migration_version < 61 {
+        return Err(format!("PostgreSQL migration version {migration_version} is below required version 61 (first-wave domain repositories)").into());
     }
     for schema in REQUIRED_SCHEMAS {
         let exists: bool = sqlx::query_scalar(
@@ -207,6 +207,25 @@ async fn verify_postgres_foundation(
         ("knowledge", "acquisition_evaluation_datasets"),
         ("knowledge", "acquisition_evaluation_cases"),
         ("knowledge", "acquisition_evaluations"),
+        ("agent", "cognitive_memory_relations"),
+        ("agent", "knowledge_graph_entities"),
+        ("agent", "knowledge_graph_entity_aliases"),
+        ("agent", "knowledge_graph_relations"),
+        ("agent", "asset_research_jobs"),
+        ("agent", "asset_research_sources"),
+        ("agent", "asset_research_claims"),
+        ("agent", "asset_research_claim_reviews"),
+        ("agent", "asset_research_claim_relations"),
+        ("agent", "asset_design_briefs"),
+        ("agent", "engineering_resource_policies"),
+        ("agent", "engineering_resource_samples"),
+        ("agent", "engineering_llm_request_metrics"),
+        ("agent", "engineering_observability_events"),
+        ("agent", "engineering_fault_injection_runs"),
+        ("agent", "cognitive_experience_lifecycle_events"),
+        ("agent", "cognitive_experience_evaluation_cursors"),
+        ("agent", "acceptance_test_links"),
+        ("agent", "independent_completion_judgements"),
     ] {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
