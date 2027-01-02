@@ -4264,11 +4264,32 @@ pub async fn upload_artifact(
         Ok(previous)
     }
     .await;
-    let previous_path = match db_result {
-        Ok(previous) => previous,
+    let (previous_path, commit_reconciled) = match db_result {
+        Ok(previous) => (previous, false),
         Err(error) => {
-            let _ = tokio::fs::remove_file(&path).await;
-            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+            // A failed COMMIT response can be ambiguous. Reconcile the durable
+            // pointer before deleting the immutable file that may now be live.
+            let committed_path: Option<String> = sqlx::query_scalar(
+                "SELECT storage_path FROM agent.asset_artifacts
+                 WHERE asset_project_id=$1 AND job_id=$2 AND filename=$3",
+            )
+            .bind(&project_id)
+            .bind(&job_id)
+            .bind(&filename)
+            .fetch_optional(pool)
+            .await
+            .map_err(|read_error| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Artifact commit result ambiguous ({error}); PostgreSQL reconciliation failed: {read_error}"),
+                )
+            })?;
+            if committed_path.as_deref() == Some(storage_path.as_str()) {
+                (None, true)
+            } else {
+                let _ = tokio::fs::remove_file(&path).await;
+                return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+            }
         }
     };
 
@@ -4285,7 +4306,8 @@ pub async fn upload_artifact(
         "filename": filename,
         "size_bytes": body.len(),
         "sha256": digest,
-        "url": format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/{filename}")
+        "url": format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/{filename}"),
+        "commit_reconciled": commit_reconciled
     })))
 }
 
