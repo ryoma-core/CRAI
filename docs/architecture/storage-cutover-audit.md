@@ -403,3 +403,12 @@ This is a foundation, not universal Agent migration completion. Confirmed remain
 - The binding table migration and new repository methods have not been applied to or exercised against the user's local PostgreSQL instance in this session.
 
 No Build, unit/integration tests, local database migration, data parity check, or CI success is claimed for these commits. The user must still perform the final Write Freeze, traffic cutover, SQLite DB removal, and rollback validation.
+
+
+## 2027-01-03 follow-up: Bound Agent role output staging
+
+- The fenced Agent role-state persistence path now checks for an existing PostgreSQL execution-to-workspace binding before persisting role output.
+- When an active binding exists, the full role output is staged in the shared Elasticsearch `AgentResults` workspace under a deterministic `source_id`. PostgreSQL receives compact role status metadata, a stable workspace record reference, and bounded evidence references instead of the full output body.
+- Unbound legacy Agent Runs retain their existing persistence path. This is deliberately transitional: root workspace binding for every independent Agent Run and background reasoning execution is still outstanding.
+- The Elasticsearch write and PostgreSQL fenced role-state update are not a cross-store atomic transaction. A failure or lease race can leave a transient record until workspace cleanup. The next lifecycle pass must attach and enforce dispatch fencing metadata during retrieval and reconcile failed staging through the PostgreSQL recovery ledger.
+- No compilation or test result is claimed for this change. The previous Windows CI run failed in Backend `cargo check` on pre-existing repository issues including duplicate PostgreSQL function definitions, missing `chrono` dependency wiring, and a missing `serde_json::json` import. The new Agent staging commit has not yet received a CI run.
