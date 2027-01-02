@@ -119,8 +119,8 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 61 {
-        return Err(format!("PostgreSQL migration version {migration_version} is below required version 61 (first-wave domain repositories)").into());
+    if migration_version < 62 {
+        return Err(format!("PostgreSQL migration version {migration_version} is below required version 62 (first-wave domain repositories and Cognitive Profile)").into());
     }
     for schema in REQUIRED_SCHEMAS {
         let exists: bool = sqlx::query_scalar(
@@ -226,6 +226,7 @@ async fn verify_postgres_foundation(
         ("agent", "cognitive_experience_evaluation_cursors"),
         ("agent", "acceptance_test_links"),
         ("agent", "independent_completion_judgements"),
+        ("agent", "cognitive_profiles"),
     ] {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
