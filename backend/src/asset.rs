@@ -2139,7 +2139,7 @@ pub async fn create_job(
     Json(p): Json<CreateJob>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let target_project_id = require_asset_project_write_postgres(&state, &id).await?;
+    let _target_project_id = require_asset_project_write_postgres(&state, &id).await?;
     if p.title.trim().is_empty() || p.brief.trim().is_empty() || p.brief.len() > 16000 {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -3032,28 +3032,84 @@ pub async fn create_job(
         priority,
         timestamp_unix: timestamp,
     };
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let project_exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_projects WHERE id=$1").bind(&id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if project_exists!=1 { return Err(err(StatusCode::NOT_FOUND,"Asset Project not found in PostgreSQL")); }
-        sqlx::query("INSERT INTO agent.asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,priority,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6::jsonb,'awaiting_approval',$7,$8,$8)")
-            .bind(&command.id).bind(&command.asset_project_id).bind(&command.job_type).bind(&command.title).bind(&command.brief).bind(&command.parameters_json).bind(command.priority).bind(command.timestamp_unix)
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let message_id=Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO agent.asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix) VALUES($1,$2,$3,'user',$4,$5)")
-            .bind(message_id).bind(&command.asset_project_id).bind(&command.id).bind(&command.brief).bind(command.timestamp_unix)
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let event_id=format!("{}:created",command.id);
-        let payload=json!({"asset_project_id":command.asset_project_id,"job_id":command.id,"job_type":command.job_type,"status":"awaiting_approval","priority":command.priority,"approval_required":true});
-        crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"asset","asset_job",&command.id,
-            "asset.job.created",&payload,&event_id,command.timestamp_unix
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"id":command.id,"status":"awaiting_approval","job_type":command.job_type,"priority":command.priority})));
-    Ok(Json(json!({"id":command.id,"status":"awaiting_approval","job_type":command.job_type,"priority":command.priority})))
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let project_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.asset_projects WHERE id=$1)",
+    )
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if !project_exists {
+        return Err(err(StatusCode::NOT_FOUND, "Asset Project not found in PostgreSQL"));
+    }
+    sqlx::query(
+        "INSERT INTO agent.asset_jobs(
+            id,asset_project_id,job_type,title,brief,parameters_json,
+            status,priority,created_at_unix,updated_at_unix
+         ) VALUES($1,$2,$3,$4,$5,$6::jsonb,'awaiting_approval',$7,$8,$8)",
+    )
+    .bind(&command.id)
+    .bind(&command.asset_project_id)
+    .bind(&command.job_type)
+    .bind(&command.title)
+    .bind(&command.brief)
+    .bind(&command.parameters_json)
+    .bind(command.priority)
+    .bind(command.timestamp_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let message_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO agent.asset_conversation_messages(
+            id,asset_project_id,job_id,role,content,created_at_unix
+         ) VALUES($1,$2,$3,'user',$4,$5)",
+    )
+    .bind(message_id)
+    .bind(&command.asset_project_id)
+    .bind(&command.id)
+    .bind(&command.brief)
+    .bind(command.timestamp_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let event_id = format!("{}:created", command.id);
+    let payload = json!({
+        "asset_project_id": command.asset_project_id,
+        "job_id": command.id,
+        "job_type": command.job_type,
+        "status": "awaiting_approval",
+        "priority": command.priority,
+        "approval_required": true
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_job",
+        &command.id,
+        "asset.job.created",
+        &payload,
+        &event_id,
+        command.timestamp_unix,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "id": command.id,
+        "status": "awaiting_approval",
+        "job_type": command.job_type,
+        "priority": command.priority
+    })))
 }
-
+}
 #[derive(Deserialize)]
 pub struct CreateAssetRevision {
     brief: String,
