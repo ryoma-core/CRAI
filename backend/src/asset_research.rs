@@ -229,6 +229,9 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
 pub async fn recover_interrupted_jobs(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
 ) -> Result<(), sqlx::Error> {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Ok(());
+    }
     let timestamp = now();
     writer.execute(
         "asset_research.recover_interrupted_jobs",
