@@ -6112,6 +6112,146 @@ pub async fn verify_user_and_evidence_identity_parity(
             return Err(format!("POSTGRES_PARITY_FAILED: {}", report.join("; ")));
         }
     }
+    let child_report = verify_evidence_child_content_parity(sqlite, evidence_pool).await?;
+    report.extend(child_report);
+    Ok(report)
+}
+
+/// Verify every Evidence child row's payload, not only its identity.
+/// Timestamp values are compared at Unix-second precision to account for
+/// SQLite text timestamps and PostgreSQL TIMESTAMPTZ representation.
+async fn verify_evidence_child_content_parity(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+) -> Result<Vec<String>, String> {
+    use sqlx::Row;
+    use std::collections::HashMap;
+
+    let mut report = Vec::with_capacity(2);
+    let mut offset = 0_i64;
+    let mut verified_hits = 0_i64;
+    loop {
+        let source_rows = sqlx::query(
+            "SELECT id,retrieval_run_id,query_index,channel,chunk_id,rank,score,distance
+             FROM retrieval_channel_hits ORDER BY id LIMIT 500 OFFSET ?",
+        )
+        .bind(offset)
+        .fetch_all(sqlite)
+        .await
+        .map_err(|error| format!("retrieval_channel_hits source page: {error}"))?;
+        if source_rows.is_empty() {
+            break;
+        }
+
+        let mut source = Vec::with_capacity(source_rows.len());
+        let mut ids = Vec::with_capacity(source_rows.len());
+        for row in source_rows {
+            let id: i64 = row.try_get("id").map_err(|e| e.to_string())?;
+            ids.push(id);
+            source.push((
+                id,
+                row.try_get::<String, _>("retrieval_run_id").map_err(|e| e.to_string())?,
+                row.try_get::<i64, _>("query_index").map_err(|e| e.to_string())?,
+                row.try_get::<String, _>("channel").map_err(|e| e.to_string())?,
+                row.try_get::<String, _>("chunk_id").map_err(|e| e.to_string())?,
+                row.try_get::<i64, _>("rank").map_err(|e| e.to_string())?,
+                row.try_get::<Option<f64>, _>("score").map_err(|e| e.to_string())?,
+                row.try_get::<Option<f64>, _>("distance").map_err(|e| e.to_string())?,
+            ));
+        }
+        let target_rows = sqlx::query(
+            "SELECT id,retrieval_run_id,query_index,channel,chunk_id,rank,score,distance
+             FROM evidence.retrieval_channel_hits WHERE id = ANY($1)",
+        )
+        .bind(&ids)
+        .fetch_all(postgres)
+        .await
+        .map_err(|error| format!("retrieval_channel_hits target page: {error}"))?;
+        let mut target = HashMap::with_capacity(target_rows.len());
+        for row in target_rows {
+            let id: i64 = row.try_get("id").map_err(|e| e.to_string())?;
+            target.insert(id, (
+                row.try_get::<String, _>("retrieval_run_id").map_err(|e| e.to_string())?,
+                row.try_get::<i32, _>("query_index").map_err(|e| e.to_string())? as i64,
+                row.try_get::<String, _>("channel").map_err(|e| e.to_string())?,
+                row.try_get::<String, _>("chunk_id").map_err(|e| e.to_string())?,
+                row.try_get::<i32, _>("rank").map_err(|e| e.to_string())? as i64,
+                row.try_get::<Option<f64>, _>("score").map_err(|e| e.to_string())?,
+                row.try_get::<Option<f64>, _>("distance").map_err(|e| e.to_string())?,
+            ));
+        }
+        for (id, run, query_index, channel, chunk, rank, score, distance) in source {
+            let actual = target.remove(&id).ok_or_else(|| {
+                format!("POSTGRES_CONTENT_PARITY_FAILED: retrieval_channel_hits missing id={id}")
+            })?;
+            if actual != (run, query_index, channel, chunk, rank, score, distance) {
+                return Err(format!(
+                    "POSTGRES_CONTENT_PARITY_FAILED: retrieval_channel_hits content mismatch id={id}"
+                ));
+            }
+            verified_hits += 1;
+        }
+        offset += 500;
+    }
+    report.push(format!("evidence.retrieval_channel_hits: content_verified={verified_hits}"));
+
+    offset = 0;
+    let mut verified_fallbacks = 0_i64;
+    loop {
+        let source_rows = sqlx::query(
+            "SELECT id,retrieval_run_id,reason,CAST(strftime('%s',created_at) AS INTEGER) AS created_epoch
+             FROM retrieval_fallbacks ORDER BY id LIMIT 500 OFFSET ?",
+        )
+        .bind(offset)
+        .fetch_all(sqlite)
+        .await
+        .map_err(|error| format!("retrieval_fallbacks source page: {error}"))?;
+        if source_rows.is_empty() {
+            break;
+        }
+        let mut source = Vec::with_capacity(source_rows.len());
+        let mut ids = Vec::with_capacity(source_rows.len());
+        for row in source_rows {
+            let id: i64 = row.try_get("id").map_err(|e| e.to_string())?;
+            ids.push(id);
+            source.push((
+                id,
+                row.try_get::<String, _>("retrieval_run_id").map_err(|e| e.to_string())?,
+                row.try_get::<String, _>("reason").map_err(|e| e.to_string())?,
+                row.try_get::<Option<i64>, _>("created_epoch").map_err(|e| e.to_string())?,
+            ));
+        }
+        let target_rows = sqlx::query(
+            "SELECT id,retrieval_run_id,reason,EXTRACT(EPOCH FROM created_at)::BIGINT AS created_epoch
+             FROM evidence.retrieval_fallbacks WHERE id = ANY($1)",
+        )
+        .bind(&ids)
+        .fetch_all(postgres)
+        .await
+        .map_err(|error| format!("retrieval_fallbacks target page: {error}"))?;
+        let mut target = HashMap::with_capacity(target_rows.len());
+        for row in target_rows {
+            let id: i64 = row.try_get("id").map_err(|e| e.to_string())?;
+            target.insert(id, (
+                row.try_get::<String, _>("retrieval_run_id").map_err(|e| e.to_string())?,
+                row.try_get::<String, _>("reason").map_err(|e| e.to_string())?,
+                row.try_get::<Option<i64>, _>("created_epoch").map_err(|e| e.to_string())?,
+            ));
+        }
+        for (id, run, reason, created_epoch) in source {
+            let actual = target.remove(&id).ok_or_else(|| {
+                format!("POSTGRES_CONTENT_PARITY_FAILED: retrieval_fallbacks missing id={id}")
+            })?;
+            if actual != (run, reason, created_epoch) {
+                return Err(format!(
+                    "POSTGRES_CONTENT_PARITY_FAILED: retrieval_fallbacks content mismatch id={id}"
+                ));
+            }
+            verified_fallbacks += 1;
+        }
+        offset += 500;
+    }
+    report.push(format!("evidence.retrieval_fallbacks: content_verified={verified_fallbacks}"));
     Ok(report)
 }
 
