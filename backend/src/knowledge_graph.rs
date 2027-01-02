@@ -1996,65 +1996,24 @@ pub async fn list_graph(
     let as_of = query.as_of_unix.unwrap_or_else(now_unix);
     let limit = query.limit.unwrap_or(500).clamp(1, 2000) as i64;
     let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let (entities,relations)=if postgres_enabled {
+    let (nodes,edges):(Vec<Value>,Vec<Value>)=if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
         let entities=sqlx::query("SELECT id,entity_type,canonical_name,aliases_json::text AS aliases_json,created_at_unix,updated_at_unix FROM agent.knowledge_graph_entities WHERE ($1::text IS NULL OR entity_type=$1) ORDER BY entity_type,canonical_key LIMIT $2")
             .bind(query.entity_type.as_deref()).bind(limit).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let relations=sqlx::query(
-            "SELECT r.id,r.predicate,CASE c.validation_status WHEN 'verified' THEN r.extraction_confidence WHEN 'unverified' THEN r.extraction_confidence*0.5 WHEN 'conflicted' THEN r.extraction_confidence*0.25 ELSE 0.0 END AS confidence,
-             r.confidence AS confidence_at_ingest,r.extraction_confidence,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,r.source_claim_id,
-             c.validation_status AS source_claim_status,s.canonical_name AS subject,o.canonical_name AS object,s.entity_type AS subject_type,o.entity_type AS object_type
-             FROM agent.knowledge_graph_relations r JOIN agent.knowledge_graph_entities s ON s.id=r.subject_entity_id
-             JOIN agent.knowledge_graph_entities o ON o.id=r.object_entity_id JOIN knowledge.claims c ON c.id=r.source_claim_id
-             WHERE c.validation_status IN ('verified','unverified','conflicted') AND r.valid_from_unix<=$1 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2)
-             AND ($3::text IS NULL OR s.entity_type=$3 OR o.entity_type=$3)
-             ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT $4"
-        ).bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(limit).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        (entities,relations)
+        let nodes=entities.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"entity_type":r.get::<String,_>("entity_type"),"name":r.get::<String,_>("canonical_name"),"aliases":serde_json::from_str::<Value>(&r.get::<String,_>("aliases_json")).unwrap_or(json!([])),"created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")})).collect();
+        let relations=sqlx::query("SELECT r.id,r.predicate,CASE c.validation_status WHEN 'verified' THEN r.extraction_confidence WHEN 'unverified' THEN r.extraction_confidence*0.5 WHEN 'conflicted' THEN r.extraction_confidence*0.25 ELSE 0.0 END AS confidence,r.confidence AS confidence_at_ingest,r.extraction_confidence,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,r.source_claim_id,c.validation_status AS source_claim_status,s.canonical_name AS subject,o.canonical_name AS object,s.entity_type AS subject_type,o.entity_type AS object_type FROM agent.knowledge_graph_relations r JOIN agent.knowledge_graph_entities s ON s.id=r.subject_entity_id JOIN agent.knowledge_graph_entities o ON o.id=r.object_entity_id JOIN knowledge.claims c ON c.id=r.source_claim_id WHERE c.validation_status IN ('verified','unverified','conflicted') AND r.valid_from_unix<=$1 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2) AND ($3::text IS NULL OR s.entity_type=$3 OR o.entity_type=$3) ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT $4")
+            .bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(limit).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let edges=relations.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"subject":r.get::<String,_>("subject"),"subject_type":r.get::<String,_>("subject_type"),"predicate":r.get::<String,_>("predicate"),"object":r.get::<String,_>("object"),"object_type":r.get::<String,_>("object_type"),"confidence":r.get::<f64,_>("confidence"),"confidence_at_ingest":r.get::<f64,_>("confidence_at_ingest"),"source_claim_status":r.get::<String,_>("source_claim_status"),"extraction_confidence":r.get::<f64,_>("extraction_confidence"),"source_claim_id":r.get::<String,_>("source_claim_id"),"valid_from_unix":r.get::<i64,_>("valid_from_unix"),"valid_to_unix":r.get::<Option<i64>,_>("valid_to_unix"),"observed_at_unix":r.get::<i64,_>("observed_at_unix")})).collect();
+        (nodes,edges)
     }else{
         let entities=sqlx::query("SELECT id,entity_type,canonical_name,aliases_json,created_at_unix,updated_at_unix FROM knowledge_graph_entities WHERE (? IS NULL OR entity_type=?) ORDER BY entity_type,canonical_key LIMIT ?")
             .bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let relations=sqlx::query(
-            "SELECT r.id,r.predicate,CASE c.validation_status WHEN 'verified' THEN r.extraction_confidence WHEN 'unverified' THEN r.extraction_confidence*0.5 WHEN 'conflicted' THEN r.extraction_confidence*0.25 ELSE 0.0 END AS confidence,
-             r.confidence AS confidence_at_ingest,r.extraction_confidence,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,r.source_claim_id,
-             c.validation_status AS source_claim_status,s.canonical_name AS subject,o.canonical_name AS object,s.entity_type AS subject_type,o.entity_type AS object_type
-             FROM knowledge_graph_relations r JOIN knowledge_graph_entities s ON s.id=r.subject_entity_id
-             JOIN knowledge_graph_entities o ON o.id=r.object_entity_id JOIN knowledge_claims c ON c.id=r.source_claim_id
-             WHERE c.validation_status IN ('verified','unverified','conflicted') AND r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
-             AND (? IS NULL OR s.entity_type=? OR o.entity_type=?) ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT ?"
-        ).bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit)
-            .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        (entities,relations)
+        let nodes=entities.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"entity_type":r.get::<String,_>("entity_type"),"name":r.get::<String,_>("canonical_name"),"aliases":serde_json::from_str::<Value>(&r.get::<String,_>("aliases_json")).unwrap_or(json!([])),"created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")})).collect();
+        let relations=sqlx::query("SELECT r.id,r.predicate,CASE c.validation_status WHEN 'verified' THEN r.extraction_confidence WHEN 'unverified' THEN r.extraction_confidence*0.5 WHEN 'conflicted' THEN r.extraction_confidence*0.25 ELSE 0.0 END AS confidence,r.confidence AS confidence_at_ingest,r.extraction_confidence,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,r.source_claim_id,c.validation_status AS source_claim_status,s.canonical_name AS subject,o.canonical_name AS object,s.entity_type AS subject_type,o.entity_type AS object_type FROM knowledge_graph_relations r JOIN knowledge_graph_entities s ON s.id=r.subject_entity_id JOIN knowledge_graph_entities o ON o.id=r.object_entity_id JOIN knowledge_claims c ON c.id=r.source_claim_id WHERE c.validation_status IN ('verified','unverified','conflicted') AND r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?) AND (? IS NULL OR s.entity_type=? OR o.entity_type=?) ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT ?")
+            .bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let edges=relations.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"subject":r.get::<String,_>("subject"),"subject_type":r.get::<String,_>("subject_type"),"predicate":r.get::<String,_>("predicate"),"object":r.get::<String,_>("object"),"object_type":r.get::<String,_>("object_type"),"confidence":r.get::<f64,_>("confidence"),"confidence_at_ingest":r.get::<f64,_>("confidence_at_ingest"),"source_claim_status":r.get::<String,_>("source_claim_status"),"extraction_confidence":r.get::<f64,_>("extraction_confidence"),"source_claim_id":r.get::<String,_>("source_claim_id"),"valid_from_unix":r.get::<i64,_>("valid_from_unix"),"valid_to_unix":r.get::<Option<i64>,_>("valid_to_unix"),"observed_at_unix":r.get::<i64,_>("observed_at_unix")})).collect();
+        (nodes,edges)
     };
-    let nodes: Vec<Value> = entities.into_iter().map(|row| json!({
-        "id":row.get::<String,_>("id"),
-        "entity_type":row.get::<String,_>("entity_type"),
-        "name":row.get::<String,_>("canonical_name"),
-        "aliases":serde_json::from_str::<Value>(&row.get::<String,_>("aliases_json")).unwrap_or(json!([])),
-        "created_at_unix":row.get::<i64,_>("created_at_unix"),
-        "updated_at_unix":row.get::<i64,_>("updated_at_unix")
-    })).collect();
-    let edges: Vec<Value> = relations
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id":row.get::<String,_>("id"),
-                "subject":row.get::<String,_>("subject"),
-                "subject_type":row.get::<String,_>("subject_type"),
-                "predicate":row.get::<String,_>("predicate"),
-                "object":row.get::<String,_>("object"),
-                "object_type":row.get::<String,_>("object_type"),
-                "confidence":row.get::<f64,_>("confidence"),
-                "confidence_at_ingest":row.get::<f64,_>("confidence_at_ingest"),
-                "source_claim_status":row.get::<String,_>("source_claim_status"),
-                "extraction_confidence":row.get::<f64,_>("extraction_confidence"),
-                "source_claim_id":row.get::<String,_>("source_claim_id"),
-                "valid_from_unix":row.get::<i64,_>("valid_from_unix"),
-                "valid_to_unix":row.get::<Option<i64>,_>("valid_to_unix"),
-                "observed_at_unix":row.get::<i64,_>("observed_at_unix")
-            })
-        })
-        .collect();
     let node_count = nodes.len();
     let edge_count = edges.len();
     Ok(Json(json!({
