@@ -667,6 +667,18 @@ pub async fn pg_requeue_domain_outbox(
     actor: &str,
     reason: &str,
 ) -> Result<bool, sqlx::Error> {
+    // Operator identity and rationale are part of the recovery audit contract.
+    // Reject empty/oversized input before opening a transaction or changing state.
+    if event_id.trim().is_empty()
+        || actor.trim().is_empty()
+        || actor.len() > 256
+        || reason.trim().is_empty()
+        || reason.len() > 4000
+    {
+        return Err(sqlx::Error::Protocol(
+            "Outbox requeue requires event ID, operator identity, and a 1..=4000 byte reason (actor <=256 bytes)".into()
+        ));
+    }
     let mut tx = pool.begin().await?;
     let row = sqlx::query(
         "SELECT domain FROM runtime.domain_outbox WHERE event_id=$1 AND dead_lettered_at IS NOT NULL FOR UPDATE"
