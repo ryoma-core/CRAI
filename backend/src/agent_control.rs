@@ -966,8 +966,7 @@ pub fn record_event_as(
     actor: &str,
     details: Value,
 ) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
-    let pool = state.agent_db.clone();
-    let writer = state.agent_writer.clone();
+    let postgres = state.postgres.as_ref().map(|p| p.runtime.clone());
     let project_id = project_id.to_owned();
     let event_type = event_type.to_owned();
     let resource_id = resource_id.map(str::to_owned);
@@ -980,63 +979,34 @@ pub fn record_event_as(
                 "Audit actor must contain 1..=128 bytes",
             ));
         }
-        let details_json = details.to_string();
-        // The previous hash is read optimistically. The writer insert checks it
-        // again inside its transaction; concurrent appends retry against the
-        // newly committed head instead of forking the per-project chain.
-        for _attempt in 0..16 {
-            let previous: Option<String> = sqlx::query_scalar(
-                "SELECT event_hash FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
-            )
-            .bind(&project_id)
-            .fetch_optional(&pool)
+        let Some(pool) = postgres else {
+            return Err(err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL runtime domain is required for project audit writes",
+            ));
+        };
+        let mut tx = pool
+            .begin()
             .await
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-            let created_at = now();
-            let id = Uuid::new_v4().to_string();
-            let event_hash = audit_event_hash_v2(AuditEventHashInput {
-                id: &id,
-                project_id: &project_id,
-                event_type: &event_type,
-                resource_id: resource_id.as_deref(),
-                actor: &actor,
-                previous_hash: previous.as_deref(),
-                created_at_unix: created_at,
-                details_json: &details_json,
-            });
-            let write = writer.execute(
-                "agent_control.append_audit_event",
-                vec![crate::sqlite_writer::WriteStatement::new(
-                    "INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) SELECT ?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT event_hash FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 1),'')=?",
-                    vec![
-                        crate::sqlite_writer::SqliteValue::Text(id),
-                        crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                        crate::sqlite_writer::SqliteValue::Text(event_type.clone()),
-                        resource_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                        crate::sqlite_writer::SqliteValue::Text(actor.clone()),
-                        crate::sqlite_writer::SqliteValue::Text(details_json.clone()),
-                        previous.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                        crate::sqlite_writer::SqliteValue::Text(event_hash),
-                        crate::sqlite_writer::SqliteValue::Integer(created_at),
-                        crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                        crate::sqlite_writer::SqliteValue::Text(previous.unwrap_or_default()),
-                    ],
-                ).expect_rows_affected(1)],
-            ).await;
-            match write {
-                Ok(_) => return Ok(()),
-                Err(error) if error.contains("expected 1 affected row(s), received 0") => {
-                    tokio::task::yield_now().await;
-                }
-                Err(error) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error)),
-            }
-        }
-        Err(err(
-            StatusCode::CONFLICT,
-            "Audit hash chain changed repeatedly while appending the event",
-        ))
+        crate::postgres_integrity::append_project_audit(
+            &mut tx,
+            &project_id,
+            &event_type,
+            resource_id.as_deref(),
+            &actor,
+            details,
+            now(),
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        tx.commit()
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        Ok(())
     }
 }
+
 /// Prepare the audit-chain insert for inclusion in a larger atomic Writer request.
 /// The prior hash is revalidated by the INSERT itself so callers can safely combine
 /// this statement with their domain mutation.
