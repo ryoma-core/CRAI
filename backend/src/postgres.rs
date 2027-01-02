@@ -4421,6 +4421,60 @@ pub async fn pg_append_agent_round_two_actions(
 }
 
 /// Read the persisted execution cursor and checkpoints for safe resume decisions.
+/// PostgreSQL-backed resume metadata helpers.
+pub async fn pg_agent_repair_attempt_count(pool:&PgPool,project_id:&str,run_id:&str)->Result<i64,String>{
+    sqlx::query_scalar("SELECT COUNT(*) FROM agent.agent_run_repair_attempts WHERE project_id=$1 AND run_id=$2")
+        .bind(project_id).bind(run_id).fetch_one(pool).await.map_err(|e|e.to_string())
+}
+
+pub async fn pg_agent_run_patch_state(pool:&PgPool,project_id:&str,run_id:&str)->Result<(bool,bool,bool,bool),String>{
+    let rows=sqlx::query(
+        "SELECT b.status FROM agent.agent_run_patch_batches l
+         JOIN agent.project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+         WHERE l.project_id=$1 AND l.run_id=$2"
+    ).bind(project_id).bind(run_id).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    use sqlx::Row;
+    let mut pending=false;let mut applied=false;let mut rejected=false;
+    for row in &rows {let status:String=row.try_get("status").map_err(|e|e.to_string())?;
+        pending|=matches!(status.as_str(),"proposed"|"approved");applied|=status=="applied";rejected|=status=="rejected";}
+    Ok((!rows.is_empty(),pending,applied,rejected))
+}
+
+pub async fn pg_agent_run_patch_summaries(pool:&PgPool,project_id:&str,run_id:&str)->Result<Vec<serde_json::Value>,String>{
+    use sqlx::Row;
+    let rows=sqlx::query(
+        "SELECT b.id,b.title,b.status,b.file_count,b.total_bytes
+         FROM agent.agent_run_patch_batches l
+         JOIN agent.project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+         WHERE l.project_id=$1 AND l.run_id=$2 ORDER BY l.created_at_unix"
+    ).bind(project_id).bind(run_id).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    Ok(rows.into_iter().map(|r|serde_json::json!({"batch_id":r.get::<String,_>("id"),
+        "title":r.get::<String,_>("title"),"status":r.get::<String,_>("status"),
+        "file_count":r.get::<i64,_>("file_count"),"total_bytes":r.get::<i64,_>("total_bytes")})).collect())
+}
+
+pub async fn pg_claim_agent_run_resume(pool:&PgPool,project_id:&str,run_id:&str,repair_budget_exhausted:bool,now:i64)->Result<bool,String>{
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let updated=sqlx::query(
+        "UPDATE agent.agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=$3
+         WHERE id=$1 AND project_id=$2 AND status IN ('failed','awaiting_approval') AND cancel_requested_at_unix IS NULL"
+    ).bind(run_id).bind(project_id).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if updated.rows_affected()!=1{return Ok(false);}
+    sqlx::query(
+        "UPDATE agent.agent_repair_runs SET status='active',updated_at_unix=$3
+         WHERE project_id=$1 AND run_id=$2 AND status IN ('interrupted','awaiting_approval')"
+    ).bind(project_id).bind(run_id).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let payload=serde_json::json!({"run_id":run_id,"repair_budget_exhausted":repair_budget_exhausted});
+    pg_enqueue_domain_outbox(&mut tx,&uuid::Uuid::new_v4().to_string(),"agent","agent_run",run_id,
+        "agent.run.resumed",&payload,&format!("agent.run.resumed:{run_id}:{now}"),now).await?;
+    crate::postgres_integrity::append_project_audit(&mut *tx,project_id,"agent_run.resumed",Some(run_id),"agent",payload.clone(),now).await?;
+    crate::postgres_integrity::append_cross_system_event(&mut *tx,project_id,
+        crate::cross_system_ledger::EventIngestRequest{source:"agent".into(),event_type:"agent.run.resumed".into(),
+            external_event_id:format!("agent-run:{run_id}:resumed:{now}"),correlation_id:Some(run_id.into()),
+            actor:Some("agent".into()),occurred_at_unix:Some(now),payload,evidence_refs:vec![format!("agent-run:{run_id}")]},now).await?;
+    tx.commit().await.map_err(|e|e.to_string())?;Ok(true)
+}
+
 pub async fn pg_load_agent_resume_state(
     pool: &PgPool,
     run_id: &str,
