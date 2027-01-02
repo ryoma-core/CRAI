@@ -726,30 +726,38 @@ pub async fn pg_requeue_domain_outbox(
     }
     let mut tx = pool.begin().await?;
     let row = sqlx::query(
-        "SELECT domain FROM runtime.domain_outbox WHERE event_id=$1 AND dead_lettered_at IS NOT NULL FOR UPDATE"
+        "SELECT domain,attempt_count FROM runtime.domain_outbox
+         WHERE event_id=$1 AND dead_lettered_at IS NOT NULL FOR UPDATE"
     ).bind(event_id).fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
         return Ok(false);
     };
     use sqlx::Row;
     let domain: String = row.try_get("domain")?;
+    let prior_attempt_count: i32 = row.try_get("attempt_count")?;
     sqlx::query(
-        "INSERT INTO runtime.domain_cutover_audit(domain,action,actor,reason)
-         VALUES($1,'rollback',$2,$3)",
+        "INSERT INTO runtime.domain_outbox_recovery_audit
+         (event_id,domain,action,actor,reason,prior_attempt_count)
+         VALUES($1,$2,'requeue',$3,$4,$5)",
     )
+    .bind(event_id)
     .bind(&domain)
     .bind(actor)
-    .bind(format!("outbox requeue {event_id}: {reason}"))
+    .bind(reason)
+    .bind(prior_attempt_count)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE runtime.domain_outbox SET dead_lettered_at=NULL,attempt_count=0,
          available_at=now(),lease_owner=NULL,lease_expires_at=NULL,last_error=NULL
-         WHERE event_id=$1",
+         WHERE event_id=$1 AND dead_lettered_at IS NOT NULL",
     )
     .bind(event_id)
     .execute(&mut *tx)
     .await?;
+    if updated.rows_affected() != 1 {
+        return Ok(false);
+    }
     tx.commit().await?;
     Ok(true)
 }
