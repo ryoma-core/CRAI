@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS runtime.cross_system_projection_checkpoints (
     audit_head_hash TEXT,
     audit_event_count BIGINT NOT NULL DEFAULT 0,
     checkpoint_hash TEXT NOT NULL,
-    verification_status TEXT NOT NULL CHECK (verification_status IN ('verified','failed')),
+    verification_status TEXT NOT NULL CHECK (verification_status IN ('verified','incomplete','failed')),
     verification_errors JSONB NOT NULL DEFAULT '[]'::jsonb,
     updated_at_unix BIGINT NOT NULL
 );
