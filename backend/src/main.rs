@@ -1476,7 +1476,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )).into());
             }
         }
-        println!("Cold Archive: PostgreSQL catalog row-count parity verified; SQLite initialization is skipped.");
+        let parity = postgres::verify_cold_archive_catalog_parity(
+            &databases.user,
+            &pools.user,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("Cold Archive PostgreSQL content parity failed: {error}"))
+        })?;
+        for item in parity {
+            println!("Cold Archive PostgreSQL parity: {item}");
+        }
+        println!("Cold Archive: PostgreSQL catalog content parity verified; SQLite initialization is skipped.");
     } else {
         cold_archive::initialize_queued(&databases.user, &user_writer, &cold_archive_root)
             .await
