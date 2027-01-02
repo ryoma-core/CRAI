@@ -4020,6 +4020,34 @@ pub async fn report_asset_job_result_postgres(
             "vision_status": command.vision_report.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str),
             "error": command.result.error.as_deref().map(|v| v.chars().take(512).collect::<String>())
         });
+        crate::cross_system_ledger::postgres_integrity::append_cross_system_event(
+            &mut *tx,
+            &target_project_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source: event_source.to_string(),
+                event_type: cross_event_type.clone(),
+                external_event_id: cross_event_id.clone(),
+                correlation_id: Some(command.job_id.clone()),
+                actor: Some("system:asset-agent".to_string()),
+                occurred_at_unix: Some(now()),
+                payload: cross_payload.clone(),
+                evidence_refs: Vec::new(),
+            },
+            now(),
+        )
+        .await
+        .map_err(|e| format!("ASSET_JOB_RESULT_INTEGRITY_ERROR: {e}"))?;
+        crate::cross_system_ledger::postgres_integrity::append_project_audit(
+            &mut *tx,
+            &target_project_id,
+            &lifecycle_event,
+            Some(&command.job_id),
+            "system:asset-agent",
+            cross_payload.clone(),
+            now(),
+        )
+        .await
+        .map_err(|e| format!("ASSET_JOB_RESULT_AUDIT_ERROR: {e}"))?;
         sqlx::query(
             "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
              VALUES($1,'project',$2,$3,$4::jsonb,to_timestamp($5),to_timestamp($5))
