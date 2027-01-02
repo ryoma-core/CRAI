@@ -376,3 +376,30 @@ Required implementation sequence:
 6. Route all LLM/Agent context construction through bounded workspace retrieval, then delete workspace records on terminal execution with crash/TTL recovery.
 
 Do not remove the existing SQLite Agent execution path until its callers and durable state transitions are migrated coherently. This audit entry is based on source inspection; it is not a Build/Test/CI result.
+
+
+### 12. Universal ephemeral workspace review and Agent execution binding foundation
+
+The target architecture has now been formally reviewed and approved with implementation conditions in `docs/architecture/universal-ephemeral-workspace-design-review.md`. The review clarifies that one logical Agent collaboration uses one root workspace; child execution IDs retain their own fencing/telemetry identity but bind to the root workspace. Independent background reasoning executions receive independent roots. It also documents the PostgreSQL/Elasticsearch saga boundary, server-side isolation, bounded retrieval, cleanup fencing, explicit result promotion, and failure handling.
+
+Implementation commits on master:
+
+- `1e1d8dce7970e650e152c48a34183357926643d0`: architecture design review.
+- `a477bca957cd99cc041636a4c74348b49e53d6e1`: clarify root workspace versus child execution identity and require Elasticsearch in production configuration.
+- `cff397164ae275c81f504792edf24845ce523e78`: PostgreSQL migration 0083 adds `agent.execution_workspace_bindings`, mapping durable Agent execution identities to a shared workspace without storing workspace bodies.
+- `953b6f447f002696416e98e39e9d1923f9cb754e`: PostgreSQL binding repository primitives and startup foundation requirement version 83.
+- `94afdb428d442489349133ceedaf9dda61a9c7d3`: trusted Elasticsearch workspace identity resolver.
+- `8fd9b7fd0a5e319dc5e6b81b564b4eaf2a3087ef`: Chat-associated Agent action dispatch now binds the Agent Run identity to its parent QueryExecution workspace.
+- `d76bba082daa0cf75dbe073b86d027a5150460e2`: strict workspace index/search APIs.
+- `f0029dc90478786cb42f8fa12093195cb7032ed7` and `1ddf8d5572dce59a4ce14c4b43d3595af2c7c20b`: Agent result staging and Agent context lookup fail closed when the required workspace is missing or unavailable.
+
+This is a foundation, not universal Agent migration completion. Confirmed remaining gaps in the current source include:
+
+- `workspace_manager.rs` still writes `_agent_workspace` into SQLite `project_tasks.details_json`.
+- Agent task/role state persistence still has code paths that store full `output_json` payloads in PostgreSQL and legacy SQLite role-state tables. These outputs must be classified: compact durable control/status versus transient role content. Transient content must move to ES; the PG state rows should retain only compact state and stable references.
+- The PG same-run context builder still reads `_agent_workspace` from `project_tasks.details_json`.
+- The new execution binding is currently registered from the Chat-associated Agent action dispatch path. Top-level Agent Run creation, task-scoped child execution, reviewer/tester role invocation, independent background reasoning, and full workspace lifecycle ownership still need integration.
+- Existing permissive workspace methods remain for legacy callers; every reasoning-path caller must be audited and moved to strict workspace APIs before the permissive methods can be removed.
+- The binding table migration and new repository methods have not been applied to or exercised against the user's local PostgreSQL instance in this session.
+
+No Build, unit/integration tests, local database migration, data parity check, or CI success is claimed for these commits. The user must still perform the final Write Freeze, traffic cutover, SQLite DB removal, and rollback validation.
