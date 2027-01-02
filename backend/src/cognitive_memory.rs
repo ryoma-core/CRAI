@@ -505,26 +505,27 @@ pub async fn consolidate_memories_in_transaction(
         .as_secs() as i64;
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     let mut similarity_pairs_created = 0usize;
-    for (
-        id,
-        category,
-        situation,
-        decision,
-        rationale,
-        outcome,
-        tags,
-        raw_confidence,
-        created_at,
-        source_run_id,
-        verification_run_id,
-        artifact_path,
-        artifact_sha256,
-        verifier_identity,
-        verified_at_unix,
-        verification_status,
-        age_days,
-    ) in rows
-    {
+    for row in rows {
+        let id: String = row.get("id");
+        let category: String = row.get("category");
+        let situation: String = row.get("situation");
+        let decision: String = row.get("decision");
+        let rationale: String = row.get("rationale");
+        let outcome: String = row.get("outcome");
+        let tags_json: String = row.get("tags_json");
+        let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+        let raw_confidence: f64 = row.get("confidence");
+        let created_at: String = row.get("created_at");
+        let source_run_id: Option<String> = row.get("source_run_id");
+        let verification_run_id: Option<String> = row.get("verification_run_id");
+        let artifact_path: Option<String> = row.get("artifact_path");
+        let artifact_sha256: String = row.get("artifact_sha256");
+        let verifier_identity: String = row.get("verifier_identity");
+        let verified_at_unix: Option<i64> = row.get("verified_at_unix");
+        let verification_status: String = row.get("verification_status");
+        let lifecycle_state: String = row.get("lifecycle_state");
+        let age_days: f64 = row.get("age_days");
+        let _ = (situation, decision, rationale, outcome, created_at);
         let confidence = normalize_memory_confidence(raw_confidence);
         let outcome_class = experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
             outcome: &outcome,

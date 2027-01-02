@@ -367,7 +367,7 @@ pub fn build_incremental_artifact(
     if base_manifest.embedding_model_id != embedding_model_id {
         return Err("Incremental HNSW base model does not match the requested model".into());
     }
-    let (delta_count, delta_dimensions, _) =
+    let (delta_count, delta_dimensions, delta_hash) =
         inspect_source(delta_embeddings_path, embedding_model_id)?;
     if delta_count == 0 {
         return Err("Incremental HNSW update contains no new vectors".into());
@@ -381,7 +381,16 @@ pub fn build_incremental_artifact(
         .checked_add(delta_count)
         .ok_or("Incremental HNSW vector count overflow")?;
     let current_dimensions = base_manifest.dimensions;
-    let current_hash = String::new();
+    let current_hash = {
+        use sha2::Digest;
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(b"CRAI-ANN-INCREMENTAL-SOURCE-V1");
+        hasher.update(base_manifest.source_embedding_sha256.as_bytes());
+        hasher.update(delta_hash.as_bytes());
+        hasher.update(base_count.to_le_bytes());
+        hasher.update(delta_count.to_le_bytes());
+        hex::encode(hasher.finalize())
+    };
     let _ = check_hnsw_build_vector_budget(current_count, current_dimensions)?;
     fs::create_dir_all(artifact_root)
         .map_err(|error| format!("ANN artifact root creation failed: {error}"))?;
@@ -462,7 +471,7 @@ pub fn build_incremental_artifact(
             embedding_model_id: embedding_model_id.into(),
             dimensions: current_dimensions,
             vector_count: current_count,
-            source_embedding_sha256: source_hash,
+            source_embedding_sha256: current_hash.clone(),
             graph_sha256: String::new(),
             data_sha256: String::new(),
             artifact_payload_sha256: artifact_payload_sha256(&staging)?,

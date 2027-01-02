@@ -637,8 +637,8 @@ impl WorkspaceManager {
                 "Elasticsearch is required for Agent workspace context but is disabled".into(),
             );
         }
-        if execution_id.trim().is_empty() {
-            return Err("Agent workspace context requires an execution identity".into());
+        if workspace_id.trim().is_empty() {
+            return Err("Agent workspace context requires a workspace identity".into());
         }
         if query.len() > MAX_QUERY_BYTES {
             return Err(format!(

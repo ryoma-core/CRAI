@@ -1,9 +1,9 @@
-fn unix_timestamp() -> Result<i64, std::convert::Infallible> {
+fn unix_timestamp() -> i64 {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    Ok(seconds.min(i64::MAX as u64) as i64)
+    seconds.min(i64::MAX as u64) as i64
 }
 
 mod adaptive_replanning;

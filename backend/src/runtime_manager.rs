@@ -1675,7 +1675,6 @@ impl RuntimeManager {
                             .expect("runtime request slot must be present"),
                         _distributed_admission: distributed_admission,
                         _postgres_distributed_admission: postgres_distributed_admission,
-                        _postgres_distributed_admission: postgres_distributed_admission,
                         _resource_admission: resource_admission,
                         model_id: None,
                         base_url: self.base_url.clone(),

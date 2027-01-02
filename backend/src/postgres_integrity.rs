@@ -515,10 +515,10 @@ pub async fn rebuild_project_projection(
     };
     let summary = json!({
         "schema_version":2,"project_id":project_id,
-        "last_ledger_sequence":last_sequence,"head_hash":cross_head,
+        "last_ledger_sequence":last_sequence,"head_hash":cross_head.clone(),
         "source_counts":source_counts,"event_type_counts":type_counts,
         "event_count":cross_count,"audit_last_ledger_sequence":audit_last_sequence,
-        "audit_head_hash":audit_previous,"audit_event_count":audit_count,
+        "audit_head_hash":audit_previous.clone(),"audit_event_count":audit_count,
         "verification_status":verification_status,
         "verification_errors":errors
     });
