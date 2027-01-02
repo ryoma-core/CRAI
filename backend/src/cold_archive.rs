@@ -1612,6 +1612,37 @@ async fn restore_conversation(
     Ok(messages.len())
 }
 
+fn postgres_user_reads_enabled() -> bool {
+    std::env::var("CRAI_POSTGRES_USER_READS").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    })
+}
+
+async fn list_archives_postgres(pool: &sqlx::PgPool) -> Result<Vec<ArchiveSummary>, String> {
+    let rows = sqlx::query(
+        r#"SELECT a.id,a.codec,a.format_version,a.archive_sha256,a.payload_sha256,
+                  a.compressed_size_bytes,a.uncompressed_size_bytes,a.record_count,
+                  a.created_at::text AS created_at,a.status,
+                  COUNT(c.conversation_id)::BIGINT AS conversation_count
+           FROM user_domain.cold_archives a
+           LEFT JOIN user_domain.cold_archive_conversations c ON c.archive_id=a.id
+           GROUP BY a.id ORDER BY a.created_at DESC"#,
+    ).fetch_all(pool).await.map_err(|error| error.to_string())?;
+    rows.into_iter().map(|row| Ok(ArchiveSummary {
+        id: row.try_get("id").map_err(|e| e.to_string())?,
+        codec: row.try_get("codec").map_err(|e| e.to_string())?,
+        format_version: row.try_get("format_version").map_err(|e| e.to_string())?,
+        archive_sha256: row.try_get("archive_sha256").map_err(|e| e.to_string())?,
+        payload_sha256: row.try_get("payload_sha256").map_err(|e| e.to_string())?,
+        compressed_size_bytes: row.try_get("compressed_size_bytes").map_err(|e| e.to_string())?,
+        uncompressed_size_bytes: row.try_get("uncompressed_size_bytes").map_err(|e| e.to_string())?,
+        record_count: row.try_get("record_count").map_err(|e| e.to_string())?,
+        created_at: row.try_get("created_at").map_err(|e| e.to_string())?,
+        status: row.try_get("status").map_err(|e| e.to_string())?,
+        conversation_count: row.try_get("conversation_count").map_err(|e| e.to_string())?,
+    })).collect()
+}
+
 fn api_error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Value>) {
     (status, Json(json!({"error":message.into()})))
 }
@@ -1620,9 +1651,14 @@ pub async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Vec<ArchiveSummary>>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    list_archives(&state.user_db)
-        .await
-        .map(Json)
+    if postgres_user_reads_enabled() {
+        let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
+        })?;
+        return list_archives_postgres(pool).await.map(Json)
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e));
+    }
+    list_archives(&state.user_db).await.map(Json)
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 #[derive(Debug, Clone, Serialize)]
@@ -1642,14 +1678,22 @@ pub async fn list_conversations(
     headers: HeaderMap,
 ) -> Result<Json<Vec<ArchiveConversationSummary>>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let rows = sqlx::query(
-        "SELECT conversation_id,title,created_at,updated_at,message_count,is_archived,restored_at \
-         FROM cold_archive_conversations WHERE archive_id=? ORDER BY updated_at DESC",
-    )
-    .bind(&archive_id)
-    .fetch_all(&state.user_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rows = if postgres_user_reads_enabled() {
+        let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
+        })?;
+        sqlx::query(
+            "SELECT conversation_id,title,created_at,updated_at,message_count,is_archived,restored_at::text AS restored_at \
+             FROM user_domain.cold_archive_conversations WHERE archive_id=$1 ORDER BY updated_at DESC",
+        ).bind(&archive_id).fetch_all(pool).await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    } else {
+        sqlx::query(
+            "SELECT conversation_id,title,created_at,updated_at,message_count,is_archived,restored_at \
+             FROM cold_archive_conversations WHERE archive_id=? ORDER BY updated_at DESC",
+        ).bind(&archive_id).fetch_all(&state.user_db).await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
     let items = rows
         .into_iter()
         .map(|row| {
