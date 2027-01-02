@@ -261,15 +261,15 @@ pub async fn rebuild_project_projection(
                 correlation.as_deref(),&actor,occurred,payload,evidence,previous.as_deref(),received);
             (digest,expected_hash)
         });
-        if stored_previous != previous {
+        if stored_previous != previous && errors.len() < 100 {
             errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"previous_hash_mismatch"}));
         }
         if let Some((digest,expected_hash)) = expected_hash {
             let stored_digest: String = row.get("payload_sha256");
-            if stored_digest != digest {
+            if stored_digest != digest && errors.len() < 100 {
                 errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"payload_sha256_mismatch"}));
             }
-            if stored_hash != expected_hash {
+            if stored_hash != expected_hash && errors.len() < 100 {
                 errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
             }
         } else {
@@ -282,7 +282,6 @@ pub async fn rebuild_project_projection(
         *source_counts.entry(source).or_default() += 1;
         *type_counts.entry(event_type).or_default() += 1;
         last_sequence = sequence;
-        if errors.len() >= 100 { break; }
     }
     let cross_count = events.len() as u64;
     let cross_head = previous.clone();
@@ -308,11 +307,11 @@ pub async fn rebuild_project_projection(
         let created: i64 = row.get("created_at_unix");
         let expected_hash = details.as_ref().map(|details| audit_hash(&id,project_id,&event_type,resource_id.as_deref(),
             &actor,audit_previous.as_deref(),created,details));
-        if stored_previous != audit_previous {
+        if stored_previous != audit_previous && errors.len() < 100 {
             errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"previous_hash_mismatch"}));
         }
         if let Some(expected_hash) = expected_hash {
-            if stored_hash != expected_hash {
+            if stored_hash != expected_hash && errors.len() < 100 {
                 errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
             }
         } else {
