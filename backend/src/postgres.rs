@@ -1140,9 +1140,6 @@ pub async fn pg_release_runtime_admission_lease(
     Ok(result.rows_affected() == 1)
 }
 
-/// PostgreSQL User-domain repository primitives. These remain opt-in until
-/// call sites are migrated and data parity is verified.
-#[derive(Debug, Clone, PartialEq, Eq)]
 /// Fetch a durable Agent run by immutable run/project identity.
 pub async fn pg_get_agent_run(
     pool: &PgPool,
@@ -7691,123 +7688,6 @@ pub async fn pg_save_agent_round_plan(
     Ok(true)
 }
 
-/// Append repair actions to a completed second round without rewriting its checkpoints.
-pub async fn pg_append_agent_round_two_actions(
-    pool: &PgPool,
-    run_id: &str,
-    project_id: &str,
-    new_actions: &[serde_json::Value],
-    all_actions: &serde_json::Value,
-    tool_feedback: &str,
-    request_payload: &serde_json::Value,
-    updated_at_unix: i64,
-) -> Result<serde_json::Value, String> {
-    if new_actions.is_empty()
-        || new_actions.len() > 12
-        || all_actions
-            .as_array()
-            .map(|actions| actions.len())
-            .unwrap_or(usize::MAX)
-            > 12
-    {
-        return Err("Additional Agent actions exceed the remaining run budget".into());
-    }
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    pg_guard_agent_dispatch_lease_tx(
-        &mut tx,
-        project_id,
-        run_id,
-        request_payload,
-        updated_at_unix,
-    )
-    .await?;
-    let run_status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM agent.agent_runs WHERE id=$1 AND project_id=$2 FOR UPDATE",
-    )
-    .bind(run_id)
-    .bind(project_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    if run_status.as_deref() != Some("running") {
-        return Err("Agent Run is not accepting repair actions".into());
-    }
-    let row=sqlx::query(
-        "SELECT actions_json,action_count,status FROM agent.agent_run_rounds WHERE run_id=$1 AND project_id=$2 AND action_round=2 FOR UPDATE"
-    ).bind(run_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?
-      .ok_or_else(||"Agent Run has no second-round plan to extend".to_string())?;
-    use sqlx::Row;
-    let existing: serde_json::Value = row.try_get("actions_json").map_err(|e| e.to_string())?;
-    let existing_count: i64 = row.try_get("action_count").map_err(|e| e.to_string())?;
-    let status: String = row.try_get("status").map_err(|e| e.to_string())?;
-    if status != "completed" {
-        return Err("Second-round actions must be fully checkpointed before extension".into());
-    }
-    let mut combined = existing
-        .as_array()
-        .cloned()
-        .ok_or_else(|| "Persisted second-round plan is not an array".to_string())?;
-    if combined.len() as i64 != existing_count {
-        return Err("Persisted second-round action count does not match its plan".into());
-    }
-    combined.extend(new_actions.iter().cloned());
-    let all_count = all_actions
-        .as_array()
-        .map(|items| items.len())
-        .unwrap_or(usize::MAX);
-    if combined.len() > 12 || all_count > 12 || combined.len() > all_count {
-        return Err("Extended Agent action plan exceeds the total action budget".into());
-    }
-    let combined_value = serde_json::Value::Array(combined);
-    let updated=sqlx::query(
-        "UPDATE agent.agent_runs SET actions_json=$3,tool_feedback_text=$4,updated_at_unix=$5 WHERE id=$1 AND project_id=$2 AND status='running'"
-    ).bind(run_id).bind(project_id).bind(all_actions).bind(tool_feedback).bind(updated_at_unix)
-      .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    if updated.rows_affected() != 1 {
-        return Err("Agent Run stopped accepting repair actions".into());
-    }
-    let round=sqlx::query(
-        "UPDATE agent.agent_run_rounds SET actions_json=$3,action_count=$4,status='planned',updated_at_unix=$5 WHERE run_id=$1 AND project_id=$2 AND action_round=2 AND status='completed'"
-    ).bind(run_id).bind(project_id).bind(&combined_value)
-      .bind(combined_value.as_array().map(|items|items.len()).unwrap_or(0) as i64)
-      .bind(updated_at_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    if round.rows_affected() != 1 {
-        return Err("Second-round plan changed while extending it".into());
-    }
-    let state=sqlx::query(
-        "UPDATE agent.agent_run_execution_state SET plan_json=$3,current_round=2,current_action_index=$4,updated_at_unix=$5,revision=revision+1 WHERE run_id=$1 AND project_id=$2"
-    ).bind(run_id).bind(project_id).bind(all_actions)
-      .bind((combined_value.as_array().map(|items|items.len()).unwrap_or(1)-new_actions.len()) as i64)
-      .bind(updated_at_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    if state.rows_affected() != 1 {
-        return Err("Agent execution state is missing while extending round two".into());
-    }
-    let event_id = uuid::Uuid::new_v4().to_string();
-    let payload = serde_json::json!({
-        "run_id":run_id,"project_id":project_id,"action_round":2,
-        "round_actions":combined_value,"all_actions":all_actions,
-        "action_count":combined_value.as_array().map(|items|items.len()).unwrap_or(0),
-        "tool_feedback":tool_feedback,"updated_at_unix":updated_at_unix
-    });
-    pg_enqueue_domain_outbox(
-        &mut tx,
-        &event_id,
-        "agent",
-        "agent_round",
-        run_id,
-        "agent.round_planned",
-        &payload,
-        &format!(
-            "agent.round_extended:{run_id}:2:{}",
-            payload["action_count"]
-        ),
-        updated_at_unix,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({"round_actions":combined_value,"all_actions":all_actions}))
-}
 
 /// Read the persisted execution cursor and checkpoints for safe resume decisions.
 pub async fn pg_append_agent_round_two_actions(
@@ -8198,14 +8078,14 @@ pub async fn pg_load_agent_resume_state(
         deadline_at_unix: row.try_get("deadline_at_unix").map_err(|e| e.to_string())?,
         updated_at_unix: row.try_get("updated_at_unix").map_err(|e| e.to_string())?,
     };
-    let checkpoints = pg_list_agent_checkpoints(pool, run_id, project_id, None, 5000)
+    let checkpoints = pg_list_agent_checkpoints_bounded(pool, run_id, project_id, None, 5000)
         .await
         .map_err(|e| e.to_string())?;
     Ok(Some((state, checkpoints)))
 }
 
 /// Load durable Agent action checkpoints in deterministic execution order.
-pub async fn pg_list_agent_checkpoints(
+pub async fn pg_list_agent_checkpoints_bounded(
     pool: &PgPool,
     run_id: &str,
     project_id: &str,

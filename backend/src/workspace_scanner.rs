@@ -5,7 +5,7 @@ use axum::{
 };
 use ignore::{DirEntry, WalkBuilder};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::{fs, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
