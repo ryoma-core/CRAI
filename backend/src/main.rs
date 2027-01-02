@@ -8472,9 +8472,6 @@ async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    // Keep pool handles owned by this handler future. This avoids carrying
-    // SQLx executor references borrowed from the Axum state through awaits.
-    let agent_db = state.agent_db.clone();
     // Never trust a caller-supplied parent ID. Internal DAG dispatches restore
     // their correlation identity only after the persisted lease is validated.
     strip_untrusted_parent_execution_id(&mut payload);
