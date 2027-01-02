@@ -2428,13 +2428,22 @@ pub async fn connect_project(
             let pools = state.postgres.as_ref().ok_or_else(|| {
                 api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
             })?;
-            sqlx::query(
-                "INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)",
+            let inserted = sqlx::query(
+                "INSERT INTO user_domain.conversations(id,project_id,title,is_archived)
+                 VALUES($1,$2,$3,TRUE)
+                 ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,is_archived=TRUE,updated_at=now()
+                 WHERE user_domain.conversations.project_id=EXCLUDED.project_id",
             ).bind(&conversation_id).bind(&id).bind(&title).execute(&pools.user).await
                 .map_err(|error| api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("Project folder was connected, but its PostgreSQL archive conversation could not be created: {error}"),
                 ))?;
+            if inserted.rows_affected() != 1 {
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    "Project archive conversation ID is already owned by another project",
+                ));
+            }
         } else {
             state.user_writer.execute(
                 "workspace.create_connected_project_archive_conversation",
