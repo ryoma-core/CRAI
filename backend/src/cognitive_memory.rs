@@ -1301,6 +1301,9 @@ pub async fn create_verified_experience(
     Json(payload): Json<CreateVerifiedExperience>,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Verified Experience provenance validation has not yet been migrated to PostgreSQL; refusing SQLite validation and persistence"));
+    }
     let category = payload.category.trim();
     let situation = payload.situation.trim();
     let decision = payload.decision.trim();
@@ -1545,6 +1548,9 @@ pub async fn export_memories(
     headers: HeaderMap,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Cognitive Memory export has not yet been migrated to PostgreSQL; refusing to export stale SQLite data"));
+    }
     let (limit, after_created_at, after_id) = validate_memory_export_query(
         query.after_created_at.as_deref(),
         query.after_id.as_deref(),
@@ -1726,6 +1732,9 @@ pub async fn export_memories(
 }
 
 pub async fn delete_experience(
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Cognitive Memory deletion has not yet been migrated to PostgreSQL; refusing SQLite mutation"));
+    }
     State(state): State<Arc<AppState>>,
     Path(experience_id): Path<String>,
     headers: HeaderMap,
