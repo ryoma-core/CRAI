@@ -345,7 +345,11 @@ async fn reject_with_audit(
     let audit_details=json!({"reason":reason,"message":message,"details":details,"command":COMMAND_DISPLAY});
     if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
         let Some(pool)=state.postgres.as_ref().map(|p|&p.agent) else{return api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Compiler Check repository is unavailable")};
-        return match crate::postgres_integrity::append_project_audit(&mut *pool.acquire().await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not acquire PostgreSQL audit connection"))?,project_id,"compiler_check.rejected",None,"system:compiler-check",audit_details,now_unix()).await{
+        let mut connection=match pool.acquire().await{
+            Ok(connection)=>connection,
+            Err(_)=>return api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not acquire PostgreSQL audit connection")
+        };
+        return match crate::postgres_integrity::append_project_audit(&mut connection,project_id,"compiler_check.rejected",None,"system:compiler-check",audit_details,now_unix()).await{
             Ok(())=>api_error(status,message),
             Err(_)=>api_error(StatusCode::INTERNAL_SERVER_ERROR,"Compiler check was rejected, but its audit record could not be persisted")
         };
