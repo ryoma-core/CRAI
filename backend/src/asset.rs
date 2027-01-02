@@ -3778,6 +3778,102 @@ pub struct ReportAssetJobResultCommand {
     pub failure_feedback: Option<String>,
 }
 
+/// PostgreSQL-native core of Asset Job result acceptance. The job state,
+/// conversation summary, and domain outbox record commit atomically.
+pub async fn report_asset_job_result_postgres(
+    pool: &sqlx::PgPool,
+    command: &ReportAssetJobResultCommand,
+) -> Result<Value, String> {
+    let mut tx = pool.begin().await.map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+    let row: Option<(String, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT asset_project_id,job_type,title,brief,parameters_json::text,status
+         FROM agent.asset_jobs WHERE id=$1 AND agent_id=$2 AND status IN ('running','cancelled') FOR UPDATE",
+    )
+    .bind(&command.job_id)
+    .bind(&command.agent_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+    let (project_id, job_type, title, _brief, _parameters, previous_status) = row
+        .ok_or_else(|| "ASSET_JOB_RESULT_NOT_FOUND: Running job not found for this agent".to_string())?;
+    let cancelled = previous_status == "cancelled" || command.result.cancelled == Some(true);
+    let effective_success = effective_job_result_success(&job_type, &command.result)
+        && !command.quality_failed
+        && !command.verification_failed
+        && !command.vision_failed;
+    let mut result = command.result_json.clone();
+    result["success"] = json!(effective_success);
+    let status = if cancelled { "cancelled" } else if effective_success { "succeeded" } else { "failed" };
+    let changed = sqlx::query(
+        "UPDATE agent.asset_jobs SET status=$1,result_json=$2,updated_at_unix=$3
+         WHERE id=$4 AND agent_id=$5 AND status IN ('running','cancelled')",
+    )
+    .bind(status)
+    .bind(result)
+    .bind(now())
+    .bind(&command.job_id)
+    .bind(&command.agent_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+    if changed.rows_affected() != 1 {
+        return Err("ASSET_JOB_RESULT_CONFLICT: Asset job result was already accepted or its lease changed".into());
+    }
+    let output_summary = if command.result.output_files.is_empty() {
+        String::new()
+    } else {
+        format!("\n산출물: {}", command.result.output_files.iter().take(16).cloned().collect::<Vec<_>>().join(", "))
+    };
+    let summary = if effective_success {
+        format!("작업 완료: {title}{output_summary}")
+    } else if cancelled {
+        format!("작업 취소: {title}{output_summary}")
+    } else {
+        format!("작업 실패: {title}{}{}", command.result.error.as_deref().map(|v| format!("\n{v}")).unwrap_or_default(), output_summary)
+    };
+    sqlx::query(
+        "INSERT INTO agent.asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
+         VALUES($1,$2,$3,'assistant',$4,$5)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&project_id)
+    .bind(&command.job_id)
+    .bind(summary.chars().take(5000).collect::<String>())
+    .bind(now())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+    let event_id = format!("asset-job-result:{}:{}", command.job_id, status);
+    let payload = json!({
+        "asset_project_id": project_id,
+        "job_id": command.job_id,
+        "job_type": job_type,
+        "status": status,
+        "output_files": command.result.output_files.iter().take(16).collect::<Vec<_>>(),
+        "result": result
+    });
+    sqlx::query(
+        "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
+         VALUES($1,'asset_job',$2,$3,$4::jsonb,to_timestamp($5),to_timestamp($5))
+         ON CONFLICT(event_id) DO NOTHING",
+    )
+    .bind(event_id)
+    .bind(&command.job_id)
+    .bind(format!("asset.job.{status}"))
+    .bind(payload.to_string())
+    .bind(now())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+    tx.commit().await.map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+    Ok(json!({
+        "accepted": true,
+        "status": status,
+        "followup_job": null,
+        "automatic_rework_policy": {"max_attempts": 2, "auto_execution": false, "approval_required": true}
+    }))
+}
+
 pub async fn report_asset_job_result_in_transaction(
     connection: &mut SqliteConnection,
     command: &ReportAssetJobResultCommand,
@@ -4308,24 +4404,37 @@ pub async fn report_job_result(
         vision_failed,
         failure_feedback,
     };
-    let task = crate::workspace::workspace_writer_task("asset.job.result.report");
-    let ticket = state
-        .agent_writer
-        .submit_report_asset_job_result_task(&task, command)
-        .await
-        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let write_result = ticket.wait().await.map_err(|error| {
-        if error.starts_with("ASSET_JOB_RESULT_NOT_FOUND:") {
-            err(StatusCode::NOT_FOUND, error)
-        } else if error.starts_with("ASSET_JOB_RESULT_CONFLICT:") {
-            err(StatusCode::CONFLICT, error)
-        } else {
-            err(StatusCode::INTERNAL_SERVER_ERROR, error)
-        }
-    })?;
-    let response: Value =
+    let response: Value = if postgres_asset_enabled() {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
+            .agent;
+        report_asset_job_result_postgres(pool, &command).await.map_err(|error| {
+            if error.starts_with("ASSET_JOB_RESULT_NOT_FOUND:") {
+                err(StatusCode::NOT_FOUND, error)
+            } else if error.starts_with("ASSET_JOB_RESULT_CONFLICT:") {
+                err(StatusCode::CONFLICT, error)
+            } else {
+                err(StatusCode::INTERNAL_SERVER_ERROR, error)
+            }
+        })?
+    } else {
+        let task = crate::workspace::workspace_writer_task("asset.job.result.report");
+        let ticket = state.agent_writer
+            .submit_report_asset_job_result_task(&task, command)
+            .await
+            .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+        let write_result = ticket.wait().await.map_err(|error| {
+            if error.starts_with("ASSET_JOB_RESULT_NOT_FOUND:") {
+                err(StatusCode::NOT_FOUND, error)
+            } else if error.starts_with("ASSET_JOB_RESULT_CONFLICT:") {
+                err(StatusCode::CONFLICT, error)
+            } else {
+                err(StatusCode::INTERNAL_SERVER_ERROR, error)
+            }
+        })?;
         serde_json::from_str(write_result.returned_text.as_deref().unwrap_or("{}"))
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    };
     Ok(Json(response))
 }
 
