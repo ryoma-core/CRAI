@@ -5515,10 +5515,20 @@ pub async fn apply_patch_batch(
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let batch = sqlx::query("SELECT b.status, p.root_path FROM project_patch_batches b JOIN projects p ON p.id = b.project_id WHERE b.id = ? AND b.project_id = ?")
-        .bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
+    let batch = if let Some(pools)=state.postgres.as_ref() {
+        sqlx::query(
+            "SELECT b.status,p.root_path FROM agent.project_patch_batches b
+             JOIN agent.projects p ON p.id=b.project_id WHERE b.id=$1 AND b.project_id=$2"
+        ).bind(&batch_id).bind(&project_id).fetch_optional(&pools.agent).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+    } else {
+        sqlx::query(
+            "SELECT b.status,p.root_path FROM project_patch_batches b
+             JOIN projects p ON p.id=b.project_id WHERE b.id=? AND b.project_id=?"
+        ).bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+    }.ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
+
     let status: String = batch.get("status");
     if status != "approved" {
         return Err(api_error(
@@ -5529,9 +5539,23 @@ pub async fn apply_patch_batch(
     let root: Option<String> = batch.get("root_path");
     let root =
         root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
-    let rows = sqlx::query("SELECT p.id, p.path, p.expected_sha256, p.proposed_sha256, p.original_content, p.proposed_content, p.status FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id = i.proposal_id WHERE i.batch_id = ? ORDER BY i.ordinal")
-        .bind(&batch_id).fetch_all(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let rows = if let Some(pools)=state.postgres.as_ref() {
+        sqlx::query(
+            "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.original_content,p.proposed_content,p.status
+             FROM agent.project_patch_batch_items i
+             JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
+             WHERE i.batch_id=$1 ORDER BY i.ordinal"
+        ).bind(&batch_id).fetch_all(&pools.agent).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+    } else {
+        sqlx::query(
+            "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.original_content,p.proposed_content,p.status
+             FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id=i.proposal_id
+             WHERE i.batch_id=? ORDER BY i.ordinal"
+        ).bind(&batch_id).fetch_all(&state.agent_db).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+    };
+
     if rows.is_empty() || rows.len() > 20 {
         return Err(api_error(
             StatusCode::CONFLICT,
@@ -5721,6 +5745,67 @@ pub async fn apply_patch_batch(
                 detail
             ),
         ));
+    }
+
+    if let Some(pools)=state.postgres.as_ref() {
+        let mut tx=pools.agent.begin().await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        let mut commit_error=None;
+        for patch in &prepared {
+            let result=sqlx::query(
+                "UPDATE agent.project_patch_proposals SET status='applied',applied_sha256=$1,updated_at=now()
+                 WHERE id=$2 AND project_id=$3 AND status='approved' AND expected_sha256=$4"
+            ).bind(&patch.proposed_hash).bind(&patch.id).bind(&project_id).bind(&patch.expected)
+             .execute(&mut *tx).await;
+            match result {
+                Ok(done) if done.rows_affected()==1 => {},
+                Ok(_) => {commit_error=Some(format!("PATCH_BATCH_CONFLICT: patch state changed: {}",patch.path));break;}
+                Err(error)=>{commit_error=Some(format!("Patch state update failed: {error}"));break;}
+            }
+        }
+        if commit_error.is_none() {
+            let updated=sqlx::query(
+                "UPDATE agent.project_patch_batches SET status='applied',updated_at=now()
+                 WHERE id=$1 AND project_id=$2 AND status='approved'"
+            ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await;
+            match updated {
+                Ok(done) if done.rows_affected()==1 => {},
+                Ok(_)=>commit_error=Some("PATCH_BATCH_CONFLICT: batch state changed during apply".into()),
+                Err(error)=>commit_error=Some(error.to_string())
+            }
+        }
+        if commit_error.is_none() {
+            let paths:Vec<&str>=prepared.iter().map(|p|p.path.as_str()).collect();
+            if let Err(error)=crate::postgres_integrity::append_project_audit(
+                &mut *tx,&project_id,"patch_batch.applied",Some(&batch_id),"local_user",
+                json!({"file_count":prepared.len(),"paths":paths}),chrono::Utc::now().timestamp()
+            ).await { commit_error=Some(error.to_string()); }
+        }
+        if let Some(error)=commit_error {
+            let _=tx.rollback().await;
+            let mut rollback_errors=Vec::new();
+            for patch in prepared.iter().rev() {
+                match tokio::fs::read(&patch.file).await {
+                    Ok(current) if patch_engine::sha256_hex(&current)==patch.proposed_hash => {
+                        if let Err(e)=atomic_replace(&patch.file,patch.original.as_bytes()).await {
+                            rollback_errors.push(format!("{}: {e}",patch.path));
+                        }
+                    }
+                    _=>rollback_errors.push(format!("{}: content changed; restore refused",patch.path))
+                }
+            }
+            for held in &locked { release_patch_lock(&state,held).await; }
+            let suffix=if rollback_errors.is_empty(){String::new()}else{format!("; compensation issues: {}",rollback_errors.join(", "))};
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("{error}{suffix}")));
+        }
+        tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        for held in &locked { release_patch_lock(&state,held).await; }
+        return Ok(Json(json!({
+            "batch_id":batch_id,"status":"applied","file_count":prepared.len(),
+            "audit_recorded":true,
+            "files":prepared.iter().map(|p|json!({"patch_id":p.id,"path":p.path,"sha256":p.proposed_hash})).collect::<Vec<_>>(),
+            "note":"All file hashes were checked before writes; failed persistence triggers hash-guarded compensation."
+        })));
     }
 
     let command = PatchBatchApplyCommand {
