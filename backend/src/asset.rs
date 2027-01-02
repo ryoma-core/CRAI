@@ -82,6 +82,34 @@ async fn require_asset_project_write(
     Ok(target_project_id)
 }
 
+async fn require_asset_project_read_postgres(
+    state: &AppState,
+    asset_project_id: &str,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for Asset Project reads",
+            )
+        })?
+        .agent;
+    let target_project_id: Option<String> =
+        sqlx::query_scalar("SELECT target_project_id FROM agent.asset_projects WHERE id=$1")
+            .bind(asset_project_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
+    if let Some(project_id) = target_project_id.as_deref() {
+        crate::agent_control::require_permission(state, project_id, "workspace.read", "project")
+            .await?;
+    }
+    Ok(target_project_id)
+}
+
 fn queue_priority_score(priority: i64, created_at_unix: i64, now_unix: i64) -> i64 {
     let age_bonus = now_unix.saturating_sub(created_at_unix).max(0) / 300;
     priority.clamp(0, 100) + age_bonus.clamp(0, 100)
@@ -3080,44 +3108,40 @@ pub async fn list_conversation(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _target_project_id = require_asset_project_read(&state, &project_id).await?;
-    let items: Vec<Value> = if postgres_asset_enabled() {
-        let pool = &state.postgres.as_ref()
-            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
-            .agent;
-        let rows = sqlx::query(
-            "SELECT id,job_id,role,content,created_at_unix FROM agent.asset_conversation_messages
-             WHERE asset_project_id=$1 ORDER BY created_at_unix ASC,id ASC LIMIT 500"
-        )
-        .bind(&project_id)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        rows.into_iter().map(|row| json!({
-            "id":row.get::<String,_>("id"),
-            "job_id":row.get::<Option<String>,_>("job_id"),
-            "role":row.get::<String,_>("role"),
-            "content":row.get::<String,_>("content"),
-            "created_at_unix":row.get::<i64,_>("created_at_unix")
-        })).collect()
-    } else {
-        let rows = sqlx::query(
-            "SELECT id,job_id,role,content,created_at_unix FROM asset_conversation_messages
-             WHERE asset_project_id=? ORDER BY created_at_unix ASC,id ASC LIMIT 500"
-        )
-        .bind(&project_id)
-        .fetch_all(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        rows.into_iter().map(|row| json!({
-            "id":row.get::<String,_>("id"),
-            "job_id":row.get::<Option<String>,_>("job_id"),
-            "role":row.get::<String,_>("role"),
-            "content":row.get::<String,_>("content"),
-            "created_at_unix":row.get::<i64,_>("created_at_unix")
-        })).collect()
-    };
-    Ok(Json(json!({"items":items})))
+    require_asset_project_read_postgres(&state, &project_id).await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for conversation reads",
+            )
+        })?
+        .agent;
+    let rows = sqlx::query(
+        "SELECT id,job_id,role,content,created_at_unix
+         FROM agent.asset_conversation_messages
+         WHERE asset_project_id=$1
+         ORDER BY created_at_unix ASC,id ASC LIMIT 500",
+    )
+    .bind(&project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<String,_>("id"),
+                "job_id": row.get::<Option<String>,_>("job_id"),
+                "role": row.get::<String,_>("role"),
+                "content": row.get::<String,_>("content"),
+                "created_at_unix": row.get::<i64,_>("created_at_unix")
+            })
+        })
+        .collect();
+    Ok(Json(json!({"items":items,"storage":"postgresql"})))
 }
 
 #[derive(Deserialize)]
@@ -3777,7 +3801,7 @@ pub async fn get_artifact(
     headers: HeaderMap,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _target_project_id = require_asset_project_read(&state, &project_id).await?;
+    require_asset_project_read_postgres(&state, &project_id).await?;
     if !matches!(
         filename.as_str(),
         "asset.glb"
@@ -3805,20 +3829,25 @@ pub async fn get_artifact(
     ) {
         return Err(err(StatusCode::NOT_FOUND, "Artifact not found"));
     }
-    let artifact: Option<(String, String)> = if postgres_asset_enabled() {
-        let pool = &state.postgres.as_ref()
-            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
-            .agent;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for artifact metadata reads",
+            )
+        })?
+        .agent;
+    let artifact: Option<(String, String)> =
         sqlx::query("SELECT content_type,storage_path FROM agent.asset_artifacts WHERE asset_project_id=$1 AND job_id=$2 AND filename=$3")
-            .bind(&project_id).bind(&job_id).bind(&filename).fetch_optional(pool).await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-            .map(|row| (row.get("content_type"), row.get("storage_path")))
-    } else {
-        sqlx::query("SELECT content_type,storage_path FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename=?")
-            .bind(&project_id).bind(&job_id).bind(&filename).fetch_optional(&state.agent_db).await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-            .map(|row| (row.get("content_type"), row.get("storage_path")))
-    };
+            .bind(&project_id)
+            .bind(&job_id)
+            .bind(&filename)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .map(|row| (row.get("content_type"), row.get("storage_path")));
     let (content_type, storage_path) = artifact
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Artifact not found"))?;
     let bytes = tokio::fs::read(storage_path.clone()).await.map_err(|_| {
