@@ -7555,11 +7555,11 @@ async fn run_tool_followup_inner(
             let local_permit = failover_pool.try_acquire_owned().map_err(|_| {
                 "Runtime failover endpoint is at local Agent pool capacity".to_string()
             })?;
-            let lease_id = claim_agent_runtime_pool_lease(&state.agent_writer, leased_url.clone())
-                .await?
-                .ok_or_else(|| {
-                    "Runtime failover endpoint is at cross-process Agent pool capacity".to_string()
-                })?;
+            let lease_id=if let Some(pg)=state.postgres.as_ref().filter(|_|std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"))) {
+                crate::postgres::pg_claim_agent_runtime_pool_lease(&pg.agent,&leased_url,agent_runtime_pool_capacity(),AGENT_RUNTIME_POOL_LEASE_TTL_SECS,unix_now_seconds()).await?
+            }else{
+                claim_agent_runtime_pool_lease(&state.agent_writer,leased_url.clone()).await?
+            }.ok_or_else(||"Runtime failover endpoint is at cross-process Agent pool capacity".to_owned())?;
             _runtime_pool_permit = Some(AgentRuntimePoolPermit::new_with_writer(
                 state.agent_db.clone(),
                 state.agent_writer.clone(),
