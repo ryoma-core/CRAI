@@ -908,3 +908,8 @@ Pairing-code issuance now writes to agent.asset_pairing_codes in PostgreSQL mode
 ## PostgreSQL Asset Agent enrollment and directory command foundation
 
 Asset Agent enrollment now consumes a valid, unconsumed pairing code and inserts the Agent/token hash inside one PostgreSQL transaction in PostgreSQL mode. The SQLite writer task remains the SQLite-mode path. Migration 0045 adds the PostgreSQL Agent command queue with pending/claim/result lifecycle fields and guards. Directory registration requests now insert commands into the PostgreSQL queue in PostgreSQL mode and select only recently active paired Agents. Command polling/claim/ack handlers and job dispatch/lease still require migration before the Agent command plane is fully cut over.
+
+
+## PostgreSQL Asset Agent command claim and completion
+
+Migration 0046 adds the Asset Directory table and guards. Agent command polling now performs stale-claim recovery and atomic `FOR UPDATE SKIP LOCKED` claiming in PostgreSQL, incrementing claim_epoch. Command completion validates agent/project/claim epoch and writes directory or game-project directory results plus command status in one PostgreSQL transaction. Promotion completion remains fail-closed because its audit/event/conversation side effects span domains and have not yet been moved into one PostgreSQL transaction. Job dispatch and artifact storage remain outstanding.
