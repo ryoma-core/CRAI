@@ -1679,6 +1679,67 @@ fn postgres_user_reads_enabled() -> bool {
     })
 }
 
+async fn search_archives_postgres(
+    pool: &sqlx::PgPool,
+    root: PathBuf,
+    query: String,
+    limit: usize,
+) -> Result<Vec<ArchiveSearchHit>, String> {
+    let terms = search_terms(&query);
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        r#"SELECT t.archive_id,t.conversation_id,t.message_id,
+                  COUNT(DISTINCT t.term)::BIGINT AS matched_terms,
+                  c.title AS conversation_title,a.archive_sha256
+           FROM user_domain.cold_archive_terms t
+           JOIN user_domain.cold_archive_conversations c
+             ON c.archive_id=t.archive_id AND c.conversation_id=t.conversation_id
+           JOIN user_domain.cold_archives a ON a.id=t.archive_id AND a.status='ready'
+           WHERE t.term=ANY($1)
+           GROUP BY t.archive_id,t.conversation_id,t.message_id,c.title,a.archive_sha256
+           ORDER BY matched_terms DESC,a.created_at DESC
+           LIMIT $2"#,
+    ).bind(&terms).bind(limit.clamp(1, MAX_SEARCH_HITS) as i64)
+    .fetch_all(pool).await.map_err(|e| e.to_string())?;
+    let mut hits = Vec::new();
+    let mut loaded = HashMap::<String, Vec<ArchiveRecord>>::new();
+    for row in rows {
+        let archive_id: String = row.try_get("archive_id").map_err(|e| e.to_string())?;
+        if !loaded.contains_key(&archive_id) {
+            let (payload, _) = load_archive_bytes_postgres(pool, root.clone(), archive_id.clone()).await?;
+            loaded.insert(archive_id.clone(), parse_records(&payload)?);
+        }
+        let message_id: String = row.try_get("message_id").map_err(|e| e.to_string())?;
+        let message = loaded.get(&archive_id).and_then(|records| records.iter().find_map(|record| {
+            match record {
+                ArchiveRecord::Message { id, role, content, created_at, .. } if id == &message_id => {
+                    Some((role.clone(), content.clone(), created_at.clone()))
+                }
+                _ => None,
+            }
+        }));
+        let Some((role, content, created_at)) = message else { continue; };
+        let matched_terms: i64 = row.try_get("matched_terms").map_err(|e| e.to_string())?;
+        let (excerpt, truncated) = bounded_excerpt(&content, &terms, 4000);
+        hits.push(ArchiveSearchHit {
+            archive_id,
+            conversation_id: row.try_get("conversation_id").map_err(|e| e.to_string())?,
+            conversation_title: row.try_get("conversation_title").map_err(|e| e.to_string())?,
+            message_id,
+            role,
+            content: excerpt,
+            created_at,
+            matched_terms: matched_terms.max(0) as usize,
+            score: matched_terms as f64 / terms.len().max(1) as f64,
+            archive_sha256: row.try_get("archive_sha256").map_err(|e| e.to_string())?,
+            content_truncated: truncated,
+        });
+    }
+    Ok(hits)
+}
+
 async fn list_archives_postgres(pool: &sqlx::PgPool) -> Result<Vec<ArchiveSummary>, String> {
     let rows = sqlx::query(
         r#"SELECT a.id,a.codec,a.format_version,a.archive_sha256,a.payload_sha256,
@@ -1824,16 +1885,15 @@ pub async fn search(
             "Cold Archive search query exceeds 2048 bytes",
         ));
     }
-    search_archives(
-        state.user_db.clone(),
-        state.archive_root.clone(),
-        query.q,
-        8,
-        Some(&state.user_writer),
-    )
-    .await
-    .map(Json)
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))
+    if postgres_user_reads_enabled() {
+        let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
+        })?;
+        return search_archives_postgres(pool, state.archive_root.clone(), query.q, 8).await
+            .map(Json).map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e));
+    }
+    search_archives(state.user_db.clone(), state.archive_root.clone(), query.q, 8, Some(&state.user_writer))
+        .await.map(Json).map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 pub async fn compact(
     State(state): State<std::sync::Arc<crate::AppState>>,
