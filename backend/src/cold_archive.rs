@@ -1110,6 +1110,111 @@ async fn archive_one_conversation(
     Ok((archive_id, messages.len()))
 }
 
+pub(crate) async fn recover_orphan_files_postgres(
+    pool: &sqlx::PgPool,
+    root: &FsPath,
+) -> Result<usize, String> {
+    fs::create_dir_all(root).map_err(|e| format!("Cold Archive directory creation failed: {e}"))?;
+    let entries = fs::read_dir(root).map_err(|e| e.to_string())?;
+    let mut recovered = 0usize;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("archive-") || !name.ends_with(".jsonl.zst") {
+            continue;
+        }
+        let archive_id = match name.strip_prefix("archive-").and_then(|v| v.strip_suffix(".jsonl.zst")) {
+            Some(value) if Uuid::parse_str(value).is_ok() => value.to_owned(),
+            _ => continue,
+        };
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM user_domain.cold_archives WHERE id=$1 OR relative_path=$2)",
+        ).bind(&archive_id).bind(&name).fetch_one(pool).await.map_err(|e| e.to_string())?;
+        if exists { continue; }
+
+        let metadata = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0
+            || metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES {
+            return Err(format!("Cold Archive orphan {name} is not a bounded regular file"));
+        }
+        let compressed = fs::read(entry.path()).map_err(|e| e.to_string())?;
+        let payload = decode_archive(&compressed)?;
+        let records = parse_records(&payload)?;
+        let mut conversation: Option<(String,String,String,String,i64)> = None;
+        let mut messages = Vec::new();
+        let mut ids = HashSet::new();
+        for record in &records {
+            match record {
+                ArchiveRecord::Conversation { id,title,created_at,updated_at,is_archived } => {
+                    if conversation.is_some() { return Err(format!("Orphan {name} contains multiple conversations")); }
+                    conversation = Some((id.clone(),title.clone(),created_at.clone(),updated_at.clone(),*is_archived));
+                }
+                ArchiveRecord::Message { id,conversation_id,role,content,.. } => {
+                    if !ids.insert(id.clone()) { return Err(format!("Orphan {name} contains duplicate message IDs")); }
+                    messages.push((id.clone(),conversation_id.clone(),role.clone(),content.clone()));
+                }
+                _ => {}
+            }
+        }
+        let (conversation_id,title,created_at,updated_at,is_archived) =
+            conversation.ok_or_else(|| format!("Orphan {name} has no conversation record"))?;
+        if messages.iter().any(|(_,owner,_,_)| owner != &conversation_id) {
+            return Err(format!("Orphan {name} contains a message owned by another conversation"));
+        }
+        for record in &records {
+            match record {
+                ArchiveRecord::QueryLink { message_id,.. } | ArchiveRecord::RetrievalLink { message_id,.. }
+                    if !ids.contains(message_id) => return Err(format!("Orphan {name} contains a dangling execution link")),
+                _ => {}
+            }
+        }
+        let live: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM user_domain.conversations WHERE id=$1)",
+        ).bind(&conversation_id).fetch_one(pool).await.map_err(|e| e.to_string())?;
+        if live {
+            // The file was published before its catalog transaction committed.
+            // The live conversation remains authoritative, so discard only this unreferenced file.
+            fs::remove_file(entry.path()).map_err(|e| format!("Unable to remove uncommitted archive orphan {name}: {e}"))?;
+            continue;
+        }
+
+        let archive_hash = sha256(&compressed);
+        let payload_hash = sha256(&payload);
+        let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+        let inserted = sqlx::query(
+            "INSERT INTO user_domain.cold_archives \
+             (id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) \
+             VALUES($1,$2,'zstd',$3,$4,$5,$6,$7,$8,'ready') ON CONFLICT DO NOTHING",
+        ).bind(&archive_id).bind(FORMAT_VERSION).bind(&name).bind(&archive_hash)
+         .bind(&payload_hash).bind(compressed.len() as i64).bind(payload.len() as i64)
+         .bind(records.len() as i64).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        if inserted.rows_affected() == 0 {
+            tx.rollback().await.map_err(|e| e.to_string())?;
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO user_domain.cold_archive_conversations \
+             (archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) \
+             VALUES($1,$2,$3,$4,$5,$6,$7)",
+        ).bind(&archive_id).bind(&conversation_id).bind(&title).bind(&created_at)
+         .bind(&updated_at).bind(messages.len() as i64).bind(is_archived != 0)
+         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        for (message_id,_,role,content) in &messages {
+            if role != "user" && role != "assistant" { continue; }
+            for term in search_terms(content) {
+                sqlx::query(
+                    "INSERT INTO user_domain.cold_archive_terms(archive_id,conversation_id,message_id,term) \
+                     VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+                ).bind(&archive_id).bind(&conversation_id).bind(message_id).bind(term)
+                 .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().await.map_err(|e| e.to_string())?;
+        recovered += 1;
+    }
+    Ok(recovered)
+}
+
 async fn archive_one_conversation_postgres(
     user_pool: &sqlx::PgPool,
     evidence_pool: &sqlx::PgPool,
