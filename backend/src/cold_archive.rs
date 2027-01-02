@@ -2035,10 +2035,13 @@ async fn restore_conversation(
     Ok(messages.len())
 }
 
-fn postgres_user_reads_enabled() -> bool {
-    std::env::var("CRAI_POSTGRES_USER_READS").is_ok_and(|value| {
+fn postgres_cold_archive_enabled() -> bool {
+    let enabled = |name: &str| std::env::var(name).is_ok_and(|value| {
         matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    })
+    });
+    // Cold Archive is one consistency boundary: never read PostgreSQL while
+    // compaction/restore writes are still routed to SQLite.
+    enabled("CRAI_POSTGRES_USER_READS") && enabled("CRAI_POSTGRES_USER_WRITES")
 }
 
 pub(crate) async fn search_archives_postgres(
@@ -2247,7 +2250,7 @@ pub async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Vec<ArchiveSummary>>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    if postgres_user_reads_enabled() {
+    if postgres_cold_archive_enabled() {
         let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
             api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
         })?;
@@ -2274,7 +2277,7 @@ pub async fn list_conversations(
     headers: HeaderMap,
 ) -> Result<Json<Vec<ArchiveConversationSummary>>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let rows = if postgres_user_reads_enabled() {
+    let rows = if postgres_cold_archive_enabled() {
         let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
             api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
         })?;
@@ -2328,7 +2331,7 @@ pub async fn verify(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let (payload, archive_hash) = if postgres_user_reads_enabled() {
+    let (payload, archive_hash) = if postgres_cold_archive_enabled() {
         let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
             api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
         })?;
@@ -2359,7 +2362,7 @@ pub async fn search(
             "Cold Archive search query exceeds 2048 bytes",
         ));
     }
-    if postgres_user_reads_enabled() {
+    if postgres_cold_archive_enabled() {
         let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
             api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
         })?;
