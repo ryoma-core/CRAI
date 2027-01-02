@@ -2012,48 +2012,37 @@ pub async fn list_graph(
     }
     let as_of = query.as_of_unix.unwrap_or_else(now_unix);
     let limit = query.limit.unwrap_or(500).clamp(1, 2000) as i64;
-    let entities = sqlx::query(
-        "SELECT id,entity_type,canonical_name,aliases_json,created_at_unix,updated_at_unix
-         FROM knowledge_graph_entities WHERE (? IS NULL OR entity_type=?)
-         ORDER BY entity_type,canonical_key LIMIT ?",
-    )
-    .bind(query.entity_type.as_deref())
-    .bind(query.entity_type.as_deref())
-    .bind(limit)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let relations = sqlx::query(
-        "SELECT r.id,r.predicate,
-                CASE c.validation_status
-                    WHEN 'verified' THEN r.extraction_confidence
-                    WHEN 'unverified' THEN r.extraction_confidence * 0.5
-                    WHEN 'conflicted' THEN r.extraction_confidence * 0.25
-                    ELSE 0.0
-                END AS confidence,
-                r.confidence AS confidence_at_ingest,r.extraction_confidence,
-                r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,r.source_claim_id,
-                c.validation_status AS source_claim_status,
-                s.canonical_name AS subject,o.canonical_name AS object,
-                s.entity_type AS subject_type,o.entity_type AS object_type
-         FROM knowledge_graph_relations r
-         JOIN knowledge_graph_entities s ON s.id=r.subject_entity_id
-         JOIN knowledge_graph_entities o ON o.id=r.object_entity_id
-         JOIN knowledge_claims c ON c.id=r.source_claim_id
-         WHERE c.validation_status IN ('verified','unverified','conflicted')
-           AND r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
-           AND (? IS NULL OR s.entity_type=? OR o.entity_type=?)
-         ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT ?",
-    )
-    .bind(as_of)
-    .bind(as_of)
-    .bind(query.entity_type.as_deref())
-    .bind(query.entity_type.as_deref())
-    .bind(query.entity_type.as_deref())
-    .bind(limit)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let (entities,relations)=if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
+        let entities=sqlx::query("SELECT id,entity_type,canonical_name,aliases_json::text AS aliases_json,created_at_unix,updated_at_unix FROM agent.knowledge_graph_entities WHERE ($1::text IS NULL OR entity_type=$1) ORDER BY entity_type,canonical_key LIMIT $2")
+            .bind(query.entity_type.as_deref()).bind(limit).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let relations=sqlx::query(
+            "SELECT r.id,r.predicate,CASE c.validation_status WHEN 'verified' THEN r.extraction_confidence WHEN 'unverified' THEN r.extraction_confidence*0.5 WHEN 'conflicted' THEN r.extraction_confidence*0.25 ELSE 0.0 END AS confidence,
+             r.confidence AS confidence_at_ingest,r.extraction_confidence,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,r.source_claim_id,
+             c.validation_status AS source_claim_status,s.canonical_name AS subject,o.canonical_name AS object,s.entity_type AS subject_type,o.entity_type AS object_type
+             FROM agent.knowledge_graph_relations r JOIN agent.knowledge_graph_entities s ON s.id=r.subject_entity_id
+             JOIN agent.knowledge_graph_entities o ON o.id=r.object_entity_id JOIN knowledge.claims c ON c.id=r.source_claim_id
+             WHERE c.validation_status IN ('verified','unverified','conflicted') AND r.valid_from_unix<=$1 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2)
+             AND ($3::text IS NULL OR s.entity_type=$3 OR o.entity_type=$3)
+             ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT $4"
+        ).bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(limit).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        (entities,relations)
+    }else{
+        let entities=sqlx::query("SELECT id,entity_type,canonical_name,aliases_json,created_at_unix,updated_at_unix FROM knowledge_graph_entities WHERE (? IS NULL OR entity_type=?) ORDER BY entity_type,canonical_key LIMIT ?")
+            .bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let relations=sqlx::query(
+            "SELECT r.id,r.predicate,CASE c.validation_status WHEN 'verified' THEN r.extraction_confidence WHEN 'unverified' THEN r.extraction_confidence*0.5 WHEN 'conflicted' THEN r.extraction_confidence*0.25 ELSE 0.0 END AS confidence,
+             r.confidence AS confidence_at_ingest,r.extraction_confidence,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,r.source_claim_id,
+             c.validation_status AS source_claim_status,s.canonical_name AS subject,o.canonical_name AS object,s.entity_type AS subject_type,o.entity_type AS object_type
+             FROM knowledge_graph_relations r JOIN knowledge_graph_entities s ON s.id=r.subject_entity_id
+             JOIN knowledge_graph_entities o ON o.id=r.object_entity_id JOIN knowledge_claims c ON c.id=r.source_claim_id
+             WHERE c.validation_status IN ('verified','unverified','conflicted') AND r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
+             AND (? IS NULL OR s.entity_type=? OR o.entity_type=?) ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT ?"
+        ).bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit)
+            .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        (entities,relations)
+    };
     let nodes: Vec<Value> = entities.into_iter().map(|row| json!({
         "id":row.get::<String,_>("id"),
         "entity_type":row.get::<String,_>("entity_type"),
