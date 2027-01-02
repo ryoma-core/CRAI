@@ -4749,6 +4749,42 @@ pub async fn pg_list_agent_checkpoints(
 }
 
 /// Finalize a running Agent Run and publish its terminal event atomically.
+pub async fn pg_claim_agent_runtime_pool_lease(pool:&PgPool,runtime_url:&str,capacity:usize,ttl_secs:i64,now:i64)->Result<Option<String>,String>{
+    let endpoint=runtime_url.trim_end_matches('/');
+    let capacity=capacity.clamp(1,64) as i64;
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(endpoint)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("DELETE FROM runtime.agent_runtime_pool_leases WHERE lease_expires_at_unix<=$1")
+        .bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM runtime.agent_runtime_pool_leases WHERE runtime_url=$1 AND lease_expires_at_unix>$2")
+        .bind(endpoint).bind(now).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if active>=capacity {tx.commit().await.map_err(|e|e.to_string())?;return Ok(None);}
+    let id=uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO runtime.agent_runtime_pool_leases(id,runtime_url,lease_expires_at_unix,created_at_unix) VALUES($1,$2,$3,$4)")
+        .bind(&id).bind(endpoint).bind(now.saturating_add(ttl_secs.max(1))).bind(now)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(Some(id))
+}
+
+pub async fn pg_renew_agent_runtime_pool_lease(pool:&PgPool,lease_id:&str,now:i64,ttl_secs:i64)->Result<bool,String>{
+    let changed=sqlx::query("UPDATE runtime.agent_runtime_pool_leases SET lease_expires_at_unix=$1 WHERE id=$2 AND lease_expires_at_unix>$3")
+        .bind(now.saturating_add(ttl_secs.max(1))).bind(lease_id).bind(now).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(changed.rows_affected()==1)
+}
+
+pub async fn pg_release_agent_runtime_pool_lease(pool:&PgPool,lease_id:&str)->Result<(),String>{
+    sqlx::query("DELETE FROM runtime.agent_runtime_pool_leases WHERE id=$1").bind(lease_id)
+        .execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(())
+}
+
+pub async fn pg_count_agent_runtime_pool_leases(pool:&PgPool,runtime_url:&str,now:i64)->Result<i64,String>{
+    sqlx::query_scalar("SELECT COUNT(*) FROM runtime.agent_runtime_pool_leases WHERE runtime_url=$1 AND lease_expires_at_unix>$2")
+        .bind(runtime_url.trim_end_matches('/')).bind(now).fetch_one(pool).await.map_err(|e|e.to_string())
+}
+
 pub async fn pg_record_agent_runtime_probe_health(pool:&PgPool,runtime_url:&str,succeeded:bool,now:i64)->Result<(),String>{
     let endpoint=runtime_url.trim_end_matches('/');
     sqlx::query("INSERT INTO runtime.agent_runtime_probe_health(runtime_url,consecutive_failures,open_until_unix,updated_at_unix,probe_lease_until_unix) VALUES($1,CASE WHEN $2 THEN 0 ELSE 1 END,NULL,$3,NULL) ON CONFLICT(runtime_url) DO UPDATE SET consecutive_failures=CASE WHEN $2 THEN 0 ELSE LEAST(255,runtime.agent_runtime_probe_health.consecutive_failures+1) END,open_until_unix=CASE WHEN $2 THEN NULL WHEN runtime.agent_runtime_probe_health.consecutive_failures+1>=3 THEN EXCLUDED.updated_at_unix+30 ELSE runtime.agent_runtime_probe_health.open_until_unix END,probe_lease_until_unix=NULL,updated_at_unix=EXCLUDED.updated_at_unix")
