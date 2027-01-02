@@ -10865,14 +10865,28 @@ async fn chat(
         let mut archive_fallback_count = 0usize;
         if archive_fallback_attempted {
             let archive_query = queries.join(" ");
-            match cold_archive::search_archives(
-                user_db.clone(),
-                state.archive_root.clone(),
-                archive_query,
-                5,
-                Some(&state.user_writer),
-            )
-            .await
+            let archive_search_result = if std::env::var("CRAI_POSTGRES_USER_READS").is_ok_and(|value| {
+                matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+            }) {
+                match state.postgres.as_ref() {
+                    Some(pools) => cold_archive::search_archives_postgres(
+                        &pools.user,
+                        state.archive_root.clone(),
+                        archive_query,
+                        5,
+                    ).await,
+                    None => Err("PostgreSQL User repository is unavailable".to_owned()),
+                }
+            } else {
+                cold_archive::search_archives(
+                    user_db.clone(),
+                    state.archive_root.clone(),
+                    archive_query,
+                    5,
+                    Some(&state.user_writer),
+                ).await
+            };
+            match archive_search_result
             {
                 Ok(hits) => {
                     for hit in hits {
