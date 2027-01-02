@@ -492,6 +492,115 @@ pub async fn evaluate_pending_experiences_in_transaction(
     Ok(evaluated)
 }
 
+/// Evaluate pending Cognitive Experiences in PostgreSQL. Experience row locks
+/// prevent duplicate workers from racing; cursor, lifecycle event, and Outbox
+/// event are committed atomically.
+pub async fn evaluate_pending_experiences_postgres(
+    pool:&PgPool,
+    limit:i64,
+)->Result<usize,String>{
+    let now=now_unix();
+    let cutoff=now.saturating_sub(24*60*60);
+    let mut tx=pool.begin().await.map_err(|e|format!("Start PostgreSQL lifecycle transaction: {e}"))?;
+    let rows=sqlx::query(
+        "SELECT e.id,e.category,e.outcome,e.confidence,e.created_at,
+                e.verification_status,e.source_run_id,e.verification_run_id,
+                e.artifact_path,e.artifact_sha256,e.verifier_identity,e.verified_at_unix,
+                (SELECT lifecycle.state FROM agent.cognitive_experience_lifecycle_events lifecycle
+                 WHERE lifecycle.experience_id=e.id
+                 ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1) AS latest_state,
+                GREATEST(0,EXTRACT(EPOCH FROM (now()-e.created_at))/86400.0)::DOUBLE PRECISION AS age_days
+         FROM agent.cognitive_experiences e
+         LEFT JOIN agent.cognitive_experience_evaluation_cursors cursor ON cursor.experience_id=e.id
+         WHERE (cursor.experience_id IS NULL OR cursor.last_evaluated_at_unix<=$1)
+           AND COALESCE((
+             SELECT lifecycle.evaluated_by FROM agent.cognitive_experience_lifecycle_events lifecycle
+             WHERE lifecycle.experience_id=e.id
+             ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1
+           ),'crai-memory-lifecycle-policy/1')='crai-memory-lifecycle-policy/1'
+         ORDER BY COALESCE(cursor.last_evaluated_at_unix,0),e.created_at ASC,e.id
+         LIMIT $2 FOR UPDATE OF e SKIP LOCKED"
+    ).bind(cutoff).bind(limit.clamp(1,1000))
+      .fetch_all(&mut *tx).await.map_err(|e|format!("Read due PostgreSQL Cognitive Experiences: {e}"))?;
+    let mut evaluated=0usize;
+    for row in rows{
+        let experience_id:String=row.try_get("id").map_err(|e|e.to_string())?;
+        let category:String=row.try_get("category").map_err(|e|e.to_string())?;
+        let outcome:String=row.try_get("outcome").map_err(|e|e.to_string())?;
+        let confidence:f64=row.try_get("confidence").map_err(|e|e.to_string())?;
+        let verification_status:String=row.try_get("verification_status").unwrap_or_else(|_|"unverified".into());
+        let source_run:Option<String>=row.try_get("source_run_id").unwrap_or(None);
+        let verification_run:Option<String>=row.try_get("verification_run_id").unwrap_or(None);
+        let artifact_path:Option<String>=row.try_get("artifact_path").unwrap_or(None);
+        let artifact_hash:String=row.try_get("artifact_sha256").unwrap_or_default();
+        let verifier:String=row.try_get("verifier_identity").unwrap_or_default();
+        let verified_at:Option<i64>=row.try_get("verified_at_unix").unwrap_or(None);
+        let provenance=crate::cognitive_memory::experience_provenance_is_valid(
+            source_run.as_deref(),verification_run.as_deref(),artifact_path.as_deref(),
+            &artifact_hash,&verifier,verified_at,&verification_status
+        );
+        let outcome_class=crate::cognitive_memory::experience_outcome_class_with_provenance(
+            crate::cognitive_memory::ExperienceOutcomeProvenance{
+                outcome:&outcome,source_run_id:source_run.as_deref(),
+                verification_run_id:verification_run.as_deref(),artifact_path:artifact_path.as_deref(),
+                artifact_sha256:&artifact_hash,verifier_identity:&verifier,
+                verified_at_unix:verified_at,verification_status:&verification_status
+            }
+        );
+        let age_days:f64=row.try_get("age_days").unwrap_or(0.0);
+        let (next_state,reason)=classify_memory_lifecycle(outcome_class,confidence,age_days);
+        let latest_state:Option<String>=row.try_get("latest_state").unwrap_or(None);
+        sqlx::query(
+            "INSERT INTO agent.cognitive_experience_evaluation_cursors(experience_id,last_evaluated_at_unix)
+             VALUES($1,$2) ON CONFLICT(experience_id) DO UPDATE
+             SET last_evaluated_at_unix=EXCLUDED.last_evaluated_at_unix"
+        ).bind(&experience_id).bind(now).execute(&mut *tx).await
+          .map_err(|e|format!("Advance Cognitive Experience evaluation cursor: {e}"))?;
+        if latest_state.as_deref()==Some(next_state){continue;}
+        let evidence=json!({
+            "category":category,"outcome_class":outcome_class,"confidence":confidence,
+            "verification_status":verification_status,"provenance_valid":provenance,
+            "age_days":age_days,"evaluation_trigger":"automatic_pending_memory_scan"
+        });
+        let event_id=Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO agent.cognitive_experience_lifecycle_events
+             (id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix)
+             VALUES($1,$2,$3,$4,$5,'crai-memory-lifecycle-policy/1',$6)"
+        ).bind(&event_id).bind(&experience_id).bind(next_state).bind(reason)
+         .bind(&evidence).bind(now).execute(&mut *tx).await
+         .map_err(|e|format!("Append Cognitive Experience lifecycle event: {e}"))?;
+        let outbox_id=format!("cognitive-experience-lifecycle:{experience_id}:{next_state}:{now}");
+        let payload=json!({
+            "experience_id":experience_id,"state":next_state,"reason":reason,
+            "evidence":evidence,"evaluated_at_unix":now
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&outbox_id,"agent","cognitive_experience",&experience_id,
+            "agent.cognitive_experience.lifecycle_changed",&payload,&outbox_id,now
+        ).await.map_err(|e|format!("Enqueue Cognitive Experience lifecycle event: {e}"))?;
+        evaluated+=1;
+    }
+    tx.commit().await.map_err(|e|format!("Commit PostgreSQL lifecycle evaluation: {e}"))?;
+    Ok(evaluated)
+}
+
+/// Lifecycle evaluation is maintenance work, not part of the chat request path.
+pub fn spawn_experience_evaluation_worker_postgres(pool:PgPool){
+    tokio::spawn(async move{
+        let mut ticker=tokio::time::interval(std::time::Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop{
+            ticker.tick().await;
+            match evaluate_pending_experiences_postgres(&pool,128).await{
+                Ok(evaluated) if evaluated>0=>eprintln!("PostgreSQL Cognitive Experience lifecycle worker evaluated {evaluated} experience(s)."),
+                Ok(_)=>{},
+                Err(error)=>eprintln!("PostgreSQL Cognitive Experience lifecycle evaluation deferred: {error}")
+            }
+        }
+    });
+}
+
 /// Run lifecycle evaluation as a durable Writer task. The Writer owns the
 /// transaction and the request journal records the terminal result.
 pub async fn evaluate_pending_experiences_queued(
