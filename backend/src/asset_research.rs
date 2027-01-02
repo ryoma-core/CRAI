@@ -226,6 +226,23 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+pub async fn recover_interrupted_jobs_postgres(pool:&PgPool)->Result<(),sqlx::Error>{
+    let timestamp=now();
+    let mut tx=pool.begin().await?;
+    sqlx::query("DELETE FROM agent.asset_design_briefs WHERE research_job_id IN (SELECT id FROM agent.asset_research_jobs WHERE status IN ('queued','running','cancel_requested'))")
+        .execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM agent.asset_research_claim_relations WHERE research_job_id IN (SELECT id FROM agent.asset_research_jobs WHERE status IN ('queued','running','cancel_requested'))")
+        .execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM agent.asset_research_claims WHERE research_job_id IN (SELECT id FROM agent.asset_research_jobs WHERE status IN ('queued','running','cancel_requested'))")
+        .execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM agent.asset_research_sources WHERE research_job_id IN (SELECT id FROM agent.asset_research_jobs WHERE status IN ('queued','running','cancel_requested'))")
+        .execute(&mut *tx).await?;
+    sqlx::query("UPDATE agent.asset_research_jobs SET status='interrupted',error=COALESCE(error,'Backend restarted before research completed'),completed_at_unix=$1,updated_at_unix=$1 WHERE status IN ('queued','running','cancel_requested')")
+        .bind(timestamp).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub async fn recover_interrupted_jobs(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
 ) -> Result<(), sqlx::Error> {
