@@ -1769,6 +1769,13 @@ pub async fn pg_record_agent_repair_outcome(pool:&PgPool,project_id:&str,run_id:
             .bind(if outcome=="verified_success"{evidence_sha256}else{""})
             .bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     }
+    let payload=serde_json::json!({"run_id":run_id,"outcome":outcome,"repair_status":repair_status,
+        "evidence_sha256":evidence_sha256,"summary":summary});
+    crate::postgres_integrity::append_project_audit(&mut *tx,project_id,"agent_repair.outcome_recorded",Some(run_id),"agent",payload.clone(),now).await?;
+    crate::postgres_integrity::append_cross_system_event(&mut *tx,project_id,
+        crate::cross_system_ledger::EventIngestRequest{source:"agent".into(),event_type:"agent.repair.outcome_recorded".into(),
+            external_event_id:format!("agent-repair:{run_id}:outcome:{outcome}:{now}"),correlation_id:Some(run_id.into()),
+            actor:Some("agent".into()),occurred_at_unix:Some(now),payload,evidence_refs:vec![format!("agent-run:{run_id}")]},now).await?;
     tx.commit().await.map_err(|e|e.to_string())
 }
 
@@ -1809,6 +1816,13 @@ pub async fn pg_claim_agent_repair_attempt(pool:&PgPool,project_id:&str,run_id:&
     sqlx::query("INSERT INTO agent.agent_repair_strategy_attempts(attempt_id,project_id,run_id,failure_class,strategy_id,strategy_text,outcome,outcome_summary,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6,'pending',$7,$8)")
         .bind(&attempt_id).bind(project_id).bind(run_id).bind(failure_class).bind(strategy_id).bind(strategy_text).bind(error_summary.chars().take(1200).collect::<String>()).bind(now)
         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let payload=serde_json::json!({"run_id":run_id,"attempt_id":attempt_id,"attempt_number":count+1,
+        "failure_class":failure_class,"strategy_id":strategy_id,"error_fingerprint":error_fingerprint});
+    crate::postgres_integrity::append_project_audit(&mut *tx,project_id,"agent_repair.attempt_claimed",Some(run_id),"agent",payload.clone(),now).await?;
+    crate::postgres_integrity::append_cross_system_event(&mut *tx,project_id,
+        crate::cross_system_ledger::EventIngestRequest{source:"agent".into(),event_type:"agent.repair.attempt_claimed".into(),
+            external_event_id:format!("agent-repair:{attempt_id}:claimed"),correlation_id:Some(run_id.into()),
+            actor:Some("agent".into()),occurred_at_unix:Some(now),payload,evidence_refs:vec![format!("agent-run:{run_id}"),format!("agent-repair-attempt:{attempt_id}")]},now).await?;
     tx.commit().await.map_err(|e|e.to_string())?;Ok(true)
 }
 
