@@ -6720,6 +6720,7 @@ pub(crate) async fn record_runtime_probe_health_in_writer_transaction(
 
 async fn record_runtime_probe_health_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     runtime_url: String,
     succeeded: bool,
 ) -> Result<(), String> {
@@ -6731,6 +6732,10 @@ async fn record_runtime_probe_health_queued(
         succeeded,
         now_unix: unix_now_seconds(),
     };
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime probe health".to_owned())?.agent;
+        return crate::postgres::pg_record_agent_runtime_probe_health(pool,&command.runtime_url,command.succeeded,command.now_unix).await;
+    }
     let task = crate::workspace::workspace_writer_task("agent.runtime_probe.health.persist");
     let ticket = writer
         .submit_record_runtime_probe_health_task(&task, command)
@@ -6772,6 +6777,7 @@ pub(crate) async fn claim_runtime_recovery_probe_in_writer_transaction(
 
 async fn claim_runtime_recovery_probe_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     runtime_url: String,
     now_unix: i64,
 ) -> Result<bool, String> {
@@ -6780,6 +6786,10 @@ async fn claim_runtime_recovery_probe_queued(
         now_unix,
         lease_until_unix: now_unix.saturating_add(10),
     };
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime recovery probe claim".to_owned())?.agent;
+        return crate::postgres::pg_claim_agent_runtime_recovery_probe(pool,&command.runtime_url,command.now_unix,command.lease_until_unix).await;
+    }
     let task = crate::workspace::workspace_writer_task("agent.runtime_probe.recovery.claim");
     let ticket = writer
         .submit_claim_runtime_recovery_probe_task(&task, command)
@@ -6819,25 +6829,22 @@ fn filter_runtime_probe_candidates(
 async fn runtime_probe_candidates_queued(
     pool: sqlx::SqlitePool,
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     candidates: Vec<String>,
 ) -> Result<Vec<String>, String> {
     let now_unix = unix_now_seconds();
     let now = std::time::Instant::now();
-    let mut connection = pool
-        .acquire()
-        .await
-        .map_err(|error| format!("Acquire runtime probe connection: {error}"))?;
-    let rows = sqlx::query(
-        "SELECT runtime_url,open_until_unix
-         FROM agent_runtime_probe_health",
-    )
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|error| format!("Read Agent runtime probe health: {error}"))?;
+    let rows:Vec<(String,Option<i64>)>=if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime probe selection".to_owned())?.agent;
+        crate::postgres::pg_list_agent_runtime_probe_health(pg).await?
+    }else{
+        let mut connection=pool.acquire().await.map_err(|e|format!("Acquire runtime probe connection: {e}"))?;
+        let rows=sqlx::query("SELECT runtime_url,open_until_unix FROM agent_runtime_probe_health")
+            .fetch_all(&mut *connection).await.map_err(|e|format!("Read Agent runtime probe health: {e}"))?;
+        rows.into_iter().map(|r|(r.get::<String,_>("runtime_url"),r.get::<Option<i64>,_>("open_until_unix"))).collect()
+    };
     let mut health = std::collections::HashMap::with_capacity(rows.len());
-    for row in rows {
-        let runtime_url: String = row.get("runtime_url");
-        let open_until_unix: Option<i64> = row.get("open_until_unix");
+    for (runtime_url,open_until_unix) in rows {
         let open_until = open_until_unix
             .filter(|until| *until > now_unix)
             .map(|until| now + Duration::from_secs((until - now_unix) as u64));
@@ -6855,11 +6862,10 @@ async fn runtime_probe_candidates_queued(
     }
     // Release the read connection before enqueueing a Writer operation. This is
     // required for single-connection SQLite pools and avoids self-deadlock.
-    drop(connection);
     // A short durable lease allows only one backend process to probe an endpoint
-    // when every configured circuit is open. The Writer serializes the claim.
+    // when every configured circuit is open.
     for candidate in candidates {
-        if claim_runtime_recovery_probe_queued(writer, candidate.clone(), now_unix).await? {
+        if claim_runtime_recovery_probe_queued(writer, postgres, candidate.clone(), now_unix).await? {
             return Ok(vec![candidate]);
         }
     }
@@ -7230,6 +7236,7 @@ async fn select_agent_runtime_candidate(
     client: reqwest::Client,
     pool: sqlx::SqlitePool,
     writer: crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     role: AgentRole,
     request_payload: Value,
     fallback_runtime_url: String,
@@ -7266,7 +7273,7 @@ async fn select_agent_runtime_candidate(
         .collect();
     // Open circuits suppress repeated five-second timeouts for unhealthy
     // endpoints. When every circuit is open, one bounded recovery probe remains.
-    let candidates = runtime_probe_candidates_queued(pool.clone(), &writer, candidates).await?;
+    let candidates = runtime_probe_candidates_queued(pool.clone(), &writer, postgres, candidates).await?;
     // Probe the bounded candidate set concurrently. Sequential five-second
     // probes would add up to twenty seconds to one Agent dispatch.
     let mut probes = tokio::task::JoinSet::new();
@@ -7295,7 +7302,7 @@ async fn select_agent_runtime_candidate(
                 .get("selected_model")
                 .and_then(Value::as_str)
                 .is_some();
-        record_runtime_probe_health_queued(&writer, candidate.clone(), responsive).await?;
+        record_runtime_probe_health_queued(&writer, postgres, candidate.clone(), responsive).await?;
         let identity_verified =
             identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
         let requested_model_matches = requested_model
@@ -7495,6 +7502,7 @@ async fn run_tool_followup_inner(
         state.client.clone(),
         state.agent_db.clone(),
         state.agent_writer.clone(),
+        state.postgres.as_ref(),
         role,
         request_payload.clone(),
         state.runtime_url.clone(),
