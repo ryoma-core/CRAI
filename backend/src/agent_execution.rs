@@ -12842,8 +12842,9 @@ pub async fn process_chat_response(
                                     }
                                 }
                                 Ok(()) => {
-                                    cancellation_requested |= agent_run_cancel_requested(
+                                    cancellation_requested |= agent_run_cancel_requested_selected(
                                         &state.agent_db,
+                                        state.postgres.clone(),
                                         &project_id,
                                         &run_id,
                                     )
