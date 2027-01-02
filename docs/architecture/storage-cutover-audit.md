@@ -184,6 +184,7 @@ This is a bounded Chat and worker cutover, not a claim that every User/Evidence 
 - Agent Run resume now requires PostgreSQL for stale-run recovery, persisted run/checkpoint metadata, approval/job hydration, and fenced dispatch reacquisition; the runtime feature-flagged SQLite resume fallback is disabled.
 - Agent Run list/detail and cancellation endpoints now read and mutate PostgreSQL only; cancellation keeps the active Dispatch lease valid until the worker commits its fenced finalization.
 - Agent action checkpoints, round progress, tool feedback, repair outcomes, dispatch lease assertions, cancellation probes, stale-run recovery endpoint, and compiler-verification attachment now use PostgreSQL paths without live SQLite fallback.
+- Agent Message Bus publication, producer evidence attestation, and task-scoped message listing now use PostgreSQL only. Production SQLite writer fallback and global SQLite rowid pagination were removed; PostgreSQL listing uses the per-task sequence cursor.
 - Migration 0080_agent_dag_domain_write_guards.sql guards the core DAG task/dispatch/role-state tables. Migration 0081_project_dag_scheduler.sql adds the PostgreSQL scheduler table and its write/TRUNCATE guards. Required PostgreSQL migration version is 81.
 - Agent Outbox payload validation recognizes the new DAG dispatch and scheduler lifecycle event types.
 
