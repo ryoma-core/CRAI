@@ -189,3 +189,10 @@ This is a routing correction, not proof that every Navigation source/API has com
 The Navigation status endpoint now reads its Navigation catalog, Knowledge item/chunk counts, and indexed-term/category coverage from PostgreSQL when PostgreSQL Navigation routing is enabled. It no longer consults the SQLite Navigation index-state tables in that mode. The existing SQLite status query remains only for the SQLite routing path.
 
 Agent arbitration analytics are also routed by `CRAI_POSTGRES_AGENT_WRITES=1`: the longitudinal arbitration history reads Developer role-state JSON from `agent.agent_run_role_states`, and the project arbitration-quality endpoint reads human labels from `agent.agent_arbitration_labels`. These changes cover read paths only. Arbitration-label submission and its trusted cross-system ledger event still require a coordinated PostgreSQL write-path migration; do not enable a cutover on the strength of these read-path changes alone.
+
+
+### Agent arbitration label PostgreSQL write routing
+
+When `CRAI_POSTGRES_AGENT_WRITES=1`, arbitration-label submission now validates the Developer verdict from PostgreSQL Agent role-state storage and persists the human label in `agent.agent_arbitration_labels`. The label insert, `runtime.domain_outbox` event, and project audit record are committed in one Agent PostgreSQL transaction. The outbox event is idempotent on the label ID and is the durable cross-domain publication signal for this operation.
+
+The SQLite route remains active when Agent PostgreSQL writes are disabled. This change does not move the legacy SQLite trusted-event ledger row into PostgreSQL `runtime.cross_system_events`; consumers should use the Agent domain outbox event for the PostgreSQL path. Do not claim full cross-system ledger parity or final cutover based on this change alone.
