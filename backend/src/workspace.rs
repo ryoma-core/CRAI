@@ -3299,7 +3299,7 @@ pub async fn inspect_patch_recovery(
             "project_disconnected"
         };
         items.push(
-            json!({"patch_id":patch_id,"operation":operation,"created_at":created_at.to_rfc3339(),
+            json!({"patch_id":patch_id,"operation":operation,"created_at":created_at,
             "proposal_status":status,"file_state":file_state,"recovery_action_required":true}),
         );
     }

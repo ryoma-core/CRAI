@@ -1,3 +1,7 @@
+fn quote_sql_identifier(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('\"', "\"\""))
+}
+
 use serde_json::Value;
 use sha2::Digest;
 #[cfg(test)]
@@ -2253,22 +2257,22 @@ pub async fn sqlite_live_table_content_checksum(
         query
             .push_bind(column)
             .push(",CASE WHEN typeof(")
-            .push_identifier(column)
+            .push(&quote_sql_identifier(column))
             .push(")='blob' THEN char(92)||'x'||hex(")
-            .push_identifier(column)
+            .push(&quote_sql_identifier(column))
             .push(") ELSE ")
-            .push_identifier(column)
+            .push(&quote_sql_identifier(column))
             .push(" END");
     }
     query
         .push(") FROM ")
-        .push_identifier(table)
+        .push(&quote_sql_identifier(table))
         .push(" ORDER BY ");
     for (index, key) in primary_key_columns.iter().enumerate() {
         if index > 0 {
             query.push(",");
         }
-        query.push_identifier(key);
+        query.push(&quote_sql_identifier(key));
     }
     let rows: Vec<String> = query
         .build_query_scalar()
@@ -2353,22 +2357,22 @@ pub async fn sqlite_live_mapped_table_content_checksum(
         query
             .push_bind(column)
             .push(",CASE WHEN typeof(")
-            .push_identifier(column)
+            .push(&quote_sql_identifier(column))
             .push(")='blob' THEN char(92)||'x'||hex(")
-            .push_identifier(column)
+            .push(&quote_sql_identifier(column))
             .push(") ELSE ")
-            .push_identifier(column)
+            .push(&quote_sql_identifier(column))
             .push(" END");
     }
     query
         .push(") FROM ")
-        .push_identifier(source_table)
+        .push(&quote_sql_identifier(source_table))
         .push(" ORDER BY ");
     for (index, key) in primary_key_columns.iter().enumerate() {
         if index > 0 {
             query.push(",");
         }
-        query.push_identifier(key);
+        query.push(&quote_sql_identifier(key));
     }
     let rows: Vec<String> = query
         .build_query_scalar()

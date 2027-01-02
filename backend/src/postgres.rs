@@ -1,3 +1,7 @@
+fn quote_sql_identifier(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('\"', "\"\""))
+}
+
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::{env, time::Duration};
 
@@ -5499,15 +5503,15 @@ pub async fn pg_live_table_content_checksum(
     let mut query =
         sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT to_jsonb(row_value)::text FROM ");
     query
-        .push_identifier(schema)
+        .push(&quote_sql_identifier(schema))
         .push(".")
-        .push_identifier(table)
+        .push(&quote_sql_identifier(table))
         .push(" AS row_value ORDER BY ");
     for (index, key) in primary_key_columns.iter().enumerate() {
         if index > 0 {
             query.push(",");
         }
-        query.push("row_value.").push_identifier(key);
+        query.push("row_value.").push(&quote_sql_identifier(key));
     }
     let mut stream = query.build_query_scalar::<String>().fetch(pool);
     use futures_util::TryStreamExt;
@@ -10645,7 +10649,7 @@ pub enum SqliteCell {
 
 impl SqliteCell {
     pub fn from_row(row: &sqlx::sqlite::SqliteRow, index: usize) -> Result<Self, sqlx::Error> {
-        use sqlx::ValueRef;
+        use sqlx::{Row, ValueRef};
         let value = row.try_get_raw(index)?;
         if value.is_null() {
             return Ok(Self::Null);
