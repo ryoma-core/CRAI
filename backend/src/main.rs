@@ -965,7 +965,8 @@ pub struct AppState {
     pub(crate) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub(crate) secondary_embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub(crate) retriever_registry: retriever_registry::GenerationRetrieverRegistry,
-    /// Optional PostgreSQL pool used during the staged transactional-store migration.
+    /// PostgreSQL domain pools. Production startup fails closed without them;
+    /// Option is retained so isolated tests can exercise unavailable-store responses.
     pub(crate) postgres: Option<postgres::PostgresPools>,
     #[cfg(test)]
     pub user_db: sqlx::SqlitePool,
