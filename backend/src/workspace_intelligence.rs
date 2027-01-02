@@ -598,6 +598,147 @@ pub(crate) async fn analyze_patch_batch_impact(
         "basis":"reverse static file dependencies from the latest semantic scan; not compiler-grade proof"
     }))
 }
+pub(crate) async fn analyze_patch_batch_impact_postgres(
+    pool: &sqlx::PgPool,
+    project_id: &str,
+    changed_paths: &[String],
+) -> Result<Value, String> {
+    if changed_paths.is_empty() || changed_paths.len() > 20 {
+        return Err("Patch impact requires 1-20 changed paths".into());
+    }
+    let scan_id:Option<String>=sqlx::query_scalar(
+        "SELECT id FROM agent.workspace_scan_runs WHERE project_id=$1 ORDER BY scanned_at_unix DESC,id DESC LIMIT 1"
+    ).bind(project_id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    let Some(scan_id) = scan_id else {
+        return Ok(
+            json!({"status":"unavailable","reason":"No workspace semantic scan exists","requires_manual_review":true}),
+        );
+    };
+    let indexed_file_count:i64=sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM agent.workspace_semantic_files WHERE scan_id=$1 AND analysis_json IS NOT NULL"
+    ).bind(&scan_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
+    let rows=sqlx::query(
+        "SELECT path,analysis_json FROM agent.workspace_semantic_files WHERE scan_id=$1 AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000"
+    ).bind(&scan_id).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    let scan_truncated = indexed_file_count > rows.len() as i64;
+    let all_paths: BTreeSet<String> = rows
+        .iter()
+        .map(|row| row.get::<String, _>("path"))
+        .collect();
+    let seeds: BTreeSet<String> = changed_paths
+        .iter()
+        .filter(|path| all_paths.contains(*path))
+        .cloned()
+        .collect();
+    let missing: Vec<String> = changed_paths
+        .iter()
+        .filter(|path| !all_paths.contains(*path))
+        .cloned()
+        .collect();
+    let mut reverse = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut malformed = 0usize;
+    let mut missing_dependency_metadata = 0usize;
+    let mut unresolved = 0usize;
+    for row in &rows {
+        let source: String = row.get("path");
+        let analysis: Value = row.get("analysis_json");
+        if !analysis.is_object() {
+            malformed += 1;
+            continue;
+        }
+        let Some(dependencies) = analysis.get("dependencies").and_then(Value::as_array) else {
+            missing_dependency_metadata += 1;
+            continue;
+        };
+        for dependency in dependencies {
+            let kind = dependency
+                .get("dependency_kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !matches!(kind, "include" | "import" | "mod" | "use" | "glob_use") {
+                continue;
+            }
+            let target = dependency
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if let Some(destination) = resolve_dependency_file(kind, target, &all_paths) {
+                reverse
+                    .entry(destination)
+                    .or_default()
+                    .insert(source.clone());
+            } else {
+                unresolved += 1;
+            }
+        }
+    }
+    let mut direct = BTreeSet::new();
+    let mut incoming_references = 0usize;
+    for seed in &seeds {
+        if let Some(parents) = reverse.get(seed) {
+            incoming_references = incoming_references.saturating_add(parents.len());
+            direct.extend(
+                parents
+                    .iter()
+                    .filter(|path| !seeds.contains(*path))
+                    .cloned(),
+            );
+        }
+    }
+    let all_dependents = transitive_file_dependents(&seeds, &reverse, &seeds);
+    let transitive: BTreeSet<String> = all_dependents.difference(&direct).cloned().collect();
+    let mut impacted = direct.clone();
+    impacted.extend(transitive.iter().cloned());
+    let is_test_path = |path: &str| {
+        let lower = path.to_ascii_lowercase();
+        lower
+            .split('/')
+            .any(|part| matches!(part, "tests" | "test" | "__tests__"))
+            || lower
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.contains("test") || name.contains("spec"))
+    };
+    let selected_tests: Vec<String> = impacted
+        .iter()
+        .filter(|path| is_test_path(path))
+        .take(100)
+        .cloned()
+        .collect();
+    let risk = impact_risk_tier(incoming_references, impacted.len());
+    let partial = malformed > 0
+        || missing_dependency_metadata > 0
+        || unresolved > 0
+        || !missing.is_empty()
+        || scan_truncated;
+    let files: Vec<String> = impacted.iter().take(500).cloned().collect();
+    Ok(json!({
+        "status":if partial {"partial"} else {"complete"},
+        "scan_id":scan_id,
+        "changed_paths":changed_paths,
+        "indexed_changed_paths":seeds,
+        "unindexed_changed_paths":missing,
+        "direct_dependent_count":direct.len(),
+        "transitive_dependent_count":transitive.len(),
+        "impacted_file_count":impacted.len(),
+        "impacted_files":files,
+        "selected_test_files":selected_tests,
+        "test_selection_status":if partial {"incomplete_static_candidates"} else {"static_dependency_candidates"},
+        "test_selection_is_heuristic":true,
+        "incoming_dependency_references":incoming_references,
+        "unresolved_dependency_count":unresolved,
+        "missing_dependency_metadata_count":missing_dependency_metadata,
+        "malformed_semantic_records":malformed,
+        "indexed_file_count":indexed_file_count,
+        "analyzed_file_count":rows.len(),
+        "scan_truncated":scan_truncated,
+        "risk_tier":risk,
+        "requires_manual_review":partial || matches!(risk,"high"|"critical"),
+        "truncated":impacted.len()>500,
+        "basis":"reverse static file dependencies from the latest semantic scan; not compiler-grade proof"
+    }))
+}
+
 
 #[cfg(test)]
 mod tests {
