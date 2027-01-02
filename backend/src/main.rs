@@ -965,16 +965,11 @@ pub struct AppState {
     pub(crate) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub(crate) secondary_embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub(crate) retriever_registry: retriever_registry::GenerationRetrieverRegistry,
-    /// PostgreSQL domain pools. Production startup fails closed without them;
-    /// Option is retained so isolated tests can exercise unavailable-store responses.
+    /// Optional PostgreSQL pool used during the staged transactional-store migration.
     pub(crate) postgres: Option<postgres::PostgresPools>,
-    #[cfg(test)]
     pub user_db: sqlx::SqlitePool,
-    #[cfg(test)]
     pub agent_db: sqlx::SqlitePool,
-    #[cfg(test)]
     pub(crate) user_writer: sqlite_writer::SqliteWriteQueue,
-    #[cfg(test)]
     pub(crate) agent_writer: sqlite_writer::SqliteWriteQueue,
     pipeline_lock: lock_order::TrackedMutex<()>,
     snapshot_storage_lock: lock_order::TrackedMutex<()>,
@@ -1176,30 +1171,18 @@ async fn append_ledger_event_postgres(
     project_id: &str,
     event: cross_system_ledger::EventIngestRequest,
 ) -> Result<Value, String> {
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| "PostgreSQL Runtime ledger repository is unavailable".to_owned())?
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||"PostgreSQL Runtime ledger repository is unavailable".to_owned())?
         .runtime;
-    let received_at_unix = std::time::SystemTime::now()
+    let received_at_unix=std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?
-        .as_secs()
-        .min(i64::MAX as u64) as i64;
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| format!("Cross-system ledger transaction could not start: {error}"))?;
-    let result = postgres_integrity::append_cross_system_event(
-        &mut *tx,
-        project_id,
-        event,
-        received_at_unix,
-    )
-    .await?;
-    tx.commit()
-        .await
-        .map_err(|error| format!("Cross-system ledger transaction commit failed: {error}"))?;
+        .map_err(|error|format!("System clock is before UNIX epoch: {error}"))?
+        .as_secs().min(i64::MAX as u64) as i64;
+    let mut tx=pool.begin().await.map_err(|error|format!("Cross-system ledger transaction could not start: {error}"))?;
+    let result=postgres_integrity::append_cross_system_event(
+        &mut *tx,project_id,event,received_at_unix
+    ).await?;
+    tx.commit().await.map_err(|error|format!("Cross-system ledger transaction commit failed: {error}"))?;
     Ok(result)
 }
 
@@ -1208,6 +1191,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let _single_instance = acquire_single_instance_lock()?;
     let data_root = data_root_dir();
+    let user_database_path = env::var("CRAI_USER_DATABASE_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| data_root.join("crai_user.db"))
+        .to_string_lossy()
+        .to_string();
+    let agent_database_path = env::var("CRAI_AGENT_DATABASE_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| data_root.join("crai_agent.db"))
+        .to_string_lossy()
+        .to_string();
+    let legacy_database_path = env::var("CRAI_DATABASE_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| data_root.join("crai.db"))
+        .to_string_lossy()
+        .to_string();
     println!(
         "CRAI storage roots: home={}, knowledge={}, sources={}, catalog={}, data={}",
         crai_home_dir().display(),
@@ -1216,73 +1214,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         knowledge_catalog_dir().display(),
         data_root.display()
     );
-
-    // PostgreSQL is mandatory for every production domain repository.
-    // SQLite source databases are opened only by explicitly confirmed offline
-    // import/parity maintenance workflows below, never by normal service startup.
+    println!(
+        "CRAI SQLite database paths: user={}, agent={}, legacy={}",
+        user_database_path, agent_database_path, legacy_database_path
+    );
+    // PostgreSQL is initialized alongside the existing SQLite stores during the
+    // migration phase. SQLite remains authoritative until domain repositories
+    // and the verified importer are cut over explicitly.
     let postgres_pool = postgres::connect_and_migrate_from_env().await?;
-    if postgres_pool.is_none() {
-        return Err(std::io::Error::other(
-            "CRAI production startup requires CRAI_POSTGRES_URL and verified PostgreSQL domain pools"
+    let postgres_routing_flags = [
+        "CRAI_POSTGRES_USER_READS",
+        "CRAI_POSTGRES_USER_WRITES",
+        "CRAI_POSTGRES_AGENT_WRITES",
+        "CRAI_POSTGRES_EVIDENCE_WRITES",
+        "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+    ];
+    let enabled_without_pool: Vec<&str> = postgres_routing_flags
+        .iter()
+        .copied()
+        .filter(|name| {
+            std::env::var(name).is_ok_and(|value| {
+                matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+            })
+        })
+        .filter(|_| postgres_pool.is_none())
+        .collect();
+    if !enabled_without_pool.is_empty() {
+        return Err(format!(
+            "PostgreSQL routing flags require CRAI_POSTGRES_URL and verified domain pools: {}",
+            enabled_without_pool.join(", ")
         ).into());
     }
-    let env_enabled = |name: &str| {
-        std::env::var(name).is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-    };
-    let postgres_import_requested = env_enabled("CRAI_POSTGRES_IMPORT_USER_EVIDENCE");
-    let configure_cutover_requirements =
-        env_enabled("CRAI_POSTGRES_CONFIGURE_CUTOVER_REQUIREMENTS");
-    let mapped_parity_requested = env_enabled("CRAI_POSTGRES_VERIFY_MAPPED_PARITY");
-    let import_all_reviewed_requested = env_enabled("CRAI_POSTGRES_IMPORT_ALL_REVIEWED");
-    let operator_sqlite_source_mode = postgres_import_requested
-        || configure_cutover_requirements
-        || mapped_parity_requested
-        || import_all_reviewed_requested;
-    let databases = if operator_sqlite_source_mode {
-        let user_database_path = env::var("CRAI_USER_DATABASE_PATH")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| data_root.join("crai_user.db"))
-            .to_string_lossy()
-            .to_string();
-        let agent_database_path = env::var("CRAI_AGENT_DATABASE_PATH")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| data_root.join("crai_agent.db"))
-            .to_string_lossy()
-            .to_string();
-        let legacy_database_path = env::var("CRAI_DATABASE_PATH")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| data_root.join("crai.db"))
-            .to_string_lossy()
-            .to_string();
-        println!(
-            "CRAI operator-only SQLite source paths: user={}, agent={}, legacy={}",
-            user_database_path, agent_database_path, legacy_database_path
-        );
-        Some(
-            database::initialize_split(
-                &user_database_path,
-                &agent_database_path,
-                Some(&legacy_database_path),
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
+    let postgres_user_writes_enabled = std::env::var("CRAI_POSTGRES_USER_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let postgres_user_reads_enabled = std::env::var("CRAI_POSTGRES_USER_READS")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_user_writes_enabled && !postgres_user_reads_enabled {
+        return Err(std::io::Error::other(
+            "CRAI_POSTGRES_USER_WRITES requires CRAI_POSTGRES_USER_READS=true; otherwise User-domain writes would be committed to PostgreSQL while reads continue from SQLite.",
+        ).into());
+    }
+    let databases = database::initialize_split(
+        &user_database_path,
+        &agent_database_path,
+        Some(&legacy_database_path),
+    )
+    .await?;
     // Explicit one-shot operator workflow. This runs before any background workers
     // or HTTP listeners start, and never enables PostgreSQL domain writes itself.
-    let postgres_import_requested =
-        std::env::var("CRAI_POSTGRES_IMPORT_USER_EVIDENCE").is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
+    let postgres_import_requested = std::env::var("CRAI_POSTGRES_IMPORT_USER_EVIDENCE")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     if postgres_import_requested {
         const CONFIRMATION: &str = "IMPORT_USER_EVIDENCE_FROM_SQLITE";
         let confirmation = std::env::var("CRAI_POSTGRES_IMPORT_CONFIRM").unwrap_or_default();
@@ -1291,23 +1272,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "PostgreSQL import refused: set CRAI_POSTGRES_IMPORT_CONFIRM=IMPORT_USER_EVIDENCE_FROM_SQLITE explicitly.",
             ).into());
         }
-
-        let databases = databases.as_ref().ok_or_else(|| {
-            std::io::Error::other("PostgreSQL User/Evidence import requires an explicitly initialized SQLite source snapshot")
-        })?;
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "PostgreSQL import refused while a PostgreSQL domain write-routing flag is enabled. Run the import in an offline maintenance window with all CRAI_POSTGRES_*_WRITES flags disabled.",
+            ).into());
+        }
         let pools = postgres_pool.as_ref().ok_or_else(|| {
-            std::io::Error::other(
-                "PostgreSQL import requires CRAI_POSTGRES_URL and verified domain pools",
-            )
+            std::io::Error::other("PostgreSQL import requires CRAI_POSTGRES_URL and verified domain pools")
         })?;
         println!("CRAI PostgreSQL operator import: User, Evidence, and Runtime telemetry source snapshot import started.");
         let imported = postgres::import_user_and_evidence_from_sqlite(
             &databases.user,
             &pools.user,
             &pools.evidence,
-        )
-        .await
-        .map_err(|error| {
+        ).await.map_err(|error| {
             std::io::Error::other(format!("PostgreSQL User/Evidence import failed: {error}"))
         })?;
         println!(
@@ -1319,9 +1305,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &databases.user,
             &pools.user,
             &pools.evidence,
-        )
-        .await
-        .map_err(|error| {
+        ).await.map_err(|error| {
             std::io::Error::other(format!("PostgreSQL User/Evidence parity failed: {error}"))
         })?;
         for item in parity {
@@ -1330,21 +1314,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let telemetry_import = postgres::import_native_runtime_telemetry_from_sqlite(
             &databases.agent,
             &pools.telemetry,
-        )
-        .await
-        .map_err(|error| {
-            std::io::Error::other(format!(
-                "PostgreSQL Runtime telemetry import failed: {error}"
-            ))
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("PostgreSQL Runtime telemetry import failed: {error}"))
         })?;
-        let telemetry_source_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM native_runtime_telemetry")
-                .fetch_one(&databases.agent)
-                .await?;
-        let telemetry_target_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM telemetry.native_runtime_telemetry")
-                .fetch_one(&pools.telemetry)
-                .await?;
+        let telemetry_source_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM native_runtime_telemetry",
+        ).fetch_one(&databases.agent).await?;
+        let telemetry_target_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM telemetry.native_runtime_telemetry",
+        ).fetch_one(&pools.telemetry).await?;
         if telemetry_source_count != telemetry_target_count {
             return Err(std::io::Error::other(format!(
                 "PostgreSQL Runtime telemetry parity failed: source={telemetry_source_count}, target={telemetry_target_count}"
@@ -1354,14 +1332,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "CRAI PostgreSQL Runtime telemetry import: samples={}, layers={}, source_count={}, target_count={}",
             telemetry_import.0, telemetry_import.1, telemetry_source_count, telemetry_target_count
         );
-        let telemetry_parity =
-            postgres::verify_native_runtime_telemetry_parity(&databases.agent, &pools.telemetry)
-                .await
-                .map_err(|error| {
-                    std::io::Error::other(format!(
-                        "PostgreSQL Runtime telemetry content parity failed: {error}"
-                    ))
-                })?;
+        let telemetry_parity = postgres::verify_native_runtime_telemetry_parity(
+            &databases.agent,
+            &pools.telemetry,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("PostgreSQL Runtime telemetry content parity failed: {error}"))
+        })?;
         for item in telemetry_parity {
             println!("CRAI PostgreSQL Runtime telemetry parity: {item}");
         }
@@ -1369,14 +1345,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "SELECT COUNT(*)=3 FROM sqlite_master WHERE type='table' AND name IN ('cold_archives','cold_archive_conversations','cold_archive_terms')",
         ).fetch_one(&databases.user).await?;
         if archive_tables_exist {
-            let archive_parity =
-                postgres::verify_cold_archive_catalog_parity(&databases.user, &pools.user)
-                    .await
-                    .map_err(|error| {
-                        std::io::Error::other(format!(
-                            "PostgreSQL Cold Archive parity failed: {error}"
-                        ))
-                    })?;
+            let archive_parity = postgres::verify_cold_archive_catalog_parity(
+                &databases.user,
+                &pools.user,
+            ).await.map_err(|error| {
+                std::io::Error::other(format!("PostgreSQL Cold Archive parity failed: {error}"))
+            })?;
             for item in archive_parity {
                 println!("CRAI PostgreSQL Cold Archive parity: {item}");
             }
@@ -1386,31 +1360,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Operator-only, read-only preflight for the transactional outbox cutover gate.
     let outbox_cutover_preflight = std::env::var("CRAI_POSTGRES_OUTBOX_CUTOVER_PREFLIGHT")
-        .is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     if outbox_cutover_preflight {
         const CONFIRMATION: &str = "PREFLIGHT_CRAI_OUTBOX_CUTOVER";
-        let confirmation =
-            std::env::var("CRAI_POSTGRES_OUTBOX_CUTOVER_CONFIRM").unwrap_or_default();
+        let confirmation = std::env::var("CRAI_POSTGRES_OUTBOX_CUTOVER_CONFIRM").unwrap_or_default();
         if confirmation != CONFIRMATION {
             return Err(std::io::Error::other(
                 "Outbox cutover preflight refused: explicit confirmation is required.",
-            )
-            .into());
+            ).into());
         }
-
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "Outbox cutover preflight requires all PostgreSQL domain write-routing flags disabled.",
+            ).into());
+        }
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("Outbox cutover preflight requires verified PostgreSQL pools")
         })?;
-        let report = postgres::pg_assert_domain_outbox_cutover_ready(&pools.runtime)
-            .await
-            .map_err(|error| {
-                std::io::Error::other(format!("Outbox cutover preflight failed: {error}"))
-            })?;
+        let report = postgres::pg_assert_domain_outbox_cutover_ready(&pools.runtime).await
+            .map_err(|error| std::io::Error::other(format!("Outbox cutover preflight failed: {error}")))?;
         println!("CRAI PostgreSQL Outbox cutover preflight: {report}");
         if report.get("ready").and_then(Value::as_bool) != Some(true) {
             return Err(std::io::Error::other(
@@ -1421,12 +1397,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     // Read-only operational audit for cross-domain transactional outbox recovery.
-    let outbox_audit_requested = std::env::var("CRAI_POSTGRES_OUTBOX_AUDIT").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    });
+    let outbox_audit_requested = std::env::var("CRAI_POSTGRES_OUTBOX_AUDIT")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     if outbox_audit_requested {
         const CONFIRMATION: &str = "AUDIT_CRAI_DOMAIN_OUTBOX";
         let confirmation = std::env::var("CRAI_POSTGRES_OUTBOX_AUDIT_CONFIRM").unwrap_or_default();
@@ -1435,25 +1407,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Outbox audit refused: set CRAI_POSTGRES_OUTBOX_AUDIT_CONFIRM=AUDIT_CRAI_DOMAIN_OUTBOX explicitly.",
             ).into());
         }
-
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "Outbox audit requires all PostgreSQL domain write-routing flags disabled.",
+            ).into());
+        }
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("Outbox audit requires verified PostgreSQL domain pools")
         })?;
         println!("CRAI PostgreSQL cross-domain outbox audit started (read-only).");
-        for domain in [
-            "user",
-            "agent",
-            "asset",
-            "runtime",
-            "evidence",
-            "knowledge",
-            "telemetry",
-        ] {
-            let report = postgres::pg_domain_outbox_health_report(&pools.runtime, domain)
-                .await
-                .map_err(|error| {
-                    std::io::Error::other(format!("Outbox audit failed for {domain}: {error}"))
-                })?;
+        for domain in ["user", "agent", "asset", "runtime", "evidence", "knowledge", "telemetry"] {
+            let report = postgres::pg_domain_outbox_health_report(&pools.runtime, domain).await
+                .map_err(|error| std::io::Error::other(format!("Outbox audit failed for {domain}: {error}")))?;
             println!("CRAI PostgreSQL outbox health [{domain}]: {report}");
         }
         println!("Outbox audit completed. No event was claimed, retried, requeued, or modified.");
@@ -1461,51 +1434,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Explicit operator-only configuration of domain cutover inventories.
     // Required tables are derived from reviewed/current-fingerprint completed mappings.
-    let configure_cutover_requirements =
-        std::env::var("CRAI_POSTGRES_CONFIGURE_CUTOVER_REQUIREMENTS").is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
+    let configure_cutover_requirements = std::env::var("CRAI_POSTGRES_CONFIGURE_CUTOVER_REQUIREMENTS")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     if configure_cutover_requirements {
         const CONFIRMATION: &str = "CONFIGURE_REVIEWED_DOMAIN_CUTOVER_REQUIREMENTS";
-        let confirmation =
-            std::env::var("CRAI_POSTGRES_CUTOVER_REQUIREMENTS_CONFIRM").unwrap_or_default();
+        let confirmation = std::env::var("CRAI_POSTGRES_CUTOVER_REQUIREMENTS_CONFIRM").unwrap_or_default();
         if confirmation != CONFIRMATION {
             return Err(std::io::Error::other(
                 "Cutover inventory configuration refused: set CRAI_POSTGRES_CUTOVER_REQUIREMENTS_CONFIRM=CONFIGURE_REVIEWED_DOMAIN_CUTOVER_REQUIREMENTS explicitly.",
             ).into());
         }
-
-        let databases = databases.as_ref().ok_or_else(|| {
-            std::io::Error::other("PostgreSQL cutover inventory configuration requires an explicitly initialized SQLite source snapshot")
-        })?;
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "Cutover inventory configuration requires all PostgreSQL domain write-routing flags disabled.",
+            ).into());
+        }
         let pools = postgres_pool.as_ref().ok_or_else(|| {
-            std::io::Error::other(
-                "Cutover inventory configuration requires verified PostgreSQL domain pools",
-            )
+            std::io::Error::other("Cutover inventory configuration requires verified PostgreSQL domain pools")
         })?;
         let minimum_rollback_seconds = std::env::var("CRAI_POSTGRES_MINIMUM_ROLLBACK_SECONDS")
-            .ok()
-            .and_then(|value| value.parse::<i64>().ok())
+            .ok().and_then(|value| value.parse::<i64>().ok())
             .filter(|value| (3600..=2_592_000).contains(value))
-            .ok_or_else(|| {
-                std::io::Error::other(
-                    "CRAI_POSTGRES_MINIMUM_ROLLBACK_SECONDS must be between 3600 and 2592000",
-                )
-            })?;
+            .ok_or_else(|| std::io::Error::other(
+                "CRAI_POSTGRES_MINIMUM_ROLLBACK_SECONDS must be between 3600 and 2592000",
+            ))?;
         println!("CRAI PostgreSQL reviewed cutover inventory configuration started.");
         postgres::inventory_sqlite_schema(pools, &databases.user, &databases.agent).await?;
         let report = postgres::pg_configure_reviewed_domain_cutover_requirements(
-            &pools.runtime,
-            minimum_rollback_seconds,
-        )
-        .await
-        .map_err(|error| {
-            std::io::Error::other(format!(
-                "Reviewed cutover inventory configuration failed: {error}"
-            ))
+            &pools.runtime, minimum_rollback_seconds,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("Reviewed cutover inventory configuration failed: {error}"))
         })?;
         println!("CRAI PostgreSQL reviewed cutover inventories configured: {report}");
         println!("No domain was frozen or cut over; write routing remains unchanged.");
@@ -1513,13 +1479,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Explicit mapped live-content parity mode. It only reads the SQLite
     // sources and records checksums in PostgreSQL; it never freezes or cuts over.
-    let mapped_parity_requested =
-        std::env::var("CRAI_POSTGRES_VERIFY_MAPPED_PARITY").is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
+    let mapped_parity_requested = std::env::var("CRAI_POSTGRES_VERIFY_MAPPED_PARITY")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     if mapped_parity_requested {
         const CONFIRMATION: &str = "VERIFY_REVIEWED_SQLITE_POSTGRES_MAPPINGS";
         let confirmation = std::env::var("CRAI_POSTGRES_PARITY_CONFIRM").unwrap_or_default();
@@ -1528,10 +1489,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Mapped parity refused: set CRAI_POSTGRES_PARITY_CONFIRM=VERIFY_REVIEWED_SQLITE_POSTGRES_MAPPINGS explicitly.",
             ).into());
         }
-
-        let databases = databases.as_ref().ok_or_else(|| {
-            std::io::Error::other("PostgreSQL mapped parity requires an explicitly initialized SQLite source snapshot")
-        })?;
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "Mapped parity requires an offline maintenance window with all PostgreSQL domain write-routing flags disabled.",
+            ).into());
+        }
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("Mapped parity requires verified PostgreSQL domain pools")
         })?;
@@ -1543,28 +1513,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok().and_then(|value| value.parse::<i64>().ok())
             .filter(|value| *value > 0)
             .ok_or_else(|| std::io::Error::other("CRAI_POSTGRES_PARITY_SOURCE_REVISION must be a positive, monotonically increasing integer"))?;
-        println!(
-            "CRAI PostgreSQL mapped live-content parity started; SQLite sources remain read-only."
-        );
+        println!("CRAI PostgreSQL mapped live-content parity started; SQLite sources remain read-only.");
         postgres::inventory_sqlite_schema(pools, &databases.user, &databases.agent).await?;
-        for (source_name, sqlite_pool) in [("user", &databases.user), ("agent", &databases.agent)] {
-            let coverage =
-                postgres::inspect_reviewed_sqlite_import_coverage(&pools.runtime, source_name)
-                    .await
-                    .map_err(|error| {
-                        std::io::Error::other(format!(
-                            "Mapped parity coverage inspection failed for {source_name}: {error}"
-                        ))
-                    })?;
+        for (source_name, sqlite_pool) in [
+            ("user", &databases.user),
+            ("agent", &databases.agent),
+        ] {
+            let coverage = postgres::inspect_reviewed_sqlite_import_coverage(
+                &pools.runtime, source_name,
+            ).await.map_err(|error| {
+                std::io::Error::other(format!("Mapped parity coverage inspection failed for {source_name}: {error}"))
+            })?;
             println!("CRAI PostgreSQL mapped parity coverage [{source_name}]: {coverage}");
             let blocked_count = coverage["blocked_count"].as_u64().unwrap_or(u64::MAX);
             let ready_tables = coverage["ready"].as_array().ok_or_else(|| {
-                std::io::Error::other(format!(
-                    "Mapped parity coverage for {source_name} has no ready-table inventory"
-                ))
+                std::io::Error::other(format!("Mapped parity coverage for {source_name} has no ready-table inventory"))
             })?;
-            let incomplete_tables: Vec<String> = ready_tables
-                .iter()
+            let incomplete_tables: Vec<String> = ready_tables.iter()
                 .filter(|item| item["status"].as_str() != Some("completed"))
                 .map(|item| item["table"].as_str().unwrap_or("<unknown>").to_owned())
                 .collect();
@@ -1579,12 +1544,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 source_name,
                 &source_instance,
                 source_revision,
-            )
-            .await
-            .map_err(|error| {
-                std::io::Error::other(format!(
-                    "Mapped live-content parity failed for {source_name}: {error}"
-                ))
+            ).await.map_err(|error| {
+                std::io::Error::other(format!("Mapped live-content parity failed for {source_name}: {error}"))
             })?;
             println!("CRAI PostgreSQL mapped live-content parity [{source_name}]: {report}");
             if report["all_mappings_match"] != true {
@@ -1600,12 +1561,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // User/Evidence/telemetry workflow and imports only tables whose ownership,
     // dependency order, DDL approval, and migration run were reviewed beforehand.
     let import_all_reviewed_requested = std::env::var("CRAI_POSTGRES_IMPORT_ALL_REVIEWED")
-        .is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     if import_all_reviewed_requested {
         const CONFIRMATION: &str = "IMPORT_ALL_REVIEWED_SQLITE_TABLES";
         let confirmation = std::env::var("CRAI_POSTGRES_IMPORT_CONFIRM").unwrap_or_default();
@@ -1614,41 +1570,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Full PostgreSQL import refused: set CRAI_POSTGRES_IMPORT_CONFIRM=IMPORT_ALL_REVIEWED_SQLITE_TABLES explicitly.",
             ).into());
         }
-
-        let databases = databases.as_ref().ok_or_else(|| {
-            std::io::Error::other("PostgreSQL full reviewed import requires an explicitly initialized SQLite source snapshot")
-        })?;
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "Full PostgreSQL import requires an offline maintenance window with all domain write-routing flags disabled.",
+            ).into());
+        }
         let pools = postgres_pool.as_ref().ok_or_else(|| {
-            std::io::Error::other(
-                "Full PostgreSQL import requires verified PostgreSQL domain pools",
-            )
+            std::io::Error::other("Full PostgreSQL import requires verified PostgreSQL domain pools")
         })?;
         let batch_size = std::env::var("CRAI_POSTGRES_IMPORT_BATCH_SIZE")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or(250);
+            .ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(250);
         if !(1..=1000).contains(&batch_size) {
-            return Err(std::io::Error::other(
-                "CRAI_POSTGRES_IMPORT_BATCH_SIZE must be between 1 and 1000",
-            )
-            .into());
+            return Err(std::io::Error::other("CRAI_POSTGRES_IMPORT_BATCH_SIZE must be between 1 and 1000").into());
         }
         println!("CRAI PostgreSQL full reviewed import started; SQLite sources remain read-only.");
         postgres::inventory_sqlite_schema(pools, &databases.user, &databases.agent).await?;
         for source_database in ["user", "agent"] {
-            let coverage =
-                postgres::inspect_reviewed_sqlite_import_coverage(&pools.runtime, source_database)
-                    .await?;
+            let coverage = postgres::inspect_reviewed_sqlite_import_coverage(
+                &pools.runtime, source_database,
+            ).await?;
             println!("CRAI PostgreSQL reviewed import coverage [{source_database}]: {coverage}");
         }
         let (user_imports, agent_imports) = postgres::import_all_reviewed_sqlite_domains(
-            pools,
-            &databases.user,
-            &databases.agent,
-            batch_size,
-        )
-        .await
-        .map_err(|error| {
+            pools, &databases.user, &databases.agent, batch_size,
+        ).await.map_err(|error| {
             std::io::Error::other(format!("Full reviewed PostgreSQL import failed: {error}"))
         })?;
         println!("CRAI PostgreSQL full reviewed import completed: user_tables={}, agent_tables={}, batch_size={batch_size}",
@@ -1662,9 +1615,76 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("CRAI PostgreSQL full reviewed import finished. No SQLite source data was modified and no write routing was enabled.");
         return Ok(());
     }
-    println!(
-        "CRAI Runtime admission authority: PostgreSQL (shared priority queue and expiring leases)."
-    );
+    database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
+    if let Some(postgres_pools) = postgres_pool.as_ref() {
+        println!("CRAI PostgreSQL foundation verified (required repository migration 0074); SQLite remains active only for domains not yet cut over.");
+        postgres::inventory_sqlite_schema(postgres_pools, &databases.user, &databases.agent)
+            .await?;
+        for source_database in ["user", "agent"] {
+            let coverage = postgres::inspect_reviewed_sqlite_import_coverage(
+                &postgres_pools.runtime,
+                source_database,
+            )
+            .await?;
+            println!(
+                "CRAI PostgreSQL import coverage [{}]: ready={}, blocked={}",
+                source_database,
+                coverage["ready_count"].as_u64().unwrap_or(0),
+                coverage["blocked_count"].as_u64().unwrap_or(0),
+            );
+            if let Some(blocked) = coverage["blocked"].as_array() {
+                for item in blocked.iter().take(12) {
+                    eprintln!(
+                        "CRAI PostgreSQL import blocked [{}]: table={}, reason={}",
+                        source_database,
+                        item["table"].as_str().unwrap_or("<unknown>"),
+                        item["reason"].as_str().unwrap_or("<unknown>"),
+                    );
+                }
+                if blocked.len() > 12 {
+                    eprintln!(
+                        "CRAI PostgreSQL import blocked [{}]: {} additional tables",
+                        source_database,
+                        blocked.len() - 12,
+                    );
+                }
+            }
+        }
+        match postgres::pg_list_knowledge_archive_paths(&postgres_pools.knowledge).await {
+            Ok(referenced_paths) => {
+                let archive_root = acquisition_archive_dir();
+                match tokio::task::spawn_blocking(move || {
+                    knowledge_acquisition::inspect_archive_inventory(&archive_root, &referenced_paths)
+                }).await {
+                    Ok(Ok(report)) => {
+                        println!(
+                            "CRAI Knowledge archive inventory: referenced={}, present={}, missing={}, unreferenced={}, unreferenced_bytes={}, ignored={}",
+                            report.referenced_files,
+                            report.present_referenced_files,
+                            report.missing_referenced_files.len(),
+                            report.unreferenced_files.len(),
+                            report.unreferenced_bytes,
+                            report.ignored_entries,
+                        );
+                        for path in report.missing_referenced_files.iter().take(10) {
+                            eprintln!("CRAI Knowledge archive missing referenced file: {path}");
+                        }
+                        for path in report.unreferenced_files.iter().take(10) {
+                            eprintln!("CRAI Knowledge archive unreferenced candidate (not deleted): {path}");
+                        }
+                    }
+                    Ok(Err(error)) => eprintln!("CRAI Knowledge archive inventory deferred: {error}"),
+                    Err(error) => eprintln!("CRAI Knowledge archive inventory task failed: {error}"),
+                }
+            }
+            Err(error) => eprintln!("CRAI Knowledge archive references unavailable: {error}"),
+        }
+    }
+    if postgres_pool.is_some() {
+        println!("CRAI Runtime admission authority: PostgreSQL (shared priority queue and expiring leases).");
+    } else {
+        println!("CRAI Runtime admission authority: SQLite Writer (legacy fallback).");
+    }
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
     println!(
         "CRAI Elasticsearch Workspace configuration: enabled={}, required={}, endpoint={}",
@@ -1693,33 +1713,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Explicit operator-only cleanup of legacy durable-domain Elasticsearch
     // projections. This runs before maintenance workers and never touches
     // execution-scoped workspace documents or whole indices.
-    let inspect_legacy_es_requested =
-        std::env::var("CRAI_ELASTICSEARCH_INSPECT_LEGACY_DOMAIN_PROJECTIONS").is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
+    let inspect_legacy_es_requested = std::env::var("CRAI_ELASTICSEARCH_INSPECT_LEGACY_DOMAIN_PROJECTIONS")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     if inspect_legacy_es_requested {
-        let inventory = workspace_manager
-            .inspect_legacy_domain_projections()
-            .await
-            .map_err(|error| {
-                std::io::Error::other(format!(
-                    "Legacy Elasticsearch projection inventory failed: {error}"
-                ))
-            })?;
+        let inventory = workspace_manager.inspect_legacy_domain_projections().await
+            .map_err(|error| std::io::Error::other(format!("Legacy Elasticsearch projection inventory failed: {error}")))?;
         println!("CRAI legacy Elasticsearch durable-domain projection inventory: {inventory}");
         println!("Read-only inventory completed; no Elasticsearch documents were deleted.");
         return Ok(());
     }
-    let purge_legacy_es_requested =
-        std::env::var("CRAI_ELASTICSEARCH_PURGE_LEGACY_DOMAIN_PROJECTIONS").is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
+    let purge_legacy_es_requested = std::env::var("CRAI_ELASTICSEARCH_PURGE_LEGACY_DOMAIN_PROJECTIONS")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     if purge_legacy_es_requested {
         let confirmation = std::env::var("CRAI_ELASTICSEARCH_PURGE_CONFIRM").unwrap_or_default();
         if confirmation != "PURGE_LEGACY_DOMAIN_PROJECTIONS" {
@@ -1727,23 +1731,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Legacy Elasticsearch cleanup refused: set CRAI_ELASTICSEARCH_PURGE_CONFIRM=PURGE_LEGACY_DOMAIN_PROJECTIONS explicitly.",
             ).into());
         }
-        let inventory = workspace_manager
-            .inspect_legacy_domain_projections()
-            .await
-            .map_err(|error| {
-                std::io::Error::other(format!(
-                    "Legacy Elasticsearch projection inventory failed: {error}"
-                ))
-            })?;
+        let inventory = workspace_manager.inspect_legacy_domain_projections().await
+            .map_err(|error| std::io::Error::other(format!("Legacy Elasticsearch projection inventory failed: {error}")))?;
         println!("CRAI legacy Elasticsearch durable-domain projection inventory: {inventory}");
-        let result = workspace_manager
-            .purge_legacy_domain_projections(&confirmation)
-            .await
-            .map_err(|error| {
-                std::io::Error::other(format!(
-                    "Legacy Elasticsearch projection cleanup failed: {error}"
-                ))
-            })?;
+        let result = workspace_manager.purge_legacy_domain_projections(&confirmation).await
+            .map_err(|error| std::io::Error::other(format!("Legacy Elasticsearch projection cleanup failed: {error}")))?;
         println!("CRAI legacy Elasticsearch durable-domain projection cleanup: {result}");
         println!("Only explicitly enumerated legacy record_kind values were targeted; no index or execution-scoped workspace was deleted.");
         return Ok(());
@@ -1753,55 +1745,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if postgres_pool.is_none() {
         return Err(std::io::Error::other(
-            "PostgreSQL Agent repository is required for production startup",
-        )
-        .into());
+            "PostgreSQL Agent repository is required for production startup"
+        ).into());
     }
     println!("CRAI Engineering Intelligence storage: PostgreSQL; legacy SQLite schema initialization disabled.");
     if postgres_pool.is_none() {
-    } else {
+        } else {
         println!("CRAI Native Runtime Telemetry storage: PostgreSQL; SQLite telemetry schema initialization skipped.");
     }
     println!("CRAI Asset Research storage: PostgreSQL; SQLite schema initialization disabled.");
     println!("CRAI Knowledge Graph and Cognitive Memory storage: PostgreSQL; legacy SQLite schema initialization disabled.");
-    println!(
-        "CRAI Navigation storage: PostgreSQL; SQLite Navigation schema initialization disabled."
-    );
+    println!("CRAI Navigation storage: PostgreSQL; SQLite Navigation schema initialization disabled.");
     println!("CRAI Working Memory storage: PostgreSQL; SQLite schema initialization disabled.");
     let cold_archive_root = cold_archive_root_dir();
 
-    let workspace_agent_pool = postgres_pool
-        .as_ref()
-        .ok_or_else(|| std::io::Error::other("PostgreSQL Agent workspace repository is required"))?
-        .agent
-        .clone();
-    workspace_scanner::cleanup_incomplete_scans_postgres(&workspace_agent_pool)
+    println!("CRAI User Database initialized: {user_database_path}");
+    println!("CRAI Agent Database initialized: {agent_database_path}");
+    let user_writer = sqlite_writer::SqliteWriteQueue::start(databases.user.clone(), "user")
         .await
         .map_err(|error| {
-            std::io::Error::other(format!(
-                "PostgreSQL workspace scan recovery failed: {error}"
-            ))
+            std::io::Error::other(format!("User DB writer initialization failed: {error}"))
         })?;
-    let snapshot_storage_lock = lock_order::TrackedMutex::new("snapshot_storage", ());
-    let snapshot_agent_pool = postgres_pool
-        .as_ref()
-        .ok_or_else(|| std::io::Error::other("PostgreSQL Snapshot repository is required"))?
-        .agent
-        .clone();
-    match snapshot::collect_orphaned_blobs_postgres(&snapshot_agent_pool, &snapshot_storage_lock)
+    let agent_writer = sqlite_writer::SqliteWriteQueue::start(databases.agent.clone(), "agent")
         .await
-    {
-        Ok(reclaimed) if reclaimed > 0 => {
-            println!("PostgreSQL Snapshot storage cleanup: {reclaimed} orphaned blobs reclaimed.")
-        }
-        Ok(_) => {}
+        .map_err(|error| {
+            std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
+        })?;
+    let workspace_agent_pool=postgres_pool.as_ref().ok_or_else(||{
+        std::io::Error::other("PostgreSQL Agent workspace repository is required")
+    })?.agent.clone();
+    workspace_scanner::cleanup_incomplete_scans_postgres(&workspace_agent_pool)
+        .await
+        .map_err(|error|std::io::Error::other(format!("PostgreSQL workspace scan recovery failed: {error}")))?;
+    let snapshot_storage_lock = lock_order::TrackedMutex::new("snapshot_storage", ());
+    let snapshot_agent_pool=postgres_pool.as_ref().ok_or_else(||{
+        std::io::Error::other("PostgreSQL Snapshot repository is required")
+    })?.agent.clone();
+    match snapshot::collect_orphaned_blobs_postgres(
+        &snapshot_agent_pool,&snapshot_storage_lock
+    ).await {
+        Ok(reclaimed) if reclaimed>0 => println!("PostgreSQL Snapshot storage cleanup: {reclaimed} orphaned blobs reclaimed."),
+        Ok(_) => {},
         Err(error) => eprintln!("PostgreSQL Snapshot storage cleanup deferred: {error}"),
     }
     match snapshot::collect_unregistered_blob_files_postgres(&snapshot_agent_pool).await {
-        Ok(reclaimed) if reclaimed > 0 => {
-            println!("PostgreSQL unregistered Snapshot blob cleanup: {reclaimed} files reclaimed.")
-        }
-        Ok(_) => {}
+        Ok(reclaimed) if reclaimed>0 => println!("PostgreSQL unregistered Snapshot blob cleanup: {reclaimed} files reclaimed."),
+        Ok(_) => {},
         Err(error) => eprintln!("PostgreSQL unregistered Snapshot blob cleanup deferred: {error}"),
     }
 
@@ -1809,28 +1798,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("PostgreSQL User cutover requires verified PostgreSQL pools")
         })?;
-        let recovered_archives =
-            cold_archive::recover_orphan_files_postgres(&pools.user, &cold_archive_root)
-                .await
-                .map_err(|error| {
-                    std::io::Error::other(format!(
-                        "PostgreSQL Cold Archive orphan recovery failed: {error}"
-                    ))
-                })?;
+        let recovered_archives = cold_archive::recover_orphan_files_postgres(
+            &pools.user,
+            &cold_archive_root,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("PostgreSQL Cold Archive orphan recovery failed: {error}"))
+        })?;
         if recovered_archives > 0 {
-            println!(
-                "PostgreSQL Cold Archive recovered {recovered_archives} orphan archive file(s)."
-            );
+            println!("PostgreSQL Cold Archive recovered {recovered_archives} orphan archive file(s).");
         }
+        for table in ["cold_archives", "cold_archive_conversations", "cold_archive_terms"] {
+            let source_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+            )
+            .bind(table)
+            .fetch_one(&databases.user)
+            .await?;
+            let source_count: i64 = if source_exists {
+                let sql = format!("SELECT COUNT(*) FROM {table}");
+                sqlx::query_scalar(&sql).fetch_one(&databases.user).await?
+            } else {
+                0
+            };
+            let target_count: i64 = sqlx::query_scalar(&format!(
+                "SELECT COUNT(*) FROM user_domain.{table}"
+            ))
+            .fetch_one(&pools.user)
+            .await?;
+            if source_count != target_count {
+                return Err(std::io::Error::other(format!(
+                    "Cold Archive PostgreSQL cutover blocked: {table} row count differs (SQLite={source_count}, PostgreSQL={target_count}). Complete and verify the reviewed import before enabling User writes."
+                )).into());
+            }
+        }
+        let parity = postgres::verify_cold_archive_catalog_parity(
+            &databases.user,
+            &pools.user,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("Cold Archive PostgreSQL content parity failed: {error}"))
+        })?;
+        for item in parity {
+            println!("Cold Archive PostgreSQL parity: {item}");
+        }
+        println!("Cold Archive: PostgreSQL catalog content parity verified; SQLite initialization is skipped.");
     }
-    let agent_postgres_pool = postgres_pool.as_ref().ok_or_else(|| {
-        std::io::Error::other("PostgreSQL Agent pool is required for Asset Research recovery")
-    })?;
+    let agent_postgres_pool = postgres_pool
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("PostgreSQL Agent pool is required for Asset Research recovery"))?;
     asset_research::recover_interrupted_jobs_postgres(&agent_postgres_pool.agent).await?;
 
-    let user_postgres_pool = postgres_pool.as_ref().ok_or_else(|| {
-        std::io::Error::other("PostgreSQL User pool is required for Working Memory recovery")
-    })?;
+    let user_postgres_pool = postgres_pool
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("PostgreSQL User pool is required for Working Memory recovery"))?;
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs().min(i64::MAX as u64) as i64)
@@ -1847,17 +1866,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .bind(now_unix)
     .execute(&user_postgres_pool.user)
     .await
-    .map_err(|error| {
-        std::io::Error::other(format!(
-            "Working Memory PostgreSQL recovery failed: {error}"
-        ))
-    })?;
+    .map_err(|error| std::io::Error::other(format!("Working Memory PostgreSQL recovery failed: {error}")))?;
     if reclaimed.rows_affected() > 0 {
-        println!(
-            "Working Memory PostgreSQL recovery reclaimed {} terminal/expired run(s).",
-            reclaimed.rows_affected()
+        println!("Working Memory PostgreSQL recovery reclaimed {} terminal/expired run(s).", reclaimed.rows_affected());
+    }
+
+    database::spawn_writer_telemetry(user_writer.clone(), agent_writer.clone());
+
+    // Fail startup unless both independent database journals are queryable.
+    // This catches schema/bootstrap regressions before the HTTP server accepts work.
+    let user_writer_metrics = user_writer.metrics().await.map_err(|error| {
+        std::io::Error::other(format!("User DB writer validation failed: {error}"))
+    })?;
+    let agent_writer_metrics = agent_writer.metrics().await.map_err(|error| {
+        std::io::Error::other(format!("Agent DB writer validation failed: {error}"))
+    })?;
+    if user_writer_metrics.database_name != "user" || agent_writer_metrics.database_name != "agent"
+    {
+        return Err(
+            std::io::Error::other("SQLite writer database identity validation failed").into(),
         );
     }
+    println!(
+        "SQLite writers initialized: User queue capacity={}, Agent queue capacity={}",
+        user_writer_metrics.queue_capacity, agent_writer_metrics.queue_capacity
+    );
 
     // Runtime URL
     let runtime_url =
@@ -2048,13 +2081,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 runtime_url.clone(),
                 primary_model_id.clone(),
                 primary_model_id,
-                postgres_pool
-                    .as_ref()
-                    .ok_or_else(|| {
-                        std::io::Error::other("PostgreSQL Runtime admission repository is required")
-                    })?
-                    .runtime
-                    .clone(),
+                postgres_pool.as_ref().ok_or_else(|| {
+                    std::io::Error::other("PostgreSQL Runtime admission repository is required")
+                })?.runtime.clone(),
             ),
         ),
         client: Client::builder()
@@ -2070,6 +2099,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         secondary_embedding_provider,
         retriever_registry: retriever_registry::GenerationRetrieverRegistry::new(),
         postgres: postgres_pool,
+        user_db: databases.user,
+        agent_db: databases.agent,
+        user_writer,
+        agent_writer,
         pipeline_lock: lock_order::TrackedMutex::new("pipeline", ()),
         snapshot_storage_lock,
         project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
@@ -2090,30 +2123,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .postgres
         .as_ref()
         .map(|pools| pools.user.clone())
-        .ok_or_else(|| {
-            std::io::Error::other("PostgreSQL User pool is required for Working Memory recovery")
-        })?;
+        .ok_or_else(|| std::io::Error::other("PostgreSQL User pool is required for Working Memory recovery"))?;
     memory_lifecycle::spawn_cleanup_worker_postgres(user_postgres_pool.clone());
-    let lifecycle_agent_pool = state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            std::io::Error::other(
-                "PostgreSQL Agent pool is required for Cognitive Experience lifecycle maintenance",
-            )
-        })?
-        .agent
-        .clone();
+    let lifecycle_agent_pool=state.postgres.as_ref().ok_or_else(||{
+        std::io::Error::other("PostgreSQL Agent pool is required for Cognitive Experience lifecycle maintenance")
+    })?.agent.clone();
     engineering_intelligence::spawn_experience_evaluation_worker_postgres(lifecycle_agent_pool);
     let evidence_postgres_pool = state
         .postgres
         .as_ref()
         .map(|pools| pools.evidence.clone())
-        .ok_or_else(|| {
-            std::io::Error::other(
-                "PostgreSQL Evidence pool is required for Cold Archive maintenance",
-            )
-        })?;
+        .ok_or_else(|| std::io::Error::other("PostgreSQL Evidence pool is required for Cold Archive maintenance"))?;
     cold_archive::spawn_auto_worker_postgres(
         user_postgres_pool,
         evidence_postgres_pool,
@@ -2973,6 +2993,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Stop new HTTP work first, then drain both durable write queues and
+    // checkpoint their WAL files before releasing the Windows file handles.
+    let user_checkpoint = state
+        .user_writer
+        .shutdown()
+        .await
+        .map_err(std::io::Error::other)?;
+    let agent_checkpoint = state
+        .agent_writer
+        .shutdown()
+        .await
+        .map_err(std::io::Error::other)?;
+    println!(
+        "SQLite shutdown complete: User WAL frames={}/{}, Agent WAL frames={}/{}",
+        user_checkpoint.2, user_checkpoint.1, agent_checkpoint.2, agent_checkpoint.1
+    );
+    state.user_db.close().await;
+    state.agent_db.close().await;
+
     Ok(())
 }
 
@@ -3189,24 +3228,15 @@ async fn knowledge_ready(
     }
 }
 
-fn postgres_knowledge_writes_enabled() -> bool {
-    true
-}
+fn postgres_knowledge_writes_enabled() -> bool { true }
 
 async fn knowledge_index_status(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let status = state.knowledge_status.read().await.clone();
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"})),
-            )
-        })?
-        .agent;
+    State(state):State<Arc<AppState>>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let status=state.knowledge_status.read().await.clone();
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"}))
+    ))?.agent;
     let (indexed_items,indexed_chunks)=crate::postgres::pg_knowledge_navigation_index_status(pool)
         .await.map_err(|error|(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3250,65 +3280,39 @@ struct KnowledgeWebSearchRequest {
 }
 
 async fn search_knowledge_sources(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<KnowledgeWebSearchRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let query = request.query.trim().to_owned();
-    if query.is_empty() || query.len() > 2048 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"Web search query must contain 1 to 2048 bytes"})),
-        ));
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<KnowledgeWebSearchRequest>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let query=request.query.trim().to_owned();
+    if query.is_empty()||query.len()>2048 {
+        return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Web search query must contain 1 to 2048 bytes"}))));
     }
     let endpoint=env::var("CRAI_SEARCH_ENDPOINT").map_err(|_|(
         StatusCode::SERVICE_UNAVAILABLE,
         Json(json!({"error":"No search provider is configured","details":"Set CRAI_SEARCH_ENDPOINT to a SearXNG /search endpoint"}))
     ))?;
-    let request_id = request.request_id;
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
-    if let Some(id) = request_id.as_deref() {
-        let changed = crate::postgres::pg_transition_knowledge_research_request(
-            pool,
-            id,
-            "pending",
-            "searching",
-            None,
-            unix_timestamp()?,
-        )
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(
-                    json!({"error":"Research request status could not be updated","details":error}),
-                ),
-            )
-        })?;
+    let request_id=request.request_id;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    if let Some(id)=request_id.as_deref() {
+        let changed=crate::postgres::pg_transition_knowledge_research_request(
+            pool,id,"pending","searching",None,unix_timestamp()?
+        ).await.map_err(|error|(
+            StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Research request status could not be updated","details":error}))
+        ))?;
         if !changed {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error":"Research request is not pending or was already claimed","request_id":id
-                })),
-            ));
+            return Err((StatusCode::CONFLICT,Json(json!({
+                "error":"Research request is not pending or was already claimed","request_id":id
+            }))));
         }
     }
-    let provider = knowledge_search::SearxngProvider::new(endpoint);
-    match knowledge_search::KnowledgeSearchProvider::search(&provider, &query, request.limit).await
-    {
-        Ok(candidates) => {
-            let now = unix_timestamp()?;
-            let mut persisted = Vec::with_capacity(candidates.len());
+    let provider=knowledge_search::SearxngProvider::new(endpoint);
+    match knowledge_search::KnowledgeSearchProvider::search(&provider,&query,request.limit).await {
+        Ok(candidates)=>{
+            let now=unix_timestamp()?;
+            let mut persisted=Vec::with_capacity(candidates.len());
             for mut candidate in candidates {
                 crate::postgres::pg_upsert_knowledge_research_candidate(
                     pool,&candidate.candidate_id,request_id.as_deref(),
@@ -3319,7 +3323,7 @@ async fn search_knowledge_sources(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({"error":"Search candidate could not be persisted","details":error}))
                 ))?;
-                if let Some(id) = request_id.as_deref() {
+                if let Some(id)=request_id.as_deref() {
                     candidate.candidate_id=sqlx::query_scalar(
                         "SELECT id FROM knowledge.research_candidates
                          WHERE research_request_id=$1 AND canonical_url=$2"
@@ -3330,7 +3334,7 @@ async fn search_knowledge_sources(
                 }
                 persisted.push(candidate);
             }
-            if let Some(id) = request_id.as_deref() {
+            if let Some(id)=request_id.as_deref() {
                 let changed=crate::postgres::pg_transition_knowledge_research_request(
                     pool,id,"searching","completed",None,unix_timestamp()?
                 ).await.map_err(|error|(
@@ -3338,263 +3342,162 @@ async fn search_knowledge_sources(
                     Json(json!({"error":"Research request completion could not be saved","details":error}))
                 ))?;
                 if !changed {
-                    return Err((
-                        StatusCode::CONFLICT,
-                        Json(json!({
-                            "error":"Research request state changed while persisting candidates","request_id":id
-                        })),
-                    ));
+                    return Err((StatusCode::CONFLICT,Json(json!({
+                        "error":"Research request state changed while persisting candidates","request_id":id
+                    }))));
                 }
             }
             Ok(Json(json!({"query":query,
                 "provider":knowledge_search::KnowledgeSearchProvider::provider_name(&provider),
                 "candidates":persisted,"storage":"postgresql"})))
         }
-        Err(error) => {
-            if let Some(id) = request_id.as_deref() {
-                let _ = crate::postgres::pg_transition_knowledge_research_request(
-                    pool,
-                    id,
-                    "searching",
-                    "failed",
-                    Some(&error),
-                    unix_timestamp()?,
-                )
-                .await;
+        Err(error)=>{
+            if let Some(id)=request_id.as_deref() {
+                let _=crate::postgres::pg_transition_knowledge_research_request(
+                    pool,id,"searching","failed",Some(&error),unix_timestamp()?
+                ).await;
             }
-            Err((
-                StatusCode::BAD_GATEWAY,
-                Json(json!({"error":"Knowledge source search failed","details":error})),
-            ))
+            Err((StatusCode::BAD_GATEWAY,Json(json!({"error":"Knowledge source search failed","details":error}))))
         }
     }
 }
 
 async fn create_knowledge_research_request(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<KnowledgeResearchRequestCreate>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let query = request.query.trim();
-    if query.is_empty() || query.len() > 4096 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"Research query must contain 1 to 4096 bytes"})),
-        ));
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<KnowledgeResearchRequestCreate>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let query=request.query.trim();
+    if query.is_empty()||query.len()>4096 {
+        return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Research query must contain 1 to 4096 bytes"}))));
     }
-    let scope = match request.scope_json.as_deref() {
-        Some(raw) => serde_json::from_str::<Value>(raw).map_err(|error| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error":"scope_json must be valid JSON","details":error.to_string()})),
-            )
-        })?,
-        None => Value::Null,
+    let scope=match request.scope_json.as_deref() {
+        Some(raw)=>serde_json::from_str::<Value>(raw).map_err(|error|(
+            StatusCode::BAD_REQUEST,Json(json!({"error":"scope_json must be valid JSON","details":error.to_string()}))
+        ))?,
+        None=>Value::Null
     };
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
-    let id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
-    let created = crate::postgres::pg_create_knowledge_research_request(
-        pool, &id, query, &scope, now,
-    )
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"PostgreSQL research request could not be saved","details":error})),
-        )
-    })?;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    let id=Uuid::new_v4().to_string();
+    let now=unix_timestamp()?;
+    let created=crate::postgres::pg_create_knowledge_research_request(pool,&id,query,&scope,now)
+        .await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"PostgreSQL research request could not be saved","details":error}))))?;
     if !created {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({"error":"Research request ID already exists"})),
-        ));
+        return Err((StatusCode::CONFLICT,Json(json!({"error":"Research request ID already exists"}))));
     }
-    Ok(Json(
-        json!({"request_id":id,"query":query,"status":"pending",
-        "created_at_unix":now,"storage":"postgresql"}),
-    ))
+    Ok(Json(json!({"request_id":id,"query":query,"status":"pending",
+        "created_at_unix":now,"storage":"postgresql"})))
 }
 
 async fn acquire_knowledge_source(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<KnowledgeSourceAcquireRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<KnowledgeSourceAcquireRequest>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
 
-    if let Some(candidate_id) = request.candidate_id.as_deref() {
+    if let Some(candidate_id)=request.candidate_id.as_deref(){
         let request_id=request.research_request_id.as_deref().ok_or_else(||(
             StatusCode::BAD_REQUEST,Json(json!({"error":"research_request_id is required when candidate_id is supplied"}))
         ))?;
-        let submitted_url = knowledge_acquisition::validate_source_url(&request.url)
-            .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))))?
-            .to_string();
+        let submitted_url=knowledge_acquisition::validate_source_url(&request.url)
+            .map_err(|error|(StatusCode::BAD_REQUEST,Json(json!({"error":error}))))?.to_string();
         let matches:i64=sqlx::query_scalar(
             "SELECT COUNT(*) FROM knowledge.research_candidates
              WHERE id=$1 AND research_request_id=$2 AND canonical_url=$3"
         ).bind(candidate_id).bind(request_id).bind(&submitted_url).fetch_one(pool).await
           .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL candidate lookup failed","details":error.to_string()}))))?;
-        if matches != 1 {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(
-                    json!({"error":"Candidate, research request, and submitted URL do not match"}),
-                ),
-            ));
+        if matches!=1{
+            return Err((StatusCode::CONFLICT,Json(json!({"error":"Candidate, research request, and submitted URL do not match"}))));
         }
     }
-    if let Some(request_id) = request.research_request_id.as_deref() {
+    if let Some(request_id)=request.research_request_id.as_deref(){
         let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM knowledge.research_requests WHERE id=$1")
             .bind(request_id).fetch_one(pool).await
             .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL research request lookup failed","details":error.to_string()}))))?;
-        if exists != 1 {
-            return Err((
-                StatusCode::NOT_FOUND,
-                Json(json!({"error":"Research request was not found"})),
-            ));
+        if exists!=1{
+            return Err((StatusCode::NOT_FOUND,Json(json!({"error":"Research request was not found"}))));
         }
     }
 
-    let _acquisition_permit = knowledge_acquisition::acquire_source_fetch_permit()
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({
-                    "error":"Source acquisition capacity is busy","details":error,
-                    "retryable":true,"retry_after_seconds":15
-                })),
-            )
-        })?;
-    let fetched = knowledge_acquisition::fetch_source(&request.url)
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error":"Source acquisition failed","details":error})),
-            )
-        })?;
-    let canonical_url = fetched.canonical_url.clone();
-    let parsed_url = knowledge_acquisition::validate_source_url(&canonical_url)
-        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))))?;
-    let domain = parsed_url.host_str().unwrap_or_default().to_string();
-    let content_type = fetched.content_type.clone();
+    let _acquisition_permit=knowledge_acquisition::acquire_source_fetch_permit().await
+        .map_err(|error|(StatusCode::TOO_MANY_REQUESTS,Json(json!({
+            "error":"Source acquisition capacity is busy","details":error,
+            "retryable":true,"retry_after_seconds":15
+        }))))?;
+    let fetched=knowledge_acquisition::fetch_source(&request.url).await
+        .map_err(|error|(StatusCode::BAD_REQUEST,Json(json!({"error":"Source acquisition failed","details":error}))))?;
+    let canonical_url=fetched.canonical_url.clone();
+    let parsed_url=knowledge_acquisition::validate_source_url(&canonical_url)
+        .map_err(|error|(StatusCode::BAD_REQUEST,Json(json!({"error":error}))))?;
+    let domain=parsed_url.host_str().unwrap_or_default().to_string();
+    let content_type=fetched.content_type.clone();
     let existing_source_id:Option<String>=sqlx::query_scalar(
         "SELECT id FROM knowledge.sources WHERE canonical_url=$1"
     ).bind(&canonical_url).fetch_optional(pool).await
       .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Existing PostgreSQL Knowledge source lookup failed","details":error.to_string()}))))?;
-    let source_id = existing_source_id.unwrap_or_else(|| Uuid::new_v4().to_string());
-    let archive_root = acquisition_archive_dir();
-    let archive_source_id = source_id.clone();
-    let archive_bytes = fetched.bytes;
-    let archive = tokio::task::spawn_blocking(move || {
-        knowledge_acquisition::store_original(
-            &archive_root,
-            &archive_source_id,
-            &archive_bytes,
-            &content_type,
-        )
-    })
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Archive task failed","details":error.to_string()})),
-        )
-    })?
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Original source could not be archived","details":error})),
-        )
-    })?;
+    let source_id=existing_source_id.unwrap_or_else(||Uuid::new_v4().to_string());
+    let archive_root=acquisition_archive_dir();
+    let archive_source_id=source_id.clone();
+    let archive_bytes=fetched.bytes;
+    let archive=tokio::task::spawn_blocking(move||knowledge_acquisition::store_original(
+        &archive_root,&archive_source_id,&archive_bytes,&content_type
+    )).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Archive task failed","details":error.to_string()}))))?
+      .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Original source could not be archived","details":error}))))?;
 
-    let now = unix_timestamp()?;
-    let version_id = Uuid::new_v4().to_string();
-    let commit = crate::postgres::PgKnowledgeAcquisitionCommit {
-        source: crate::postgres::PgKnowledgeSource {
-            id: source_id.clone(),
-            canonical_url: canonical_url.clone(),
-            title: request.title.clone(),
-            publisher: request.publisher.clone(),
-            domain: Some(domain.clone()),
-            document_type: request
-                .document_type
-                .clone()
-                .or_else(|| Some(archive.content_type.clone())),
-            created_at_unix: now,
+    let now=unix_timestamp()?;
+    let version_id=Uuid::new_v4().to_string();
+    let commit=crate::postgres::PgKnowledgeAcquisitionCommit{
+        source:crate::postgres::PgKnowledgeSource{
+            id:source_id.clone(),canonical_url:canonical_url.clone(),
+            title:request.title.clone(),publisher:request.publisher.clone(),
+            domain:Some(domain.clone()),
+            document_type:request.document_type.clone().or_else(||Some(archive.content_type.clone())),
+            created_at_unix:now
         },
-        version_id: version_id.clone(),
-        research_request_id: request.research_request_id.clone(),
-        version_label: request.version_label.clone(),
-        published_at: request.published_at.clone(),
-        updated_at: request.updated_at.clone(),
-        content_type: Some(archive.content_type.clone()),
-        content_sha256: archive.sha256.clone(),
-        archive_relative_path: archive.relative_path.clone(),
-        acquired_at_unix: now,
-        candidate_id: request.candidate_id.clone(),
+        version_id:version_id.clone(),
+        research_request_id:request.research_request_id.clone(),
+        version_label:request.version_label.clone(),
+        published_at:request.published_at.clone(),
+        updated_at:request.updated_at.clone(),
+        content_type:Some(archive.content_type.clone()),
+        content_sha256:archive.sha256.clone(),
+        archive_relative_path:archive.relative_path.clone(),
+        acquired_at_unix:now,
+        candidate_id:request.candidate_id.clone()
     };
-    let committed = crate::postgres::pg_commit_knowledge_acquisition(pool, &commit).await;
-    let (persisted_source_id, persisted_version_id, duplicate_content) = match committed {
-        Ok(value) => value,
-        Err(error) => {
+    let committed=crate::postgres::pg_commit_knowledge_acquisition(pool,&commit).await;
+    let (persisted_source_id,persisted_version_id,duplicate_content)=match committed{
+        Ok(value)=>value,
+        Err(error)=>{
             // A lost connection during COMMIT is ambiguous. Reconcile by the
             // immutable source/hash identity before reporting failure.
-            let reconciled = sqlx::query(
+            let reconciled=sqlx::query(
                 "SELECT source_id,id FROM knowledge.source_versions
                  WHERE source_id=$1 AND content_sha256=lower($2)
-                   AND archive_relative_path=$3",
-            )
-            .bind(&source_id)
-            .bind(&archive.sha256)
-            .bind(&archive.relative_path)
-            .fetch_optional(pool)
-            .await;
-            match reconciled {
-                Ok(Some(row)) => {
-                    let persisted_source_id: String = sqlx::Row::get(&row, "source_id");
-                    let persisted_version_id: String = sqlx::Row::get(&row, "id");
-                    (persisted_source_id, persisted_version_id, true)
+                   AND archive_relative_path=$3"
+            ).bind(&source_id).bind(&archive.sha256).bind(&archive.relative_path)
+             .fetch_optional(pool).await;
+            match reconciled{
+                Ok(Some(row))=>{
+                    let persisted_source_id:String=sqlx::Row::get(&row,"source_id");
+                    let persisted_version_id:String=sqlx::Row::get(&row,"id");
+                    (persisted_source_id,persisted_version_id,true)
                 }
-                Ok(None) => {
-                    return Err((
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({
-                            "error":"Knowledge metadata transaction failed; archived source retained for orphan reconciliation",
-                            "details":error,"archive_path":archive.relative_path,"sha256":archive.sha256
-                        })),
-                    ))
-                }
-                Err(reconcile_error) => {
-                    return Err((
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({
-                            "error":"Knowledge metadata commit outcome is unknown; archived source retained for safe reconciliation",
-                            "details":error,"reconciliation_error":reconcile_error.to_string(),
-                            "archive_path":archive.relative_path,"sha256":archive.sha256
-                        })),
-                    ))
-                }
+                Ok(None)=>return Err((StatusCode::INTERNAL_SERVER_ERROR,Json(json!({
+                    "error":"Knowledge metadata transaction failed; archived source retained for orphan reconciliation",
+                    "details":error,"archive_path":archive.relative_path,"sha256":archive.sha256
+                })))),
+                Err(reconcile_error)=>return Err((StatusCode::SERVICE_UNAVAILABLE,Json(json!({
+                    "error":"Knowledge metadata commit outcome is unknown; archived source retained for safe reconciliation",
+                    "details":error,"reconciliation_error":reconcile_error.to_string(),
+                    "archive_path":archive.relative_path,"sha256":archive.sha256
+                }))))
             }
         }
     };
@@ -3641,42 +3544,26 @@ async fn get_knowledge_artifact(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(artifact_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
-            )
-        })?
-        .knowledge;
-    let row = sqlx::query(
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"}))
+    ))?.knowledge;
+    let row=sqlx::query(
         "SELECT a.id,a.source_version_id,a.artifact_type,a.format,a.content,
                 a.content_sha256,a.created_at_unix,v.source_id,
                 v.content_sha256 AS source_sha256,s.canonical_url,s.title,s.publisher
          FROM knowledge.artifacts a
          JOIN knowledge.source_versions v ON v.id=a.source_version_id
          JOIN knowledge.sources s ON s.id=v.source_id
-         WHERE a.id=$1",
-    )
-    .bind(&artifact_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Knowledge artifact lookup failed","details":error.to_string()})),
-        )
-    })?
-    .ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"Knowledge artifact was not found"})),
-        )
-    })?;
-    let content: String = sqlx::Row::get(&row, "content");
-    let parsed_content: Value = serde_json::from_str(&content).unwrap_or(Value::String(content));
+         WHERE a.id=$1"
+    ).bind(&artifact_id).fetch_optional(pool).await.map_err(|error|(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Knowledge artifact lookup failed","details":error.to_string()}))
+    ))?.ok_or_else(||(
+        StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge artifact was not found"}))
+    ))?;
+    let content:String=sqlx::Row::get(&row,"content");
+    let parsed_content:Value=serde_json::from_str(&content).unwrap_or(Value::String(content));
     Ok(Json(json!({
         "artifact_id":sqlx::Row::get::<String,_>(&row,"id"),
         "source_version_id":sqlx::Row::get::<String,_>(&row,"source_version_id"),
@@ -3698,39 +3585,20 @@ async fn review_knowledge_claim(
     axum::extract::Path(claim_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
-    let row = sqlx::query(
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    let row=sqlx::query(
         "SELECT c.claim_text,c.evidence_reference,a.content
          FROM knowledge.claims c JOIN knowledge.artifacts a ON a.id=c.artifact_id
-         WHERE c.id=$1",
-    )
-    .bind(&claim_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Claim review lookup failed","details":error.to_string()})),
-        )
-    })?
-    .ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"Knowledge claim was not found"})),
-        )
-    })?;
-    let claim_text: String = sqlx::Row::get(&row, "claim_text");
-    let evidence_reference: Option<String> = sqlx::Row::get(&row, "evidence_reference");
-    let artifact_content: String = sqlx::Row::get(&row, "content");
+         WHERE c.id=$1"
+    ).bind(&claim_id).fetch_optional(pool).await.map_err(|error|(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Claim review lookup failed","details":error.to_string()}))
+    ))?.ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge claim was not found"}))))?;
+    let claim_text:String=sqlx::Row::get(&row,"claim_text");
+    let evidence_reference:Option<String>=sqlx::Row::get(&row,"evidence_reference");
+    let artifact_content:String=sqlx::Row::get(&row,"content");
     let evidence: Value = evidence_reference
         .as_deref()
         .and_then(|value| serde_json::from_str(value).ok())
@@ -3877,36 +3745,18 @@ async fn review_knowledge_claim(
     }
     let review_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    let inserted = sqlx::query(
+    let inserted=sqlx::query(
         "INSERT INTO knowledge.claim_reviews
          (id,claim_id,reviewer,assessment,rationale,evidence_quote,created_at_unix)
-         VALUES($1,$2,'local_llm',$3,$4,$5,$6)",
-    )
-    .bind(&review_id)
-    .bind(&claim_id)
-    .bind(assessment)
-    .bind(rationale)
-    .bind(if evidence_quote.is_empty() {
-        None
-    } else {
-        Some(evidence_quote)
-    })
-    .bind(now)
-    .execute(pool)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(
-                json!({"error":"Claim review could not be persisted","details":error.to_string()}),
-            ),
-        )
-    })?;
-    if inserted.rows_affected() != 1 {
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Claim review insert did not persist"})),
-        ));
+         VALUES($1,$2,'local_llm',$3,$4,$5,$6)"
+    ).bind(&review_id).bind(&claim_id).bind(assessment).bind(rationale)
+      .bind(if evidence_quote.is_empty(){None}else{Some(evidence_quote)})
+      .bind(now).execute(pool).await.map_err(|error|(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Claim review could not be persisted","details":error.to_string()}))
+    ))?;
+    if inserted.rows_affected()!=1 {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Claim review insert did not persist"}))));
     }
     Ok(Json(json!({
         "review_id": review_id,
@@ -3923,16 +3773,10 @@ async fn list_knowledge_claim_reviews(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(claim_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
-            )
-        })?
-        .knowledge;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"}))
+    ))?.knowledge;
     let rows=sqlx::query(
         "SELECT id,reviewer,assessment,rationale,evidence_quote,created_at_unix
          FROM knowledge.claim_reviews WHERE claim_id=$1
@@ -3941,191 +3785,114 @@ async fn list_knowledge_claim_reviews(
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({"error":"Claim review history could not be loaded","details":error.to_string()}))
     ))?;
-    let reviews: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "review_id":sqlx::Row::get::<String,_>(&row,"id"),
-                "reviewer":sqlx::Row::get::<String,_>(&row,"reviewer"),
-                "assessment":sqlx::Row::get::<String,_>(&row,"assessment"),
-                "rationale":sqlx::Row::get::<String,_>(&row,"rationale"),
-                "evidence_quote":sqlx::Row::get::<Option<String>,_>(&row,"evidence_quote"),
-                "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
-            })
-        })
-        .collect();
-    Ok(Json(
-        json!({"claim_id":claim_id,"claim_validation_status":"unverified","reviews":reviews,"storage":"postgresql"}),
-    ))
+    let reviews:Vec<Value>=rows.into_iter().map(|row|json!({
+        "review_id":sqlx::Row::get::<String,_>(&row,"id"),
+        "reviewer":sqlx::Row::get::<String,_>(&row,"reviewer"),
+        "assessment":sqlx::Row::get::<String,_>(&row,"assessment"),
+        "rationale":sqlx::Row::get::<String,_>(&row,"rationale"),
+        "evidence_quote":sqlx::Row::get::<Option<String>,_>(&row,"evidence_quote"),
+        "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
+    })).collect();
+    Ok(Json(json!({"claim_id":claim_id,"claim_validation_status":"unverified","reviews":reviews,"storage":"postgresql"})))
 }
 
 async fn create_knowledge_claim(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(artifact_id): axum::extract::Path<String>,
-    Json(request): Json<KnowledgeClaimCreateRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let claim_text = request.claim_text.trim();
-    if claim_text.is_empty() || claim_text.len() > 8192 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"Claim text must contain 1 to 8192 bytes"})),
-        ));
+    State(state):State<Arc<AppState>>,
+    axum::extract::Path(artifact_id):axum::extract::Path<String>,
+    Json(request):Json<KnowledgeClaimCreateRequest>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let claim_text=request.claim_text.trim();
+    if claim_text.is_empty()||claim_text.len()>8192 {
+        return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Claim text must contain 1 to 8192 bytes"}))));
     }
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
-    let artifact_row = sqlx::query(
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    let artifact_row=sqlx::query(
         "SELECT a.content,v.content_sha256 AS source_sha256
          FROM knowledge.artifacts a JOIN knowledge.source_versions v ON v.id=a.source_version_id
-         WHERE a.id=$1 AND a.artifact_type='extracted_text'",
-    )
-    .bind(&artifact_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-              "error":"Source artifact lookup failed","details":error.to_string()
-            })),
-        )
-    })?
-    .ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"Extracted artifact was not found"})),
-        )
-    })?;
-    let artifact_content: String = sqlx::Row::get(&artifact_row, "content");
-    let source_sha256: String = sqlx::Row::get(&artifact_row, "source_sha256");
+         WHERE a.id=$1 AND a.artifact_type='extracted_text'"
+    ).bind(&artifact_id).fetch_optional(pool).await
+      .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({
+        "error":"Source artifact lookup failed","details":error.to_string()
+      }))))?
+      .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Extracted artifact was not found"}))))?;
+    let artifact_content:String=sqlx::Row::get(&artifact_row,"content");
+    let source_sha256:String=sqlx::Row::get(&artifact_row,"source_sha256");
     let artifact:Value=serde_json::from_str(&artifact_content).map_err(|error|(
         StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Stored extraction artifact is invalid","details":error.to_string()}))
     ))?;
-    let section = artifact
-        .get("sections")
-        .and_then(Value::as_array)
-        .and_then(|sections| sections.get(request.section_index))
-        .ok_or_else(|| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error":"section_index does not exist in the source artifact"})),
-            )
-        })?;
-    let quote = request.evidence_quote.trim();
-    let section_text = section.get("text").and_then(Value::as_str).unwrap_or("");
-    if quote.is_empty() || !section_text.contains(quote) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error":"evidence_quote must be a non-empty exact substring of the selected source section"
-            })),
-        ));
+    let section=artifact.get("sections").and_then(Value::as_array)
+        .and_then(|sections|sections.get(request.section_index))
+        .ok_or_else(||(StatusCode::BAD_REQUEST,Json(json!({"error":"section_index does not exist in the source artifact"}))))?;
+    let quote=request.evidence_quote.trim();
+    let section_text=section.get("text").and_then(Value::as_str).unwrap_or("");
+    if quote.is_empty()||!section_text.contains(quote) {
+        return Err((StatusCode::BAD_REQUEST,Json(json!({
+            "error":"evidence_quote must be a non-empty exact substring of the selected source section"
+        }))));
     }
-    let evidence_reference = json!({
+    let evidence_reference=json!({
         "section_index":request.section_index,"source_sha256":source_sha256,
         "heading":section.get("heading").cloned().unwrap_or(Value::Null),
         "anchor":section.get("anchor").cloned().unwrap_or(Value::Null),
         "evidence_quote":quote
     });
-    let id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
+    let id=Uuid::new_v4().to_string();
+    let now=unix_timestamp()?;
     crate::postgres::pg_create_knowledge_claim(
-        pool,
-        &id,
-        &artifact_id,
-        claim_text,
-        Some(&evidence_reference.to_string()),
-        now,
-    )
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error":"Knowledge claim could not be saved","details":error
-            })),
-        )
-    })?;
-    Ok(Json(
-        json!({"claim_id":id,"artifact_id":artifact_id,"claim_text":claim_text,
+        pool,&id,&artifact_id,claim_text,Some(&evidence_reference.to_string()),now
+    ).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({
+        "error":"Knowledge claim could not be saved","details":error
+    }))))?;
+    Ok(Json(json!({"claim_id":id,"artifact_id":artifact_id,"claim_text":claim_text,
         "evidence_reference":evidence_reference,"validation_status":"unverified",
-        "created_at_unix":now,"storage":"postgresql"}),
-    ))
+        "created_at_unix":now,"storage":"postgresql"})))
 }
 
 async fn list_knowledge_claims(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(artifact_id): axum::extract::Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
-            )
-        })?
-        .knowledge;
+    State(state):State<Arc<AppState>>,
+    axum::extract::Path(artifact_id):axum::extract::Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"}))
+    ))?.knowledge;
     let rows=sqlx::query(
         "SELECT id,claim_text,evidence_reference,validation_status,validation_notes,created_at_unix
          FROM knowledge.claims WHERE artifact_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 500"
     ).bind(&artifact_id).fetch_all(pool).await.map_err(|error|(
         StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Knowledge claims could not be listed","details":error.to_string()}))
     ))?;
-    let claims: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "claim_id":sqlx::Row::get::<String,_>(&row,"id"),
-                "claim_text":sqlx::Row::get::<String,_>(&row,"claim_text"),
-                "evidence_reference":sqlx::Row::get::<Option<String>,_>(&row,"evidence_reference")
-                    .and_then(|value|serde_json::from_str::<Value>(&value).ok()),
-                "validation_status":sqlx::Row::get::<String,_>(&row,"validation_status"),
-                "validation_notes":sqlx::Row::get::<Option<String>,_>(&row,"validation_notes"),
-                "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
-            })
-        })
-        .collect();
-    Ok(Json(
-        json!({"artifact_id":artifact_id,"claims":claims,"storage":"postgresql"}),
-    ))
+    let claims:Vec<Value>=rows.into_iter().map(|row|json!({
+        "claim_id":sqlx::Row::get::<String,_>(&row,"id"),
+        "claim_text":sqlx::Row::get::<String,_>(&row,"claim_text"),
+        "evidence_reference":sqlx::Row::get::<Option<String>,_>(&row,"evidence_reference")
+            .and_then(|value|serde_json::from_str::<Value>(&value).ok()),
+        "validation_status":sqlx::Row::get::<String,_>(&row,"validation_status"),
+        "validation_notes":sqlx::Row::get::<Option<String>,_>(&row,"validation_notes"),
+        "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
+    })).collect();
+    Ok(Json(json!({"artifact_id":artifact_id,"claims":claims,"storage":"postgresql"})))
 }
 
 async fn search_acquired_knowledge(
     State(state): State<Arc<AppState>>,
     Json(request): Json<AcquiredKnowledgeSearchRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let mut terms = tokenize_acquisition_query(&request.query);
-    if terms.is_empty() || request.query.len() > 2048 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error":"Search query must contain searchable terms and be at most 2048 bytes"
-            })),
-        ));
+    let mut terms=tokenize_acquisition_query(&request.query);
+    if terms.is_empty()||request.query.len()>2048 {
+        return Err((StatusCode::BAD_REQUEST,Json(json!({
+            "error":"Search query must contain searchable terms and be at most 2048 bytes"
+        }))));
     }
     terms.truncate(128);
-    let limit = request.limit.clamp(1, 50);
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge search repository is unavailable"})),
-            )
-        })?
-        .knowledge;
-    let mut builder = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+    let limit=request.limit.clamp(1,50);
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge search repository is unavailable"}))
+    ))?.knowledge;
+    let mut builder=sqlx::QueryBuilder::<sqlx::Postgres>::new(
         "SELECT t.artifact_id,SUM(t.term_frequency) AS lexical_score,
                 COUNT(DISTINCT t.term) AS matched_terms,
                 string_agg(DISTINCT t.section_index::text, ',') AS matching_sections,
@@ -4135,35 +3902,28 @@ async fn search_acquired_knowledge(
          JOIN knowledge.artifacts a ON a.id=t.artifact_id
          JOIN knowledge.source_versions v ON v.id=a.source_version_id
          JOIN knowledge.sources s ON s.id=v.source_id
-         WHERE t.term IN (",
+         WHERE t.term IN ("
     );
     {
-        let mut separated = builder.separated(", ");
-        for term in &terms {
-            separated.push_bind(term);
-        }
+        let mut separated=builder.separated(", ");
+        for term in &terms { separated.push_bind(term); }
     }
     builder.push(
         ") GROUP BY t.artifact_id,a.content,a.artifact_type,a.source_version_id,
                    v.source_id,v.content_sha256,s.canonical_url,s.title,s.publisher
-          ORDER BY matched_terms DESC,lexical_score DESC LIMIT ",
+          ORDER BY matched_terms DESC,lexical_score DESC LIMIT "
     );
     builder.push_bind(limit as i64);
-    let rows = builder.build().fetch_all(pool).await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Acquired Knowledge search failed","details":error.to_string()})),
-        )
-    })?;
-    let results: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            let artifact_content: String = sqlx::Row::get(&row, "artifact_content");
-            let section_indexes: String = sqlx::Row::get(&row, "matching_sections");
-            let artifact: Value = serde_json::from_str(&artifact_content).unwrap_or(Value::Null);
-            let matching_sections: Vec<Value> =
-                if let Some(sections) = artifact.get("sections").and_then(Value::as_array) {
-                    section_indexes.split(',')
+    let rows=builder.build().fetch_all(pool).await.map_err(|error|(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Acquired Knowledge search failed","details":error.to_string()}))
+    ))?;
+    let results:Vec<Value>=rows.into_iter().map(|row|{
+        let artifact_content:String=sqlx::Row::get(&row,"artifact_content");
+        let section_indexes:String=sqlx::Row::get(&row,"matching_sections");
+        let artifact:Value=serde_json::from_str(&artifact_content).unwrap_or(Value::Null);
+        let matching_sections:Vec<Value>=if let Some(sections)=artifact.get("sections").and_then(Value::as_array){
+            section_indexes.split(',')
                 .filter_map(|value|value.parse::<usize>().ok())
                 .filter_map(|index|sections.get(index))
                 .map(|section|json!({
@@ -4172,26 +3932,25 @@ async fn search_acquired_knowledge(
                     "snippet":section.get("text").and_then(Value::as_str)
                         .map(|text|text.chars().take(600).collect::<String>()).unwrap_or_default()
                 })).collect()
-                } else {
-                    artifact.get("knowledge").map(|knowledge|vec![json!({
+        } else {
+            artifact.get("knowledge").map(|knowledge|vec![json!({
                 "heading":"Structured knowledge","anchor":Value::Null,
                 "snippet":knowledge.to_string().chars().take(600).collect::<String>()
             })]).unwrap_or_default()
-                };
-            json!({
-                "artifact_id":sqlx::Row::get::<String,_>(&row,"artifact_id"),
-                "source_version_id":sqlx::Row::get::<String,_>(&row,"source_version_id"),
-                "source_id":sqlx::Row::get::<String,_>(&row,"source_id"),
-                "canonical_url":sqlx::Row::get::<String,_>(&row,"canonical_url"),
-                "title":sqlx::Row::get::<Option<String>,_>(&row,"title"),
-                "publisher":sqlx::Row::get::<Option<String>,_>(&row,"publisher"),
-                "source_sha256":sqlx::Row::get::<String,_>(&row,"content_sha256"),
-                "lexical_score":sqlx::Row::get::<i64,_>(&row,"lexical_score"),
-                "matched_terms":sqlx::Row::get::<i64,_>(&row,"matched_terms"),
-                "matching_sections":matching_sections
-            })
+        };
+        json!({
+            "artifact_id":sqlx::Row::get::<String,_>(&row,"artifact_id"),
+            "source_version_id":sqlx::Row::get::<String,_>(&row,"source_version_id"),
+            "source_id":sqlx::Row::get::<String,_>(&row,"source_id"),
+            "canonical_url":sqlx::Row::get::<String,_>(&row,"canonical_url"),
+            "title":sqlx::Row::get::<Option<String>,_>(&row,"title"),
+            "publisher":sqlx::Row::get::<Option<String>,_>(&row,"publisher"),
+            "source_sha256":sqlx::Row::get::<String,_>(&row,"content_sha256"),
+            "lexical_score":sqlx::Row::get::<i64,_>(&row,"lexical_score"),
+            "matched_terms":sqlx::Row::get::<i64,_>(&row,"matched_terms"),
+            "matching_sections":matching_sections
         })
-        .collect();
+    }).collect();
     Ok(Json(json!({
         "query":request.query,"retrieval":"acquisition_incremental_lexical_v1",
         "results":results,"storage":"postgresql"
@@ -4199,121 +3958,57 @@ async fn search_acquired_knowledge(
 }
 
 async fn create_knowledge_acquisition_dataset(
-    State(state): State<Arc<AppState>>,
-    Json(mut request): Json<KnowledgeAcquisitionDatasetCreateRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let name = request.name.trim();
-    let version = request.version.trim();
-    if name.is_empty() || name.len() > 200 || version.is_empty() || version.len() > 80 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(
-                json!({"error":"Dataset name and version must be non-empty and within their length limits"}),
-            ),
-        ));
+    State(state):State<Arc<AppState>>,
+    Json(mut request):Json<KnowledgeAcquisitionDatasetCreateRequest>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let name=request.name.trim();
+    let version=request.version.trim();
+    if name.is_empty()||name.len()>200||version.is_empty()||version.len()>80{
+        return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Dataset name and version must be non-empty and within their length limits"}))));
     }
-    if request.cases.is_empty() || request.cases.len() > 500 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"Dataset must contain between 1 and 500 cases"})),
-        ));
+    if request.cases.is_empty()||request.cases.len()>500{
+        return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Dataset must contain between 1 and 500 cases"}))));
     }
-    request.cases.sort_by(|a, b| a.id.cmp(&b.id));
-    let mut case_ids = std::collections::HashSet::new();
-    if request
-        .cases
-        .iter()
-        .any(|case| !case_ids.insert(case.id.trim().to_owned()))
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"Dataset case IDs must be unique"})),
-        ));
+    request.cases.sort_by(|a,b|a.id.cmp(&b.id));
+    let mut case_ids=std::collections::HashSet::new();
+    if request.cases.iter().any(|case|!case_ids.insert(case.id.trim().to_owned())){
+        return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Dataset case IDs must be unique"}))));
     }
-    let cases_json = serde_json::to_string(&request.cases).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"Dataset cases could not be serialized","details":e.to_string()})),
-        )
-    })?;
-    if cases_json.len() > 512 * 1024
-        || request.cases.iter().any(|case| {
-            case.id.trim().is_empty()
-                || case.id.len() > 512
-                || case.expected_quote.trim().is_empty()
-                || case.expected_quote.len() > 64 * 1024
-        })
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(
-                json!({"error":"Dataset cases must have bounded IDs and quotes, and the serialized dataset must not exceed 512 KiB"}),
-            ),
-        ));
+    let cases_json=serde_json::to_string(&request.cases).map_err(|e|(StatusCode::BAD_REQUEST,Json(json!({"error":"Dataset cases could not be serialized","details":e.to_string()}))))?;
+    if cases_json.len()>512*1024||request.cases.iter().any(|case|case.id.trim().is_empty()||case.id.len()>512||case.expected_quote.trim().is_empty()||case.expected_quote.len()>64*1024){
+        return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Dataset cases must have bounded IDs and quotes, and the serialized dataset must not exceed 512 KiB"}))));
     }
-    let fingerprint = hex::encode(sha2::Sha256::digest(cases_json.as_bytes()));
-    let dataset_id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
+    let fingerprint=hex::encode(sha2::Sha256::digest(cases_json.as_bytes()));
+    let dataset_id=Uuid::new_v4().to_string();
+    let now=unix_timestamp()?;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
     let mut tx=pool.begin().await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation dataset transaction could not start","details":e.to_string()}))))?;
     sqlx::query("INSERT INTO knowledge.acquisition_evaluation_datasets(id,name,version,fingerprint,created_at_unix) VALUES($1,$2,$3,$4,$5)")
         .bind(&dataset_id).bind(name).bind(version).bind(&fingerprint).bind(now)
         .execute(&mut *tx).await.map_err(|e|(StatusCode::CONFLICT,Json(json!({"error":"Dataset name/version conflict or persistence failed","details":e.to_string()}))))?;
-    for case in &request.cases {
+    for case in &request.cases{
         sqlx::query("INSERT INTO knowledge.acquisition_evaluation_cases(id,dataset_id,case_key,section_index,expected_quote,created_at_unix) VALUES($1,$2,$3,$4,$5,$6)")
             .bind(Uuid::new_v4().to_string()).bind(&dataset_id).bind(case.id.trim())
             .bind(case.section_index as i64).bind(&case.expected_quote).bind(now)
             .execute(&mut *tx).await.map_err(|e|(StatusCode::CONFLICT,Json(json!({"error":"Evaluation dataset cases could not be saved atomically","details":e.to_string()}))))?;
     }
-    let event_id = format!("knowledge-acquisition-dataset:{dataset_id}:created");
-    let payload = json!({"dataset_id":dataset_id,"name":name,"version":version,"fingerprint":fingerprint,"case_count":request.cases.len(),"created_at_unix":now});
-    crate::postgres::pg_enqueue_domain_outbox(
-        &mut tx,
-        &event_id,
-        "knowledge",
-        "acquisition_evaluation_dataset",
-        &dataset_id,
-        "knowledge.acquisition_dataset.created",
-        &payload,
-        &event_id,
-        now,
-    )
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Dataset Outbox event could not be persisted","details":e})),
-        )
-    })?;
+    let event_id=format!("knowledge-acquisition-dataset:{dataset_id}:created");
+    let payload=json!({"dataset_id":dataset_id,"name":name,"version":version,"fingerprint":fingerprint,"case_count":request.cases.len(),"created_at_unix":now});
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"knowledge","acquisition_evaluation_dataset",&dataset_id,"knowledge.acquisition_dataset.created",&payload,&event_id,now)
+        .await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Dataset Outbox event could not be persisted","details":e}))))?;
     tx.commit().await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation dataset transaction could not commit","details":e.to_string()}))))?;
-    Ok(Json(
-        json!({"dataset_id":dataset_id,"name":name,"version":version,"fingerprint":fingerprint,"case_count":request.cases.len(),"storage":"postgresql"}),
-    ))
+    Ok(Json(json!({"dataset_id":dataset_id,"name":name,"version":version,"fingerprint":fingerprint,"case_count":request.cases.len(),"storage":"postgresql"})))
 }
 
 async fn list_knowledge_acquisition_datasets(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
+    State(state):State<Arc<AppState>>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
     let rows=sqlx::query(
         "SELECT d.id,d.name,d.version,d.fingerprint,d.created_at_unix,
                 COUNT(c.id)::BIGINT AS case_count
@@ -4321,233 +4016,116 @@ async fn list_knowledge_acquisition_datasets(
          LEFT JOIN knowledge.acquisition_evaluation_cases c ON c.dataset_id=d.id
          GROUP BY d.id ORDER BY d.created_at_unix DESC,d.id DESC LIMIT 100"
     ).fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Acquisition evaluation datasets could not be listed","details":e.to_string()}))))?;
-    let datasets: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "dataset_id":sqlx::Row::get::<String,_>(&row,"id"),
-                "name":sqlx::Row::get::<String,_>(&row,"name"),
-                "version":sqlx::Row::get::<String,_>(&row,"version"),
-                "fingerprint":sqlx::Row::get::<String,_>(&row,"fingerprint"),
-                "case_count":sqlx::Row::get::<i64,_>(&row,"case_count"),
-                "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
-            })
-        })
-        .collect();
+    let datasets:Vec<Value>=rows.into_iter().map(|row|json!({
+        "dataset_id":sqlx::Row::get::<String,_>(&row,"id"),
+        "name":sqlx::Row::get::<String,_>(&row,"name"),
+        "version":sqlx::Row::get::<String,_>(&row,"version"),
+        "fingerprint":sqlx::Row::get::<String,_>(&row,"fingerprint"),
+        "case_count":sqlx::Row::get::<i64,_>(&row,"case_count"),
+        "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
+    })).collect();
     Ok(Json(json!({"datasets":datasets,"storage":"postgresql"})))
 }
 
 async fn run_knowledge_acquisition_dataset(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(dataset_id): axum::extract::Path<String>,
-    Json(request): Json<KnowledgeAcquisitionDatasetRunRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
+    State(state):State<Arc<AppState>>,
+    axum::extract::Path(dataset_id):axum::extract::Path<String>,
+    Json(request):Json<KnowledgeAcquisitionDatasetRunRequest>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
     let dataset=sqlx::query("SELECT name,version,fingerprint FROM knowledge.acquisition_evaluation_datasets WHERE id=$1")
         .bind(&dataset_id).fetch_optional(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation dataset lookup failed","details":e.to_string()}))))?
         .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Evaluation dataset was not found"}))))?;
     let rows=sqlx::query("SELECT case_key,section_index,expected_quote FROM knowledge.acquisition_evaluation_cases WHERE dataset_id=$1 ORDER BY case_key")
         .bind(&dataset_id).fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation cases could not be loaded","details":e.to_string()}))))?;
-    let cases = rows
-        .into_iter()
-        .map(|row| knowledge_acquisition_eval::EvidenceCase {
-            id: sqlx::Row::get(&row, "case_key"),
-            section_index: sqlx::Row::get::<i64, _>(&row, "section_index") as usize,
-            expected_quote: sqlx::Row::get(&row, "expected_quote"),
-        })
-        .collect::<Vec<_>>();
-    let content = sqlx::query_scalar::<_, String>(
-        "SELECT content FROM knowledge.artifacts WHERE id=$1 AND artifact_type='extracted_text'",
-    )
-    .bind(&request.artifact_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Evaluation artifact lookup failed","details":e.to_string()})),
-        )
-    })?
-    .ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"Extracted artifact was not found"})),
-        )
-    })?;
-    let artifact: Value = serde_json::from_str(&content).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Stored extracted artifact is invalid","details":e.to_string()})),
-        )
-    })?;
-    let report = knowledge_acquisition_eval::evaluate_extracted_artifact(&artifact, &cases)
-        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({"error":e}))))?;
-    let report_value = json!({
+    let cases=rows.into_iter().map(|row|knowledge_acquisition_eval::EvidenceCase{
+        id:sqlx::Row::get(&row,"case_key"),
+        section_index:sqlx::Row::get::<i64,_>(&row,"section_index") as usize,
+        expected_quote:sqlx::Row::get(&row,"expected_quote")
+    }).collect::<Vec<_>>();
+    let content=sqlx::query_scalar::<_,String>("SELECT content FROM knowledge.artifacts WHERE id=$1 AND artifact_type='extracted_text'")
+        .bind(&request.artifact_id).fetch_optional(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation artifact lookup failed","details":e.to_string()}))))?
+        .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Extracted artifact was not found"}))))?;
+    let artifact:Value=serde_json::from_str(&content).map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Stored extracted artifact is invalid","details":e.to_string()}))))?;
+    let report=knowledge_acquisition_eval::evaluate_extracted_artifact(&artifact,&cases).map_err(|e|(StatusCode::BAD_REQUEST,Json(json!({"error":e}))))?;
+    let report_value=json!({
         "dataset_id":dataset_id,
         "dataset_name":sqlx::Row::get::<String,_>(&dataset,"name"),
         "dataset_version":sqlx::Row::get::<String,_>(&dataset,"version"),
         "dataset_fingerprint":sqlx::Row::get::<String,_>(&dataset,"fingerprint"),
         "artifact_id":request.artifact_id,"report":report
     });
-    let evaluation_id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
-    let mut tx = pool.begin().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Evaluation transaction could not start","details":e.to_string()})),
-        )
-    })?;
+    let evaluation_id=Uuid::new_v4().to_string();
+    let now=unix_timestamp()?;
+    let mut tx=pool.begin().await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation transaction could not start","details":e.to_string()}))))?;
     sqlx::query("INSERT INTO knowledge.acquisition_evaluations(id,artifact_id,report_json,created_at_unix) VALUES($1,$2,$3,$4)")
         .bind(&evaluation_id).bind(&request.artifact_id).bind(&report_value).bind(now)
         .execute(&mut *tx).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Dataset evaluation report could not be saved","details":e.to_string()}))))?;
-    let event_id = format!("knowledge-acquisition-evaluation:{evaluation_id}:created");
-    let payload = json!({"evaluation_id":evaluation_id,"dataset_id":dataset_id,"artifact_id":request.artifact_id,"created_at_unix":now});
-    crate::postgres::pg_enqueue_domain_outbox(
-        &mut tx,
-        &event_id,
-        "knowledge",
-        "acquisition_evaluation",
-        &evaluation_id,
-        "knowledge.acquisition_evaluation.created",
-        &payload,
-        &event_id,
-        now,
-    )
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Evaluation Outbox event could not be persisted","details":e})),
-        )
-    })?;
-    tx.commit().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(
-                json!({"error":"Evaluation transaction could not commit","details":e.to_string()}),
-            ),
-        )
-    })?;
-    Ok(Json(
-        json!({"evaluation_id":evaluation_id,"created_at_unix":now,"report":report_value,"storage":"postgresql"}),
-    ))
+    let event_id=format!("knowledge-acquisition-evaluation:{evaluation_id}:created");
+    let payload=json!({"evaluation_id":evaluation_id,"dataset_id":dataset_id,"artifact_id":request.artifact_id,"created_at_unix":now});
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"knowledge","acquisition_evaluation",&evaluation_id,"knowledge.acquisition_evaluation.created",&payload,&event_id,now)
+        .await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation Outbox event could not be persisted","details":e}))))?;
+    tx.commit().await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation transaction could not commit","details":e.to_string()}))))?;
+    Ok(Json(json!({"evaluation_id":evaluation_id,"created_at_unix":now,"report":report_value,"storage":"postgresql"})))
 }
 
 async fn list_knowledge_artifact_evaluations(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(artifact_id): axum::extract::Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
+    State(state):State<Arc<AppState>>,
+    axum::extract::Path(artifact_id):axum::extract::Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
     let rows=sqlx::query(
         "SELECT id,report_json,created_at_unix FROM knowledge.acquisition_evaluations
          WHERE artifact_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 100"
     ).bind(&artifact_id).fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Acquisition evaluation history could not be loaded","details":e.to_string()}))))?;
-    let evaluations: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "evaluation_id":sqlx::Row::get::<String,_>(&row,"id"),
-                "report":sqlx::Row::get::<Value,_>(&row,"report_json"),
-                "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
-            })
-        })
-        .collect();
-    Ok(Json(
-        json!({"artifact_id":artifact_id,"evaluations":evaluations,"storage":"postgresql"}),
-    ))
+    let evaluations:Vec<Value>=rows.into_iter().map(|row|json!({
+        "evaluation_id":sqlx::Row::get::<String,_>(&row,"id"),
+        "report":sqlx::Row::get::<Value,_>(&row,"report_json"),
+        "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
+    })).collect();
+    Ok(Json(json!({"artifact_id":artifact_id,"evaluations":evaluations,"storage":"postgresql"})))
 }
 
 async fn evaluate_knowledge_artifact(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(artifact_id): axum::extract::Path<String>,
-    Json(request): Json<KnowledgeAcquisitionEvaluationRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
-    let content: String = sqlx::query_scalar(
-        "SELECT content FROM knowledge.artifacts WHERE id=$1 AND artifact_type='extracted_text'",
-    )
-    .bind(&artifact_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Evaluation artifact lookup failed","details":e.to_string()})),
-        )
-    })?
-    .ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"Extracted artifact was not found"})),
-        )
-    })?;
-    let artifact: Value = serde_json::from_str(&content).map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(
-                json!({"error":"Stored extracted artifact is invalid","details":error.to_string()}),
-            ),
-        )
-    })?;
-    let report = knowledge_acquisition_eval::evaluate_extracted_artifact(&artifact, &request.cases)
-        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))))?;
+    State(state):State<Arc<AppState>>,
+    axum::extract::Path(artifact_id):axum::extract::Path<String>,
+    Json(request):Json<KnowledgeAcquisitionEvaluationRequest>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    let content:String=sqlx::query_scalar(
+        "SELECT content FROM knowledge.artifacts WHERE id=$1 AND artifact_type='extracted_text'"
+    ).bind(&artifact_id).fetch_optional(pool).await.map_err(|e|(
+        StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation artifact lookup failed","details":e.to_string()}))
+    ))?.ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Extracted artifact was not found"}))))?;
+    let artifact:Value=serde_json::from_str(&content).map_err(|error|(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Stored extracted artifact is invalid","details":error.to_string()}))
+    ))?;
+    let report=knowledge_acquisition_eval::evaluate_extracted_artifact(&artifact,&request.cases)
+        .map_err(|error|(StatusCode::BAD_REQUEST,Json(json!({"error":error}))))?;
     let report_json=serde_json::to_value(&report).map_err(|error|(
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({"error":"Evaluation report could not be serialized","details":error.to_string()}))
     ))?;
-    let evaluation_id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
+    let evaluation_id=Uuid::new_v4().to_string();
+    let now=unix_timestamp()?;
     sqlx::query(
         "INSERT INTO knowledge.acquisition_evaluations(id,artifact_id,report_json,created_at_unix)
-         VALUES($1,$2,$3,$4)",
-    )
-    .bind(&evaluation_id)
-    .bind(&artifact_id)
-    .bind(&report_json)
-    .bind(now)
-    .execute(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-              "error":"Evaluation report could not be saved","details":e.to_string()
-            })),
-        )
-    })?;
-    Ok(Json(
-        json!({"evaluation_id":evaluation_id,"artifact_id":artifact_id,
-        "created_at_unix":now,"report":report,"storage":"postgresql"}),
-    ))
+         VALUES($1,$2,$3,$4)"
+    ).bind(&evaluation_id).bind(&artifact_id).bind(&report_json).bind(now)
+      .execute(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({
+        "error":"Evaluation report could not be saved","details":e.to_string()
+      }))))?;
+    Ok(Json(json!({"evaluation_id":evaluation_id,"artifact_id":artifact_id,
+        "created_at_unix":now,"report":report,"storage":"postgresql"})))
 }
 
 async fn structure_knowledge_artifact(
@@ -4555,52 +4133,23 @@ async fn structure_knowledge_artifact(
     axum::extract::Path(artifact_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
-    let (extracted_json, source_version_id, source_sha256): (String, String, String) = {
-        let pool = &state
-            .postgres
-            .as_ref()
-            .ok_or_else(|| {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-                )
-            })?
-            .knowledge;
-        let row = sqlx::query(
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    let (extracted_json,source_version_id,source_sha256):(String,String,String)={
+        let pool=&state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+        ))?.knowledge;
+        let row=sqlx::query(
             "SELECT a.content,a.source_version_id,v.content_sha256
              FROM knowledge.artifacts a JOIN knowledge.source_versions v ON v.id=a.source_version_id
-             WHERE a.id=$1 AND a.artifact_type='extracted_text'",
-        )
-        .bind(&artifact_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"Extracted artifact lookup failed","details":e.to_string()})),
-            )
-        })?
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(json!({"error":"Extracted text artifact was not found"})),
-            )
-        })?;
-        (
-            sqlx::Row::get(&row, "content"),
-            sqlx::Row::get(&row, "source_version_id"),
-            sqlx::Row::get(&row, "content_sha256"),
-        )
+             WHERE a.id=$1 AND a.artifact_type='extracted_text'"
+        ).bind(&artifact_id).fetch_optional(pool).await.map_err(|e|(
+            StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted artifact lookup failed","details":e.to_string()}))
+        ))?.ok_or_else(||(
+            StatusCode::NOT_FOUND,Json(json!({"error":"Extracted text artifact was not found"}))
+        ))?;
+        (sqlx::Row::get(&row,"content"),sqlx::Row::get(&row,"source_version_id"),sqlx::Row::get(&row,"content_sha256"))
     };
     let extracted_json: String = extracted_json;
     let extracted: Value = serde_json::from_str(&extracted_json).map_err(|error| (
@@ -4809,78 +4358,40 @@ async fn structure_knowledge_artifact(
     let structured_artifact_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
     {
-        let postgres = state.postgres.as_ref().ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?;
-        let mut frequencies = std::collections::HashMap::<String, i64>::new();
-        for term in tokenize_acquisition_query(
-            &normalized
-                .get("knowledge")
-                .cloned()
-                .unwrap_or(Value::Null)
-                .to_string(),
-        ) {
-            *frequencies.entry(term).or_default() += 1;
+        let postgres=state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+        ))?;
+        let mut frequencies=std::collections::HashMap::<String,i64>::new();
+        for term in tokenize_acquisition_query(&normalized.get("knowledge").cloned().unwrap_or(Value::Null).to_string()){
+            *frequencies.entry(term).or_default()+=1;
         }
-        let terms: Vec<crate::postgres::PgKnowledgeArtifactTerm> = frequencies
-            .into_iter()
-            .map(
-                |(term, term_frequency)| crate::postgres::PgKnowledgeArtifactTerm {
-                    section_index: 0,
-                    term,
-                    term_frequency,
-                },
-            )
-            .collect();
-        let mut claims = Vec::new();
-        if let Some(items) = normalized
-            .pointer("/knowledge/claims")
-            .and_then(Value::as_array)
-        {
-            for claim in items {
-                let claim_text = claim
-                    .get("claim")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                if claim_text.is_empty() {
-                    continue;
-                }
-                let section_index = claim
-                    .get("section_index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let quote = claim
-                    .get("evidence_quote")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let evidence = json!({
+        let terms:Vec<crate::postgres::PgKnowledgeArtifactTerm>=frequencies.into_iter().map(|(term,term_frequency)|crate::postgres::PgKnowledgeArtifactTerm{
+            section_index:0,term,term_frequency
+        }).collect();
+        let mut claims=Vec::new();
+        if let Some(items)=normalized.pointer("/knowledge/claims").and_then(Value::as_array){
+            for claim in items{
+                let claim_text=claim.get("claim").and_then(Value::as_str).unwrap_or("").trim();
+                if claim_text.is_empty(){continue;}
+                let section_index=claim.get("section_index").and_then(Value::as_u64).unwrap_or(0);
+                let quote=claim.get("evidence_quote").and_then(Value::as_str).unwrap_or("");
+                let evidence=json!({
                     "source_artifact_id":artifact_id,"source_version_id":source_version_id,
                     "section_index":section_index,"evidence_quote":quote
-                })
-                .to_string();
-                let key = format!("{structured_artifact_id}:{section_index}:{claim_text}:{quote}");
-                let id = hex::encode(sha2::Sha256::digest(key.as_bytes()));
-                claims.push(crate::postgres::PgKnowledgeArtifactClaim {
-                    id,
-                    claim_text: claim_text.to_owned(),
-                    evidence_reference: evidence,
-                });
+                }).to_string();
+                let key=format!("{structured_artifact_id}:{section_index}:{claim_text}:{quote}");
+                let id=hex::encode(sha2::Sha256::digest(key.as_bytes()));
+                claims.push(crate::postgres::PgKnowledgeArtifactClaim{id,claim_text:claim_text.to_owned(),evidence_reference:evidence});
             }
         }
-        let artifact = crate::postgres::PgKnowledgeArtifact {
-            id: structured_artifact_id,
-            source_version_id: source_version_id.clone(),
-            artifact_type: "structured_knowledge".into(),
-            format: "application/vnd.crai.structured-knowledge+json".into(),
-            content: content.clone(),
-            content_sha256: content_hash,
-            created_at_unix: now,
+        let artifact=crate::postgres::PgKnowledgeArtifact{
+            id:structured_artifact_id,source_version_id:source_version_id.clone(),
+            artifact_type:"structured_knowledge".into(),
+            format:"application/vnd.crai.structured-knowledge+json".into(),
+            content:content.clone(),content_sha256:content_hash,created_at_unix:now
         };
-        let saved_claims = claims.len();
+        let saved_claims=claims.len();
         let persisted_id=crate::postgres::pg_commit_knowledge_artifact(&postgres.knowledge,&artifact,&terms,&claims)
             .await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Structured artifact and claims could not be saved","details":error}))))?;
         return Ok(Json(json!({
@@ -4893,122 +4404,58 @@ async fn structure_knowledge_artifact(
     }
 }
 async fn extract_knowledge_source_version(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(version_id): axum::extract::Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?
-        .knowledge;
-    let row = sqlx::query(
+    State(state):State<Arc<AppState>>,
+    axum::extract::Path(version_id):axum::extract::Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    let row=sqlx::query(
         "SELECT archive_relative_path,content_sha256,content_type
-         FROM knowledge.source_versions WHERE id=$1",
-    )
-    .bind(&version_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Source version lookup failed","details":e.to_string()})),
-        )
-    })?
-    .ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"Source version was not found"})),
-        )
-    })?;
-    let relative_path: String = sqlx::Row::get(&row, "archive_relative_path");
-    let expected_source_hash: String = sqlx::Row::get(&row, "content_sha256");
-    let content_type: Option<String> = sqlx::Row::get(&row, "content_type");
-    let archive_root = acquisition_archive_dir();
-    let root = archive_root.canonicalize().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Acquisition archive is unavailable","details":e.to_string()})),
-        )
-    })?;
-    let candidate = root.join(&relative_path).canonicalize().map_err(|e| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"Archived source file is unavailable","details":e.to_string()})),
-        )
-    })?;
-    if !candidate.starts_with(&root) || !candidate.is_file() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"Archive path is outside the configured acquisition archive"})),
-        ));
+         FROM knowledge.source_versions WHERE id=$1"
+    ).bind(&version_id).fetch_optional(pool).await.map_err(|e|(
+        StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source version lookup failed","details":e.to_string()}))
+    ))?.ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Source version was not found"}))))?;
+    let relative_path:String=sqlx::Row::get(&row,"archive_relative_path");
+    let expected_source_hash:String=sqlx::Row::get(&row,"content_sha256");
+    let content_type:Option<String>=sqlx::Row::get(&row,"content_type");
+    let archive_root=acquisition_archive_dir();
+    let root=archive_root.canonicalize().map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Acquisition archive is unavailable","details":e.to_string()}))))?;
+    let candidate=root.join(&relative_path).canonicalize().map_err(|e|(StatusCode::NOT_FOUND,Json(json!({"error":"Archived source file is unavailable","details":e.to_string()}))))?;
+    if !candidate.starts_with(&root)||!candidate.is_file(){
+        return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Archive path is outside the configured acquisition archive"}))));
     }
-    let bytes = tokio::fs::read(candidate).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Archived source could not be read","details":e.to_string()})),
-        )
-    })?;
-    let actual_source_hash = hex::encode(sha2::Sha256::digest(&bytes));
-    if !actual_source_hash.eq_ignore_ascii_case(&expected_source_hash) {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error":"Archived source checksum mismatch",
-                "expected_sha256":expected_source_hash,
-                "actual_sha256":actual_source_hash
-            })),
-        ));
+    let bytes=tokio::fs::read(candidate).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Archived source could not be read","details":e.to_string()}))))?;
+    let actual_source_hash=hex::encode(sha2::Sha256::digest(&bytes));
+    if !actual_source_hash.eq_ignore_ascii_case(&expected_source_hash){
+        return Err((StatusCode::CONFLICT,Json(json!({
+            "error":"Archived source checksum mismatch",
+            "expected_sha256":expected_source_hash,
+            "actual_sha256":actual_source_hash
+        }))));
     }
-    let extracted = knowledge_extraction::extract_document(
-        &bytes,
-        content_type
-            .as_deref()
-            .unwrap_or("application/octet-stream"),
-    )
-    .map_err(|e| {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"error":"Source extraction failed","details":e})),
-        )
-    })?;
+    let extracted=knowledge_extraction::extract_document(
+        &bytes,content_type.as_deref().unwrap_or("application/octet-stream")
+    ).map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,Json(json!({"error":"Source extraction failed","details":e}))))?;
     let content=serde_json::to_string(&extracted).map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted content could not be serialized","details":e.to_string()}))))?;
-    let content_hash = hex::encode(sha2::Sha256::digest(content.as_bytes()));
-    let artifact_id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
-    let mut frequencies = std::collections::HashMap::<(i64, String), i64>::new();
-    for (index, section) in extracted.sections.iter().enumerate() {
-        for term in tokenize_acquisition_query(&format!(
-            "{} {}",
-            section.heading.as_deref().unwrap_or(""),
-            section.text
-        )) {
-            *frequencies.entry((index as i64, term)).or_default() += 1;
+    let content_hash=hex::encode(sha2::Sha256::digest(content.as_bytes()));
+    let artifact_id=Uuid::new_v4().to_string();
+    let now=unix_timestamp()?;
+    let mut frequencies=std::collections::HashMap::<(i64,String),i64>::new();
+    for (index,section) in extracted.sections.iter().enumerate(){
+        for term in tokenize_acquisition_query(&format!("{} {}",section.heading.as_deref().unwrap_or(""),section.text)){
+            *frequencies.entry((index as i64,term)).or_default()+=1;
         }
     }
-    let terms: Vec<crate::postgres::PgKnowledgeArtifactTerm> = frequencies
-        .into_iter()
-        .map(
-            |((section_index, term), term_frequency)| crate::postgres::PgKnowledgeArtifactTerm {
-                section_index,
-                term,
-                term_frequency,
-            },
-        )
+    let terms:Vec<crate::postgres::PgKnowledgeArtifactTerm>=frequencies.into_iter()
+        .map(|((section_index,term),term_frequency)|crate::postgres::PgKnowledgeArtifactTerm{section_index,term,term_frequency})
         .collect();
-    let artifact = crate::postgres::PgKnowledgeArtifact {
-        id: artifact_id,
-        source_version_id: version_id.clone(),
-        artifact_type: "extracted_text".into(),
-        format: "application/vnd.crai.extracted-sections+json".into(),
-        content,
-        content_sha256: content_hash,
-        created_at_unix: now,
+    let artifact=crate::postgres::PgKnowledgeArtifact{
+        id:artifact_id,source_version_id:version_id.clone(),
+        artifact_type:"extracted_text".into(),
+        format:"application/vnd.crai.extracted-sections+json".into(),
+        content,content_sha256:content_hash,created_at_unix:now
     };
     let persisted=crate::postgres::pg_commit_knowledge_artifact(pool,&artifact,&terms,&[])
         .await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted artifact and lexical index could not be committed","details":e}))))?;
@@ -6426,17 +5873,15 @@ async fn runtime_status(
 }
 
 async fn retrieve_acquisition_context(
-    pool: &sqlx::PgPool,
-    query: String,
-    include_graph_evidence: bool,
-    include_temporal_evidence: bool,
-) -> (String, Vec<Value>) {
-    let terms = tokenize_acquisition_query(&query);
-    if terms.is_empty() {
-        return (String::new(), Vec::new());
-    }
-    let search_terms = terms.iter().take(64).cloned().collect::<Vec<_>>();
-    let rows = match sqlx::query(
+    pool:&sqlx::PgPool,
+    query:String,
+    include_graph_evidence:bool,
+    include_temporal_evidence:bool,
+)->(String,Vec<Value>){
+    let terms=tokenize_acquisition_query(&query);
+    if terms.is_empty(){return (String::new(),Vec::new());}
+    let search_terms=terms.iter().take(64).cloned().collect::<Vec<_>>();
+    let rows=match sqlx::query(
         "SELECT t.artifact_id,SUM(t.term_frequency) AS lexical_score,
                 COUNT(DISTINCT t.term) AS matched_terms,
                 string_agg(DISTINCT t.section_index::text,',') AS matching_sections,
@@ -6449,16 +5894,12 @@ async fn retrieve_acquisition_context(
          WHERE t.term=ANY($1::text[])
          GROUP BY t.artifact_id,a.content,a.source_version_id,v.source_id,
                   v.content_sha256,s.canonical_url,s.title,s.publisher
-         ORDER BY matched_terms DESC,lexical_score DESC LIMIT 5",
-    )
-    .bind(&search_terms)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
+         ORDER BY matched_terms DESC,lexical_score DESC LIMIT 5"
+    ).bind(&search_terms).fetch_all(pool).await {
+        Ok(rows)=>rows,
+        Err(error)=>{
             eprintln!("PostgreSQL acquisition retrieval skipped: {error}");
-            return (String::new(), Vec::new());
+            return (String::new(),Vec::new());
         }
     };
     let mut context = String::from(
@@ -8582,22 +8023,12 @@ async fn enforce_answer_gate(
                 .to_string();
                 match unix_timestamp() {
                     Ok(now) => {
-                        let scope_value =
-                            serde_json::from_str::<Value>(&scope).unwrap_or(Value::Null);
+                        let scope_value = serde_json::from_str::<Value>(&scope).unwrap_or(Value::Null);
                         let saved = match state.postgres.as_ref() {
-                            Some(pools) => {
-                                crate::postgres::pg_create_knowledge_research_request(
-                                    &pools.knowledge,
-                                    &request_id,
-                                    &search_query,
-                                    &scope_value,
-                                    now,
-                                )
-                                .await
-                            }
-                            None => {
-                                Err("PostgreSQL Knowledge repository is unavailable".to_owned())
-                            }
+                            Some(pools) => crate::postgres::pg_create_knowledge_research_request(
+                                &pools.knowledge,&request_id,&search_query,&scope_value,now
+                            ).await,
+                            None => Err("PostgreSQL Knowledge repository is unavailable".to_owned()),
                         };
                         if matches!(saved, Ok(true)) {
                             gap["request_id"] = json!(request_id);
@@ -8680,6 +8111,145 @@ async fn enforce_answer_gate(
             "initial_rejection_reason":initial_reason,
             "policy":"independent_reviewer_required_for_retrieved_evidence_claims"
         });
+    }
+}
+
+struct StreamingAgentSpanGuard {
+    writer:sqlite_writer::SqliteWriteQueue,
+    postgres:Option<sqlx::PgPool>,
+    binding: Option<(String, String, String, i64)>,
+    finalized: bool,
+}
+impl StreamingAgentSpanGuard {
+    async fn finish(&mut self, status: &str, failure_stage: Option<&str>) {
+        if self.finalized {
+            return;
+        }
+        if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.as_ref() {
+            if let Err(error) = engineering_intelligence::finish_agent_execution_span_queued(
+                self.writer.clone(),
+                self.postgres.as_ref(),
+                span_id.clone(),
+                dispatch_id.clone(),
+                lease_owner.clone(),
+                *lease_epoch,
+                status.to_owned(),
+                failure_stage.map(str::to_owned),
+            )
+            .await
+            {
+                eprintln!("Streaming Agent span finalization failed: {error}");
+            }
+        }
+        self.finalized = true;
+    }
+}
+impl Drop for StreamingAgentSpanGuard {
+    fn drop(&mut self) {
+        if self.finalized {
+            return;
+        }
+        let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.clone() else {
+            return;
+        };
+        let writer=self.writer.clone();
+        let postgres=self.postgres.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = engineering_intelligence::finish_agent_execution_span_queued(
+                    writer,
+                    postgres.as_ref(),
+                    span_id,
+                    dispatch_id,
+                    lease_owner,
+                    lease_epoch,
+                    "cancelled".to_owned(),
+                    Some("client_stream_cancelled".to_owned()),
+                )
+                .await;
+            });
+        }
+        self.finalized = true;
+    }
+}
+
+struct StreamingLlmMetricsGuard {
+    writer:sqlite_writer::SqliteWriteQueue,
+    postgres:Option<sqlx::PgPool>,
+    project_id: Option<String>,
+    model_id: Option<String>,
+    started_at: std::time::Instant,
+    ttft_ms: Option<f64>,
+    completion_tokens: Option<u64>,
+    queue_wait_ms: Option<f64>,
+    agent_role: Option<String>,
+    task_id: Option<String>,
+    dispatch_id: Option<String>,
+    finalized: bool,
+}
+
+impl StreamingLlmMetricsGuard {
+    fn spawn_persistence(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        if self.finalized {
+            return None;
+        }
+        // Mark before spawning so cancellation while awaiting the write cannot
+        // cause Drop to enqueue a duplicate request-metrics row.
+        self.finalized = true;
+        let project_id = self.project_id.clone()?;
+        let writer=self.writer.clone();
+        let postgres=self.postgres.clone();
+        let model_id=self.model_id.clone();
+        let latency_ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
+        let ttft_ms = self.ttft_ms;
+        let completion_tokens = self.completion_tokens;
+        let tokens_per_second = self.ttft_ms.and_then(|ttft_ms| {
+            let generation_seconds = (latency_ms - ttft_ms).max(0.0) / 1000.0;
+            (generation_seconds > 0.0)
+                .then(|| completion_tokens.map(|tokens| tokens as f64 / generation_seconds))
+                .flatten()
+        });
+        let queue_wait_ms = self.queue_wait_ms;
+        let agent_role = self.agent_role.clone();
+        let task_id = self.task_id.clone();
+        let dispatch_id = self.dispatch_id.clone();
+        let runtime = match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!(
+                    "Cannot persist streaming LLM telemetry without an active runtime: {error}"
+                );
+                return None;
+            }
+        };
+        Some(runtime.spawn(async move {
+            let input=engineering_intelligence::LlmRuntimeMetricsInput{
+                project_id,model_id,request_latency_ms:Some(latency_ms),inference_latency_ms:None,
+                ttft_ms,tokens_per_second,completion_tokens:completion_tokens.map(|tokens|tokens as i64),
+                queue_wait_ms,agent_role,task_id,dispatch_id
+            };
+            let result=match postgres.as_ref(){
+                Some(pool)=>engineering_intelligence::record_llm_runtime_metrics_postgres(pool,input).await,
+                None=>Err("PostgreSQL LLM telemetry repository is unavailable; SQLite fallback is disabled".to_owned())
+            };
+            if let Err(error)=result{eprintln!("Streaming LLM telemetry persistence failed: {error}");}
+        }))
+    }
+
+    async fn finish(&mut self) {
+        if let Some(task) = self.spawn_persistence() {
+            // Dropping this JoinHandle on client cancellation detaches the
+            // persistence task; it does not cancel the database write.
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for StreamingLlmMetricsGuard {
+    fn drop(&mut self) {
+        // If the client cancels before normal completion, detach a best-effort
+        // write containing elapsed request latency and any observed TTFT.
+        let _ = self.spawn_persistence();
     }
 }
 
@@ -9129,33 +8699,21 @@ async fn chat(
             .bind(lease_epoch)
             .execute(&agent_pool)
             .await
-            .map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "error":"Failed to extend PostgreSQL Agent dispatch lease",
-                        "details":error.to_string()
-                    })),
-                )
-            })?
+            .map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error":"Failed to extend PostgreSQL Agent dispatch lease",
+                    "details":error.to_string()
+                })),
+            ))?
             .rows_affected();
-            if lease_extended != 1 {
-                return Err((
-                    StatusCode::CONFLICT,
-                    Json(json!({"error":"Task dispatch lease changed before LLM invocation"})),
-                ));
+            if lease_extended!=1{
+                return Err((StatusCode::CONFLICT,Json(json!({"error":"Task dispatch lease changed before LLM invocation"}))));
             }
             let span_id = engineering_intelligence::start_agent_execution_span_postgres(
-                &state
-                    .postgres
-                    .as_ref()
-                    .ok_or_else(|| {
-                        (
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            Json(json!({"error":"PostgreSQL Agent pool is unavailable"})),
-                        )
-                    })?
-                    .agent,
+                &state.postgres.as_ref().ok_or_else(||(
+                    StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Agent pool is unavailable"}))
+                ))?.agent,
                 engineering_intelligence::AgentExecutionSpanStart {
                     project_id: project_id.to_owned(),
                     task_id: task_id.clone(),
@@ -9283,16 +8841,13 @@ async fn chat(
                 // lookup with bounded blocking filesystem work.
                 let semantic_future = async {
                     match state.postgres.as_ref() {
-                        Some(pools) => {
-                            agent_execution::build_project_code_context(
-                                pools.agent.clone(),
-                                project_id.to_owned(),
-                                root.clone(),
-                                query.clone(),
-                                project_embedding_provider,
-                            )
-                            .await
-                        }
+                        Some(pools) => agent_execution::build_project_code_context(
+                            pools.agent.clone(),
+                            project_id.to_owned(),
+                            root.clone(),
+                            query.clone(),
+                            project_embedding_provider,
+                        ).await,
                         None => String::new(),
                     }
                 };
@@ -9484,15 +9039,11 @@ async fn chat(
     }
 
     if user_query.is_some() {
-        let cognitive_context = match state.postgres.as_ref() {
-            Some(postgres) => {
-                cognitive_memory::build_context(
-                    &postgres.agent,
-                    user_query.clone().unwrap_or_default(),
-                )
-                .await
-            }
-            None => {
+        let cognitive_context=match state.postgres.as_ref() {
+            Some(postgres)=>cognitive_memory::build_context(
+                &postgres.agent,user_query.clone().unwrap_or_default()
+            ).await,
+            None=>{
                 eprintln!("PostgreSQL Cognitive Memory repository unavailable; SQLite chat-context fallback is disabled");
                 String::new()
             }
@@ -9665,21 +9216,12 @@ async fn chat(
         let query_count = queries.len();
 
         let execution_owner_id = Uuid::new_v4().to_string();
-        let execution_id = query_execution_id
-            .as_deref()
-            .expect("QueryExecution ID was initialized");
-        let project_id = payload.get("project_id").and_then(Value::as_str);
-        let fencing_token = {
-            let pool = &state
-                .postgres
-                .as_ref()
-                .ok_or_else(|| {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({"error":"PostgreSQL Evidence pool is unavailable"})),
-                    )
-                })?
-                .evidence;
+        let execution_id=query_execution_id.as_deref().expect("QueryExecution ID was initialized");
+        let project_id=payload.get("project_id").and_then(Value::as_str);
+        let fencing_token={
+            let pool=&state.postgres.as_ref().ok_or_else(||(
+                StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Evidence pool is unavailable"}))
+            ))?.evidence;
             crate::postgres::pg_create_query_execution(
                 pool,execution_id,&parent_execution_id,&query,"query-planner/1.0.0",
                 query_decomposed,&queries,project_id,&state.backend_instance_id,&execution_owner_id
@@ -9687,18 +9229,10 @@ async fn chat(
                 StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL QueryExecution persistence failed","details":error.to_string()}))
             ))?
         };
-        query_execution_guard = Some({
-            let pool = &state
-                .postgres
-                .as_ref()
-                .expect("PostgreSQL Evidence pool checked")
-                .evidence;
+        query_execution_guard=Some({
+            let pool=&state.postgres.as_ref().expect("PostgreSQL Evidence pool checked").evidence;
             database::QueryExecutionGuard::new_postgres(
-                pool,
-                execution_id,
-                &state.backend_instance_id,
-                execution_owner_id,
-                fencing_token,
+                pool,execution_id,&state.backend_instance_id,execution_owner_id,fencing_token
             )
         });
         cognitive_workspace_lease = match state
@@ -10078,18 +9612,17 @@ async fn chat(
         if archive_fallback_attempted {
             let archive_query = queries.join(" ");
             let archive_search_result = match state.postgres.as_ref() {
-                Some(pools) => {
-                    cold_archive::search_archives_postgres(
-                        &pools.user,
-                        state.archive_root.clone(),
-                        archive_query,
-                        5,
-                    )
-                    .await
-                }
+                Some(pools) => cold_archive::search_archives_postgres(
+                    &pools.user,
+                    state.archive_root.clone(),
+                    archive_query,
+                    5,
+                )
+                .await,
                 None => Err("PostgreSQL User repository is unavailable".to_owned()),
             };
-            match archive_search_result {
+            match archive_search_result
+            {
                 Ok(hits) => {
                     for hit in hits {
                         let archive_id = hit.archive_id;
@@ -10512,18 +10045,14 @@ async fn chat(
                 agent_control::require_permission(&state, &project_id, "workspace.read", "project")
                     .await?;
                 symbol_search_context = match state.postgres.as_ref() {
-                    Some(pools) => {
-                        program_analysis::search_project_symbols(
-                            pools.agent.clone(),
-                            project_id.to_owned(),
-                            retrieval_query.clone(),
-                            12,
-                        )
-                        .await
-                    }
+                    Some(pools) => program_analysis::search_project_symbols(
+                        pools.agent.clone(),
+                        project_id.to_owned(),
+                        retrieval_query.clone(),
+                        12,
+                    ).await,
                     None => Err("PostgreSQL Agent workspace repository is unavailable".to_owned()),
-                }
-                .unwrap_or_else(|error| {
+                }.unwrap_or_else(|error| {
                     json!({
                         "status":"failed",
                         "reason":"symbol_search_error",
@@ -10656,16 +10185,9 @@ async fn chat(
             "returned_candidates": returned_candidate_metadata
         }));
         {
-            let pool = &state
-                .postgres
-                .as_ref()
-                .ok_or_else(|| {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({"error":"PostgreSQL Evidence pool is unavailable"})),
-                    )
-                })?
-                .evidence;
+            let pool=&state.postgres.as_ref().ok_or_else(||(
+                StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Evidence pool is unavailable"}))
+            ))?.evidence;
             crate::postgres::pg_persist_retrieval_run(
                 pool,
                 retrieval_run_id.as_deref().expect("RetrievalRun ID was initialized"),
@@ -11222,10 +10744,7 @@ async fn chat(
                         if updated {
                             Ok(())
                         } else {
-                            Err(
-                                "RetrievalRun follow-up metadata update found no matching row"
-                                    .to_owned(),
-                            )
+                            Err("RetrievalRun follow-up metadata update found no matching row".to_owned())
                         }
                     }),
                     None => Err("PostgreSQL Evidence pool is unavailable".to_owned()),
@@ -11419,16 +10938,9 @@ async fn chat(
                 Ok(now) => {
                     let scope = json!({"trigger":"chat_knowledge_gap"});
                     let saved = match state.postgres.as_ref() {
-                        Some(pools) => {
-                            crate::postgres::pg_create_knowledge_research_request(
-                                &pools.knowledge,
-                                &request_id,
-                                query,
-                                &scope,
-                                now,
-                            )
-                            .await
-                        }
+                        Some(pools) => crate::postgres::pg_create_knowledge_research_request(
+                            &pools.knowledge,&request_id,query,&scope,now
+                        ).await,
                         None => Err("PostgreSQL Knowledge repository is unavailable".to_owned()),
                     };
                     if matches!(saved, Ok(true)) {
@@ -11480,19 +10992,13 @@ async fn chat(
         let temporal_route_selected = retrieval_route_plan
             .recommended_channels
             .contains(&"temporal");
-        let (acquisition_context, citations) = match state.postgres.as_ref() {
-            Some(postgres) => {
-                retrieve_acquisition_context(
-                    &postgres.agent,
-                    query.to_owned(),
-                    graph_route_selected,
-                    temporal_route_selected,
-                )
-                .await
-            }
-            None => {
+        let (acquisition_context,citations)=match state.postgres.as_ref() {
+            Some(postgres)=>retrieve_acquisition_context(
+                &postgres.agent,query.to_owned(),graph_route_selected,temporal_route_selected
+            ).await,
+            None=>{
                 eprintln!("PostgreSQL Knowledge acquisition repository unavailable; SQLite retrieval fallback is disabled");
-                (String::new(), Vec::new())
+                (String::new(),Vec::new())
             }
         };
         acquisition_citations = citations;
@@ -11960,16 +11466,9 @@ async fn chat(
             execution_span_binding.as_ref()
         {
             let _ = engineering_intelligence::finish_agent_execution_span_postgres(
-                &state
-                    .postgres
-                    .as_ref()
-                    .ok_or_else(|| {
-                        (
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            Json(json!({"error":"PostgreSQL Agent pool is unavailable"})),
-                        )
-                    })?
-                    .agent,
+                &state.postgres.as_ref().ok_or_else(||(
+                    StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Agent pool is unavailable"}))
+                ))?.agent,
                 span_id,
                 dispatch_id,
                 lease_owner,
@@ -12240,16 +11739,9 @@ async fn chat(
     if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref()
     {
         let finalized = engineering_intelligence::finish_agent_execution_span_postgres(
-            &state
-                .postgres
-                .as_ref()
-                .ok_or_else(|| {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({"error":"PostgreSQL Agent pool is unavailable"})),
-                    )
-                })?
-                .agent,
+            &state.postgres.as_ref().ok_or_else(||(
+                StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Agent pool is unavailable"}))
+            ))?.agent,
             span_id,
             dispatch_id,
             lease_owner,
@@ -12304,33 +11796,24 @@ async fn chat(
         .map(str::to_owned)
     {
         // Keep project_id owned across awaits so this handler future remains Send.
-        let telemetry_input = engineering_intelligence::LlmRuntimeMetricsInput {
-            project_id: project_id.to_owned(),
-            model_id: payload
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            request_latency_ms: Some(llm_request_latency_ms),
-            inference_latency_ms: llm_inference_latency_ms,
-            ttft_ms: None,
-            tokens_per_second: llm_tokens_per_second,
+        let telemetry_input=engineering_intelligence::LlmRuntimeMetricsInput{
+            project_id:project_id.to_owned(),
+            model_id:payload.get("model").and_then(Value::as_str).map(str::to_owned),
+            request_latency_ms:Some(llm_request_latency_ms),
+            inference_latency_ms:llm_inference_latency_ms,
+            ttft_ms:None,
+            tokens_per_second:llm_tokens_per_second,
             completion_tokens,
-            queue_wait_ms: runtime_lease
-                .as_ref()
-                .map(|lease| lease.queue_wait_ms() as f64),
-            agent_role: active_agent_role.clone(),
-            task_id: active_task_id.clone(),
-            dispatch_id: task_dispatch_binding
-                .as_ref()
-                .map(|(dispatch_id, _, _)| dispatch_id.clone()),
+            queue_wait_ms:runtime_lease.as_ref().map(|lease|lease.queue_wait_ms() as f64),
+            agent_role:active_agent_role.clone(),
+            task_id:active_task_id.clone(),
+            dispatch_id:task_dispatch_binding.as_ref().map(|(dispatch_id,_,_)|dispatch_id.clone())
         };
         let telemetry_result=match state.postgres.as_ref(){
             Some(pools)=>engineering_intelligence::record_llm_runtime_metrics_postgres(&pools.agent,telemetry_input).await,
             None=>Err("PostgreSQL Engineering Intelligence repository is unavailable; SQLite fallback is disabled".to_owned())
         };
-        if let Err(error) = telemetry_result {
-            eprintln!("Resource Intelligence LLM telemetry persistence failed: {error}");
-        }
+        if let Err(error)=telemetry_result{eprintln!("Resource Intelligence LLM telemetry persistence failed: {error}");}
     }
 
     body["crai_hook_lifecycle"]["generation_completed"] = hook_system::dispatch_engine_event(
@@ -12475,9 +11958,7 @@ async fn chat(
             }
         };
         if let Err(error) = completion_update {
-            eprintln!(
-                "Failed to persist generation completion timestamp for {execution_id}: {error}"
-            );
+            eprintln!("Failed to persist generation completion timestamp for {execution_id}: {error}");
         }
     }
 
@@ -12617,9 +12098,7 @@ async fn chat(
             }
         };
         if let Err(error) = review_update {
-            eprintln!(
-                "Failed to persist reviewer completion timestamp for {execution_id}: {error}"
-            );
+            eprintln!("Failed to persist reviewer completion timestamp for {execution_id}: {error}");
         }
     }
 
@@ -12871,7 +12350,7 @@ async fn chat(
             )
             .await?;
         }
-        let completion_outcome = json!({
+        let completion_outcome=json!({
             "answer_gate":body.get("crai_answer_gate"),
             "intent_analysis":llm_intent_analysis_metadata,
             "evidence_selection":evidence_selection_metadata,
@@ -12880,17 +12359,10 @@ async fn chat(
             "evidence_contract_validation":evidence_contract_validation,
             "evidence_envelope":body.get("crai_evidence_flow")
         });
-        let write_result = {
-            let pool = &state
-                .postgres
-                .as_ref()
-                .ok_or_else(|| {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({"error":"PostgreSQL Evidence pool is unavailable"})),
-                    )
-                })?
-                .evidence;
+        let write_result={
+            let pool=&state.postgres.as_ref().ok_or_else(||(
+                StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Evidence pool is unavailable"}))
+            ))?.evidence;
             crate::postgres::pg_complete_query_execution(
                 pool,&query_execution_id,&completion_outcome,&state.backend_instance_id,
                 query_execution_guard.as_ref().expect("QueryExecution guard must exist").owner_instance_id(),
@@ -12900,25 +12372,21 @@ async fn chat(
             ))?
         };
         if !write_result {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({"error":"QueryExecution lease lost before completion"})),
-            ));
+            return Err((StatusCode::CONFLICT,Json(json!({"error":"QueryExecution lease lost before completion"}))));
         };
         body["database_write_request_id"] = json!(write_result.request_id);
         if let Some(guard) = query_execution_guard.as_mut() {
             guard.disarm();
         }
         if let Some(user_pool) = state.postgres.as_ref().map(|pools| &pools.user) {
-            if let Err(error) =
-                sqlx::query("DELETE FROM user_domain.working_memory_entries WHERE run_id=$1")
-                    .bind(&query_execution_id)
-                    .execute(user_pool)
-                    .await
+            if let Err(error) = sqlx::query(
+                "DELETE FROM user_domain.working_memory_entries WHERE run_id=$1",
+            )
+            .bind(&query_execution_id)
+            .execute(user_pool)
+            .await
             {
-                eprintln!(
-                    "Working Memory PostgreSQL cleanup deferred for {query_execution_id}: {error}"
-                );
+                eprintln!("Working Memory PostgreSQL cleanup deferred for {query_execution_id}: {error}");
             }
         } else {
             eprintln!("Working Memory PostgreSQL cleanup unavailable for {query_execution_id}");
@@ -13297,16 +12765,10 @@ async fn run_knowledge_pipeline(
     if track_sync_job {
         let _ = state.sync_jobs.set_stage("navigation_catalog");
     }
-    let navigation_pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"})),
-            )
-        })?
-        .agent;
+    let navigation_pool = &state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"}))
+    ))?.agent;
     let navigation_catalog = crate::postgres::pg_synchronize_knowledge_navigation_catalog(
         navigation_pool,
         &knowledge_root,
@@ -13397,12 +12859,10 @@ async fn sync_navigation_catalog(
     let pool = &state
         .postgres
         .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"})),
-            )
-        })?
+        .ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"}))
+        ))?
         .agent;
     crate::postgres::pg_synchronize_knowledge_navigation_catalog(pool, &state.knowledge_root)
         .await
@@ -13842,16 +13302,10 @@ async fn search_knowledge(
             Json(json!({"error":"query must be non-empty and top_k must be between 1 and 20"})),
         ));
     }
-    let pool = &state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Navigation storage is unavailable"})),
-            )
-        })?
-        .agent;
+    let pool = &state.postgres.as_ref().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Navigation storage is unavailable"})),
+    ))?.agent;
     let (_, indexed_chunks) = crate::postgres::pg_knowledge_navigation_index_status(pool)
         .await.map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
