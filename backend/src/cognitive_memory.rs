@@ -414,49 +414,17 @@ pub async fn consolidate_memories_in_transaction(
         .as_secs() as i64;
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     let mut similarity_pairs_created = 0usize;
-    for row in rows {
-        let id: String = row.get("id");
-        let category: String = row.get("category");
-        let situation: String = row.get("situation");
-        let decision: String = row.get("decision");
-        let rationale: String = row.get("rationale");
-        let outcome: String = row.get("outcome");
-        let tags: String = row.get("tags_json");
-        let confidence: f64 = normalize_memory_confidence(row.get("confidence"));
-        let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
+    for (id,category,situation,decision,rationale,outcome,tags,raw_confidence,created_at,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status,age_days) in rows {
+        let confidence=normalize_memory_confidence(raw_confidence);
         let outcome_class = experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
             outcome: &outcome,
-            source_run_id: row
-                .try_get::<Option<String>, _>("source_run_id")
-                .ok()
-                .flatten()
-                .as_deref(),
-            verification_run_id: row
-                .try_get::<Option<String>, _>("verification_run_id")
-                .ok()
-                .flatten()
-                .as_deref(),
-            artifact_path: row
-                .try_get::<Option<String>, _>("artifact_path")
-                .ok()
-                .flatten()
-                .as_deref(),
-            artifact_sha256: row
-                .try_get::<String, _>("artifact_sha256")
-                .unwrap_or_default()
-                .as_str(),
-            verifier_identity: row
-                .try_get::<String, _>("verifier_identity")
-                .unwrap_or_default()
-                .as_str(),
-            verified_at_unix: row
-                .try_get::<Option<i64>, _>("verified_at_unix")
-                .ok()
-                .flatten(),
-            verification_status: row
-                .try_get::<String, _>("verification_status")
-                .unwrap_or_else(|_| "unverified".into())
-                .as_str(),
+            source_run_id:source_run_id.as_deref(),
+            verification_run_id:verification_run_id.as_deref(),
+            artifact_path:artifact_path.as_deref(),
+            artifact_sha256:artifact_sha256.as_str(),
+            verifier_identity:verifier_identity.as_str(),
+            verified_at_unix,
+            verification_status:verification_status.as_str(),
         });
         let lifecycle_state: String = row.get("lifecycle_state");
         let tier = memory_tier_for_lifecycle(
@@ -1500,30 +1468,15 @@ pub async fn list_experiences(
         .filter(|term| term.chars().count() >= 2)
         .take(16)
         .collect();
-    let rows=if postgres_enabled {
+    let rows:Vec<(String,String,String,String,String,String,String,f64,String,Option<String>,Option<String>,Option<String>,String,String,Option<i64>,String,f64)>=if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
-        sqlx::query(
-            "SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,e.tags_json::text AS tags_json,e.confidence,
-             e.created_at::text AS created_at,e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,e.verifier_identity,
-             e.verified_at_unix,e.verification_status,
-             GREATEST(0,EXTRACT(EPOCH FROM (now()-e.created_at))/86400.0)::double precision AS age_days
-             FROM agent.cognitive_experiences e
-             WHERE ($1::text IS NULL OR e.category=$1)
-             AND COALESCE((SELECT lifecycle.state FROM agent.cognitive_experience_lifecycle_events lifecycle
-                 WHERE lifecycle.experience_id=e.id ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1),'active')='active'
-             ORDER BY e.created_at DESC,e.id LIMIT 500"
-        ).bind(q.category.as_deref()).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        sqlx::query("SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,e.tags_json::text AS tags_json,e.confidence,e.created_at::text AS created_at,e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,e.verifier_identity,e.verified_at_unix,e.verification_status,GREATEST(0,EXTRACT(EPOCH FROM (now()-e.created_at))/86400.0)::double precision AS age_days FROM agent.cognitive_experiences e WHERE ($1::text IS NULL OR e.category=$1) AND COALESCE((SELECT lifecycle.state FROM agent.cognitive_experience_lifecycle_events lifecycle WHERE lifecycle.experience_id=e.id ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1),'active')='active' ORDER BY e.created_at DESC,e.id LIMIT 500")
+            .bind(q.category.as_deref()).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .into_iter().map(|r|(r.get("id"),r.get("category"),r.get("situation"),r.get("decision"),r.get("rationale"),r.get("outcome"),r.get("tags_json"),r.get("confidence"),r.get("created_at"),r.get("source_run_id"),r.get("verification_run_id"),r.get("artifact_path"),r.get("artifact_sha256"),r.get("verifier_identity"),r.get("verified_at_unix"),r.get("verification_status"),r.get("age_days"))).collect()
     }else{
-        sqlx::query(
-            "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,created_at,
-             source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status,
-             MAX(0.0,julianday('now')-julianday(created_at)) AS age_days
-             FROM cognitive_experiences WHERE (? IS NULL OR category=?)
-             AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
-                 WHERE lifecycle.experience_id=cognitive_experiences.id ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active'
-             ORDER BY created_at DESC,id LIMIT 500"
-        ).bind(q.category.as_deref()).bind(q.category.as_deref()).fetch_all(&state.agent_db).await
-            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        sqlx::query("SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,created_at,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status,MAX(0.0,julianday('now')-julianday(created_at)) AS age_days FROM cognitive_experiences WHERE (? IS NULL OR category=?) AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle WHERE lifecycle.experience_id=cognitive_experiences.id ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active' ORDER BY created_at DESC,id LIMIT 500")
+            .bind(q.category.as_deref()).bind(q.category.as_deref()).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .into_iter().map(|r|(r.get("id"),r.get("category"),r.get("situation"),r.get("decision"),r.get("rationale"),r.get("outcome"),r.get("tags_json"),r.get("confidence"),r.get("created_at"),r.get("source_run_id"),r.get("verification_run_id"),r.get("artifact_path"),r.get("artifact_sha256"),r.get("verifier_identity"),r.get("verified_at_unix"),r.get("verification_status"),r.get("age_days"))).collect()
     };
     let mut ranked = Vec::<(f64, String, Value)>::new();
     for row in rows {
@@ -1596,11 +1549,11 @@ pub async fn list_experiences(
             "id":id,"category":category,"situation":situation,"decision":decision,
             "memory_tier":tier,"consolidation_action":consolidation_action(tier),
             "rationale":rationale,"outcome":outcome,"outcome_class":outcome_class,
-            "verification_status":row.get::<String,_>("verification_status"),
+            "verification_status":verification_status,
             "verification_provenance_present":outcome_class=="verified_success",
             "reuse_policy":experience_reuse_policy(outcome_class),
             "tags":parsed_tags,
-            "confidence":confidence,"created_at":row.get::<String,_>("created_at"),
+            "confidence":confidence,"created_at":created_at,
             "relevance_score":score
         });
         ranked.push((score, id, item));
