@@ -4421,6 +4421,40 @@ pub async fn pg_append_agent_round_two_actions(
 }
 
 /// Read the persisted execution cursor and checkpoints for safe resume decisions.
+pub async fn pg_append_agent_round_two_actions(pool:&PgPool,project_id:&str,run_id:&str,new_actions:&serde_json::Value,all_actions:&serde_json::Value,tool_feedback:&str,request_payload:&serde_json::Value,now:i64)->Result<(serde_json::Value,serde_json::Value),String>{
+    let additions=new_actions.as_array().ok_or_else(||"Additional Agent actions must be an array".to_owned())?;
+    if additions.is_empty() || !all_actions.is_array(){return Err("Additional Agent actions are empty or malformed".into());}
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    if let Some(dispatch_id)=request_payload.get("crai_task_dispatch_id").and_then(|v|v.as_str()){
+        let task_id=request_payload.get("crai_task_id").or_else(||request_payload.get("crai_active_task_id")).and_then(|v|v.as_str()).ok_or_else(||"Dispatch lease guard has no task identity".to_owned())?;
+        let owner=request_payload.get("crai_task_lease_owner").and_then(|v|v.as_str()).ok_or_else(||"Dispatch lease guard has no owner".to_owned())?;
+        let epoch=request_payload.get("crai_task_lease_epoch").and_then(|v|v.as_i64()).filter(|v|*v>=1).ok_or_else(||"Dispatch lease guard has no epoch".to_owned())?;
+        let guarded=sqlx::query("UPDATE agent.agent_task_dispatches SET updated_at_unix=updated_at_unix WHERE id=$1 AND project_id=$2 AND task_id=$3 AND agent_run_id=$4 AND status='running' AND lease_owner=$5 AND lease_epoch=$6 AND lease_expires_at_unix>$7")
+            .bind(dispatch_id).bind(project_id).bind(task_id).bind(run_id).bind(owner).bind(epoch).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if guarded.rows_affected()!=1{return Err("Dispatch lease expired or was reassigned; stale DAG mutation rejected".into());}
+    }
+    let row=sqlx::query("SELECT actions_json,action_count,status FROM agent.agent_run_rounds WHERE run_id=$1 AND project_id=$2 AND action_round=2 FOR UPDATE")
+        .bind(run_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?
+        .ok_or_else(||"Agent Run has no second-round plan to extend".to_owned())?;
+    use sqlx::Row;
+    let mut combined_round:serde_json::Value=row.try_get("actions_json").map_err(|e|e.to_string())?;
+    let expected:i64=row.try_get("action_count").map_err(|e|e.to_string())?;
+    let state:String=row.try_get("status").map_err(|e|e.to_string())?;
+    let round=combined_round.as_array_mut().ok_or_else(||"Persisted second-round action plan is malformed".to_owned())?;
+    if state!="completed" || round.len() as i64!=expected{return Err("Second-round actions must be fully checkpointed before adding repair actions".into());}
+    round.extend(additions.iter().cloned());
+    if round.len()>12 || all_actions.as_array().map(Vec::len).unwrap_or(usize::MAX)>12{return Err("Extended Agent action plan exceeds the total action budget".into());}
+    let combined_all=all_actions.clone();
+    let updated=sqlx::query("UPDATE agent.agent_runs SET actions_json=$3,tool_feedback_text=$4,updated_at_unix=$5 WHERE id=$1 AND project_id=$2 AND status='running'")
+        .bind(run_id).bind(project_id).bind(&combined_all).bind(tool_feedback).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if updated.rows_affected()!=1{return Err("Agent Run stopped accepting additional repair actions".into());}
+    sqlx::query("UPDATE agent.agent_run_rounds SET actions_json=$3,action_count=$4,status='planned',updated_at_unix=$5 WHERE run_id=$1 AND project_id=$2 AND action_round=2")
+        .bind(run_id).bind(project_id).bind(&combined_round).bind(combined_round.as_array().map(Vec::len).unwrap_or(0) as i64).bind(now)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok((combined_round,combined_all))
+}
+
 pub async fn pg_persist_agent_round_plan(pool:&PgPool,project_id:&str,run_id:&str,action_round:i64,round_actions:&serde_json::Value,all_actions:&serde_json::Value,tool_feedback:Option<&str>,request_payload:&serde_json::Value,now:i64)->Result<(),String>{
     if !(1..=2).contains(&action_round) || !round_actions.as_array().is_some_and(|a|!a.is_empty()) || !all_actions.is_array(){return Err("Invalid Agent action round plan".into());}
     let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
