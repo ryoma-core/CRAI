@@ -1130,10 +1130,24 @@ pub async fn apply_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let row = sqlx::query("SELECT p.path, p.expected_sha256, p.proposed_sha256, p.original_content, p.proposed_content, p.status, pr.root_path FROM project_patch_proposals p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.project_id = ?")
-        .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
+    let row=if let Some(pools)=state.postgres.as_ref() {
+        sqlx::query(
+            "SELECT p.path,p.expected_sha256,p.proposed_sha256,p.original_content,p.proposed_content,
+                    p.status,pr.root_path
+             FROM agent.project_patch_proposals p JOIN agent.projects pr ON pr.id=p.project_id
+             WHERE p.id=$1 AND p.project_id=$2"
+        ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query(
+            "SELECT p.path,p.expected_sha256,p.proposed_sha256,p.original_content,p.proposed_content,
+                    p.status,pr.root_path
+             FROM project_patch_proposals p JOIN projects pr ON pr.id=p.project_id
+             WHERE p.id=? AND p.project_id=?"
+        ).bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    }.ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch proposal not found"))?;
+
     let status: String = row.get("status");
     if status != "approved" {
         return Err(api_error(
@@ -1191,21 +1205,35 @@ pub async fn apply_patch_proposal(
         release_patch_lock(&state, &patch_id).await;
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
-    let transaction_result: Result<(), String> = async {
-        let command = PatchProposalApplyCommand {
-            project_id: project_id.clone(),
-            patch_id: patch_id.clone(),
-            applied_hash: actual_hash.clone(),
-        };
-        let task = workspace_writer_task("workspace.patch_proposal.apply");
-        let ticket = state
-            .agent_writer
-            .submit_patch_proposal_apply_task(&task, command)
-            .await?;
-        ticket.wait().await?;
-        Ok(())
-    }
-    .await;
+    let transaction_result:Result<(),String>=if let Some(pools)=state.postgres.as_ref() {
+        async {
+            let mut tx=pools.agent.begin().await.map_err(|e|e.to_string())?;
+            let updated=sqlx::query(
+                "UPDATE agent.project_patch_proposals SET status='applied',applied_sha256=$1,updated_at=now()
+                 WHERE id=$2 AND project_id=$3 AND status='approved'"
+            ).bind(&actual_hash).bind(&patch_id).bind(&project_id)
+             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+            if updated.rows_affected()!=1 {
+                return Err("PATCH_APPLY_CONFLICT: Patch state changed during apply".into());
+            }
+            crate::postgres_integrity::append_project_audit(
+                &mut *tx,&project_id,"patch.applied",Some(&patch_id),"local_user",
+                json!({"sha256":actual_hash}),chrono::Utc::now().timestamp()
+            ).await.map_err(|e|e.to_string())?;
+            tx.commit().await.map_err(|e|e.to_string())?;
+            Ok(())
+        }.await
+    } else {
+        async {
+            let command=PatchProposalApplyCommand {
+                project_id:project_id.clone(),patch_id:patch_id.clone(),applied_hash:actual_hash.clone()
+            };
+            let task=workspace_writer_task("workspace.patch_proposal.apply");
+            let ticket=state.agent_writer.submit_patch_proposal_apply_task(&task,command).await?;
+            ticket.wait().await?;
+            Ok(())
+        }.await
+    };
     if let Err(error) = transaction_result {
         let restored =
             restore_file_if_hash_matches(&file, &actual_hash, original_content.as_bytes())
