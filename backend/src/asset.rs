@@ -1025,8 +1025,6 @@ pub async fn enroll_agent(
     State(state): State<Arc<AppState>>,
     Json(p): Json<EnrollRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let postgres_mode=postgres_asset_enabled();
-
     let code = p.pairing_code.trim().to_uppercase();
     let name = p.name.trim();
     let os = p.os.trim();
@@ -1047,47 +1045,96 @@ pub async fn enroll_agent(
     {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid enrollment payload"));
     }
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for Agent enrollment",
+            )
+        })?
+        .agent;
     let timestamp = now();
     let device_id = Uuid::new_v4().to_string();
     let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
-    let project_id=if postgres_mode {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let pairing=sqlx::query("SELECT asset_project_id FROM agent.asset_pairing_codes WHERE code_hash=$1 AND consumed_at_unix IS NULL AND expires_at_unix>$2 FOR UPDATE")
-            .bind(hash(&code)).bind(timestamp).fetch_optional(&mut *tx).await
-            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||err(StatusCode::UNAUTHORIZED,"ASSET_PAIRING_CODE_INVALID"))?;
-        let project_id:String=pairing.try_get("asset_project_id").map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let consumed=sqlx::query("UPDATE agent.asset_pairing_codes SET consumed_at_unix=$1 WHERE code_hash=$2 AND consumed_at_unix IS NULL AND expires_at_unix>$1")
-            .bind(timestamp).bind(hash(&code)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if consumed.rows_affected()!=1 { return Err(err(StatusCode::UNAUTHORIZED,"ASSET_PAIRING_CODE_INVALID")); }
-        sqlx::query("INSERT INTO agent.asset_agents(id,asset_project_id,name,os,token_hash,blender_path,blender_version,status,last_seen_unix,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,'paired',$8,$8)")
-            .bind(&device_id).bind(&project_id).bind(name).bind(os).bind(hash(&token))
-            .bind(p.blender_path.as_deref()).bind(p.blender_version.as_deref()).bind(timestamp)
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        json!(project_id)
-    } else {
-        let command=EnrollAssetAgentCommand {
-            pairing_code_hash:hash(&code),device_id:device_id.clone(),name:name.to_owned(),os:os.to_owned(),
-            token_hash:hash(&token),blender_path:p.blender_path,blender_version:p.blender_version,timestamp_unix:timestamp
-        };
-        let task=crate::workspace::workspace_writer_task("asset.agent.enroll");
-        let ticket=state.agent_writer.submit_enroll_asset_agent_task(&task,command).await
-            .map_err(|error|err(StatusCode::SERVICE_UNAVAILABLE,error))?;
-        let result=ticket.wait().await.map_err(|error|{
-            let status=if error.contains("ASSET_PAIRING_CODE_INVALID"){StatusCode::UNAUTHORIZED}else{StatusCode::INTERNAL_SERVER_ERROR};
-            err(status,error)
-        })?;
-        let response:Value=serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        response.get("asset_project_id").cloned().unwrap_or(Value::Null)
-    };
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let pairing = sqlx::query(
+        "SELECT asset_project_id FROM agent.asset_pairing_codes
+         WHERE code_hash=$1 AND consumed_at_unix IS NULL AND expires_at_unix>$2
+         FOR UPDATE",
+    )
+    .bind(hash(&code))
+    .bind(timestamp)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "ASSET_PAIRING_CODE_INVALID"))?;
+    let project_id: String = pairing
+        .try_get("asset_project_id")
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let consumed = sqlx::query(
+        "UPDATE agent.asset_pairing_codes
+         SET consumed_at_unix=$1
+         WHERE code_hash=$2 AND consumed_at_unix IS NULL AND expires_at_unix>$1",
+    )
+    .bind(timestamp)
+    .bind(hash(&code))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if consumed.rows_affected() != 1 {
+        return Err(err(StatusCode::UNAUTHORIZED, "ASSET_PAIRING_CODE_INVALID"));
+    }
+    sqlx::query(
+        "INSERT INTO agent.asset_agents
+         (id,asset_project_id,name,os,token_hash,blender_path,blender_version,
+          status,last_seen_unix,created_at_unix)
+         VALUES($1,$2,$3,$4,$5,$6,$7,'paired',$8,$8)",
+    )
+    .bind(&device_id)
+    .bind(&project_id)
+    .bind(name)
+    .bind(os)
+    .bind(hash(&token))
+    .bind(p.blender_path.as_deref())
+    .bind(p.blender_version.as_deref())
+    .bind(timestamp)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let event_id = format!("{device_id}:enrolled");
+    let payload = json!({
+        "agent_id": device_id,
+        "asset_project_id": project_id,
+        "name": name,
+        "os": os,
+        "status": "paired"
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_agent",
+        &device_id,
+        "asset.agent.enrolled",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
-        "device_id":device_id,
-        "asset_project_id":project_id,
-        "token":token,
-        "status":"paired"
+        "device_id": device_id,
+        "asset_project_id": project_id,
+        "token": token,
+        "status": "paired"
     })))
 }
 
