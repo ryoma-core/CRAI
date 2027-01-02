@@ -3071,19 +3071,30 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     static GENERATION_SUMMARY: std::sync::OnceLock<tokio::sync::Mutex<GenerationSummary>> =
         std::sync::OnceLock::new();
 
-    let traces: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_traces")
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    // Read both catalog counters in one SQLite round trip.
-    let (catalog, knowledge_items): (i64, i64) = sqlx::query_as(
-        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN source_kind='knowledge_item' THEN 1 ELSE 0 END),0)
-         FROM navigation_source_catalog",
-    )
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let (traces,catalog,knowledge_items):(i64,i64,i64)=if postgres_navigation_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Navigation storage is enabled but unavailable"
+        ))?.agent;
+        let row=sqlx::query(
+            "SELECT
+                (SELECT COUNT(*)::BIGINT FROM agent.navigation_traces) AS traces,
+                COUNT(*)::BIGINT AS catalog,
+                COALESCE(SUM(CASE WHEN source_kind='knowledge_item' THEN 1 ELSE 0 END),0)::BIGINT AS knowledge_items
+             FROM agent.navigation_source_catalog"
+        ).fetch_one(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        (row.try_get("traces").map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?,
+         row.try_get("catalog").map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?,
+         row.try_get("knowledge_items").map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?)
+    }else{
+        let traces:i64=sqlx::query_scalar("SELECT COUNT(*) FROM navigation_traces")
+            .fetch_one(&state.agent_db).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let (catalog,knowledge_items):(i64,i64)=sqlx::query_as(
+            "SELECT COUNT(*),COALESCE(SUM(CASE WHEN source_kind='knowledge_item' THEN 1 ELSE 0 END),0)
+             FROM navigation_source_catalog"
+        ).fetch_one(&state.agent_db).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        (traces,catalog,knowledge_items)
+    };
 
     let pointer_path = state
         .knowledge_root
