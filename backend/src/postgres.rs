@@ -2991,14 +2991,27 @@ pub async fn pg_create_agent_run_asset_job(
     event_type: &str,
     created_at_unix: i64,
 ) -> Result<serde_json::Value, String> {
-    if [project_id, run_id, action_key, asset_project_id, job_id, job_type, title, brief]
-        .iter().any(|value| value.trim().is_empty())
+    if [
+        project_id,
+        run_id,
+        action_key,
+        asset_project_id,
+        job_id,
+        job_type,
+        title,
+        brief,
+    ]
+    .iter()
+    .any(|value| value.trim().is_empty())
         || action_key.len() > 256
         || title.len() > 120
         || brief.len() > 16_000
         || created_at_unix <= 0
         || !parameters.is_object()
-        || !matches!(event_type, "agent.toolchain_job.requested" | "agent.asset_job.requested")
+        || !matches!(
+            event_type,
+            "agent.toolchain_job.requested" | "agent.asset_job.requested"
+        )
     {
         return Err("Invalid Agent Run Asset Job creation contract".into());
     }
@@ -3027,11 +3040,13 @@ pub async fn pg_create_agent_run_asset_job(
     if let Some(row) = existing {
         use sqlx::Row;
         let existing_job_id: String = row.try_get("job_id").map_err(|e| e.to_string())?;
-        let existing_asset_project_id: String = row.try_get("asset_project_id").map_err(|e| e.to_string())?;
+        let existing_asset_project_id: String =
+            row.try_get("asset_project_id").map_err(|e| e.to_string())?;
         let status: String = row.try_get("status").map_err(|e| e.to_string())?;
         let existing_job_type: String = row.try_get("job_type").map_err(|e| e.to_string())?;
         let raw_result: Option<String> = row.try_get("result_json").unwrap_or(None);
-        let result = raw_result.and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        let result = raw_result
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
             .unwrap_or(serde_json::Value::Null);
         tx.commit().await.map_err(|error| error.to_string())?;
         let terminal = matches!(status.as_str(), "succeeded" | "failed" | "cancelled");
@@ -3055,7 +3070,7 @@ pub async fn pg_create_agent_run_asset_job(
     }
 
     let run_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)"
+        "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)",
     )
     .bind(run_id)
     .bind(project_id)
@@ -3065,25 +3080,31 @@ pub async fn pg_create_agent_run_asset_job(
     if !run_exists {
         return Err("AGENT_RUN_NOT_FOUND: Agent Run does not exist in this project".into());
     }
-    let asset_project = sqlx::query(
-        "SELECT target_project_id FROM agent.asset_projects WHERE id=$1 FOR UPDATE"
-    )
-    .bind(asset_project_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| format!("Asset Project lookup failed: {error}"))?
-    .ok_or_else(|| "ASSET_PROJECT_NOT_FOUND: linked Asset Project does not exist".to_owned())?;
+    let asset_project =
+        sqlx::query("SELECT target_project_id FROM agent.asset_projects WHERE id=$1 FOR UPDATE")
+            .bind(asset_project_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| format!("Asset Project lookup failed: {error}"))?
+            .ok_or_else(|| {
+                "ASSET_PROJECT_NOT_FOUND: linked Asset Project does not exist".to_owned()
+            })?;
     use sqlx::Row;
-    let target_project_id: Option<String> = asset_project.try_get("target_project_id").map_err(|e| e.to_string())?;
+    let target_project_id: Option<String> = asset_project
+        .try_get("target_project_id")
+        .map_err(|e| e.to_string())?;
     let directory_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent.asset_directories WHERE asset_project_id=$1"
+        "SELECT COUNT(*) FROM agent.asset_directories WHERE asset_project_id=$1",
     )
     .bind(asset_project_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| format!("Asset Project directory lookup failed: {error}"))?;
     if directory_count == 0 {
-        return Err("ASSET_PROJECT_DIRECTORY_REQUIRED: register a local Asset Project directory first".into());
+        return Err(
+            "ASSET_PROJECT_DIRECTORY_REQUIRED: register a local Asset Project directory first"
+                .into(),
+        );
     }
 
     sqlx::query(
@@ -3105,7 +3126,7 @@ pub async fn pg_create_agent_run_asset_job(
     sqlx::query(
         "INSERT INTO agent.asset_conversation_messages
          (id,asset_project_id,job_id,role,content,created_at_unix)
-         VALUES($1,$2,$3,'user',$4,$5)"
+         VALUES($1,$2,$3,'user',$4,$5)",
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(asset_project_id)
@@ -3119,7 +3140,7 @@ pub async fn pg_create_agent_run_asset_job(
     sqlx::query(
         "INSERT INTO agent.agent_run_asset_jobs
          (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
-         VALUES($1,$2,$3,$4,$5,$6,$7)"
+         VALUES($1,$2,$3,$4,$5,$6,$7)",
     )
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(project_id)
@@ -3199,7 +3220,9 @@ pub async fn pg_create_agent_run_asset_job(
     .await
     .map_err(|error| format!("Agent Run Asset Job Outbox enqueue failed: {error}"))?;
 
-    tx.commit().await.map_err(|error| format!("Agent Run Asset Job commit failed: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("Agent Run Asset Job commit failed: {error}"))?;
     Ok(serde_json::json!({
         "job_id":job_id,
         "asset_project_id":asset_project_id,

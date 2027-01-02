@@ -4557,7 +4557,7 @@ async fn create_agent_run_asset_job_postgres(
         "SELECT id FROM agent.asset_projects
          WHERE target_project_id=$1
          ORDER BY updated_at_unix DESC,id
-         LIMIT 2"
+         LIMIT 2",
     )
     .bind(project_id)
     .fetch_all(pool)
@@ -4575,7 +4575,7 @@ async fn create_agent_run_asset_job_postgres(
         ),
     };
     let directory_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent.asset_directories WHERE asset_project_id=$1"
+        "SELECT COUNT(*) FROM agent.asset_directories WHERE asset_project_id=$1",
     )
     .bind(&asset_project_id)
     .fetch_one(pool)
