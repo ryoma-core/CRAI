@@ -2753,6 +2753,7 @@ struct FencedAgentRoleStateRequest {
 
 async fn persist_agent_role_state_fenced_queued(
     postgres: Option<&crate::postgres::PostgresPools>,
+    workspace_manager: &crate::cognitive_workspace::WorkspaceManager,
     request: FencedAgentRoleStateRequest,
 ) -> Result<(), String> {
     let FencedAgentRoleStateRequest {
@@ -2765,6 +2766,57 @@ async fn persist_agent_role_state_fenced_queued(
         output,
         request_payload,
     } = request;
+    // Bound runs keep full role output in the ephemeral ES workspace.
+    // PostgreSQL retains only compact status metadata and a stable workspace reference.
+    // Unbound legacy runs retain their current path until root-run binding is universal.
+    let mut durable_output = output.clone();
+    if let Some(pools) = postgres {
+        if let Some(binding) =
+            crate::postgres::pg_get_agent_execution_workspace_binding(&pools.agent, &run_id)
+                .await?
+        {
+            if binding.lifecycle_state != "active" {
+                return Err(format!(
+                    "Agent role output cannot be staged into a {} workspace binding",
+                    binding.lifecycle_state
+                ));
+            }
+            let record_id = format!(
+                "agent-role:{}:{}:{}:{}",
+                run_id, role.as_str(), stage, cycle
+            );
+            workspace_manager
+                .index_for_execution_required(
+                    crate::cognitive_workspace::WorkspaceIndex::AgentResults,
+                    &binding.root_execution_id,
+                    vec![json!({
+                        "id": record_id,
+                        "record_kind": "agent_role_output",
+                        "execution_id": run_id,
+                        "root_execution_id": binding.root_execution_id,
+                        "workspace_id": binding.workspace_id,
+                        "project_id": project_id,
+                        "role": role.as_str(),
+                        "stage": stage,
+                        "cycle": cycle,
+                        "status": status,
+                        "output": output
+                    })],
+                )
+                .await?;
+            durable_output = json!({
+                "workspace_record_id": record_id,
+                "workspace_id": binding.workspace_id,
+                "output_staged": true,
+                "summary": output.get("summary")
+                    .or_else(|| output.get("error"))
+                    .or_else(|| output.get("reason"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "evidence_refs": output.get("evidence_refs").cloned().unwrap_or_else(|| json!([]))
+            });
+        }
+    }
     let dispatch_id = request_payload
         .get("crai_task_dispatch_id")
         .and_then(Value::as_str)
@@ -2792,7 +2844,7 @@ async fn persist_agent_role_state_fenced_queued(
                 stage,
                 cycle,
                 status,
-                output,
+                output: durable_output,
                 task_id: None,
                 dispatch_id: None,
                 lease_owner: None,
@@ -2824,7 +2876,7 @@ async fn persist_agent_role_state_fenced_queued(
         stage: persisted_stage,
         cycle: cycle as i64,
         status,
-        output_json: output,
+        output_json: durable_output.to_string(),
         started_at_unix: now,
         updated_at_unix: now,
     };
@@ -6272,6 +6324,7 @@ async fn run_tool_followup(
             "final_synthesis"
         };
         if let Err(persist_error) = persist_agent_role_state_fenced_queued(
+            state.workspace_manager.as_ref(),
             state.postgres.as_ref(),
             FencedAgentRoleStateRequest {
                 project_id: project_id.clone(),
@@ -7278,6 +7331,7 @@ async fn run_tool_followup_inner(
     // The action cursor is a stable invocation key for this bounded run. Persist
     // dispatch before network I/O so a restart can identify in-flight role work.
     persist_agent_role_state_fenced_queued(
+        state.workspace_manager.as_ref(),
         state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
@@ -7721,6 +7775,7 @@ async fn run_tool_followup_inner(
     runtime_identity["model_sha256"] = model_fingerprint.map(Value::String).unwrap_or(Value::Null);
     budget["runtime_identity"] = runtime_identity.clone();
     persist_agent_role_state_fenced_queued(
+        state.workspace_manager.as_ref(),
         state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
@@ -7768,6 +7823,7 @@ async fn run_tool_followup_inner(
     {
         let error="Reviewer/Tester runtime model identity could not be verified; refusing to count this pass as an independent review".to_string();
         persist_agent_role_state_fenced_queued(
+            state.workspace_manager.as_ref(),
             state.postgres.as_ref(),
             FencedAgentRoleStateRequest {
                 project_id: project_id.to_owned(),
@@ -8058,6 +8114,7 @@ async fn run_tool_followup_inner(
         _ => Value::Null,
     };
     persist_agent_role_state_fenced_queued(
+        state.workspace_manager.as_ref(),
         state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
