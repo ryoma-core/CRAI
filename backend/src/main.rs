@@ -1751,7 +1751,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
-    spawn_workspace_outbox_consumer(state.clone());
     spawn_agent_outbox_consumer(state.clone());
     spawn_knowledge_outbox_consumer(state.clone());
     spawn_asset_outbox_consumer(state.clone());
@@ -3629,6 +3628,8 @@ fn valid_agent_outbox_payload(event_type: &str, payload: &Value) -> bool {
         "agent.round_planned" =>
             outbox_non_empty_string(payload, "run_id")
                 && payload.get("action_round").and_then(Value::as_i64).is_some_and(|round| round > 0),
+        "workspace.project.archive_upsert" | "workspace.project.archive_delete" =>
+            outbox_non_empty_string(payload, "project_id"),
         _ => false,
     }
 }
@@ -3721,107 +3722,6 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
     });
 }
 
-fn spawn_workspace_outbox_consumer(state: Arc<AppState>) {
-    tokio::spawn(async move {
-        let worker = format!("crai-workspace-outbox-{}", Uuid::new_v4());
-        let consumer = "crai-postgres-user-project-lifecycle-v1";
-        let Some(pools) = state.postgres.as_ref() else {
-            eprintln!("Workspace Outbox consumer disabled: PostgreSQL is not configured");
-            return;
-        };
-        let pool = pools.runtime.clone();
-        let user_pool = pools.user.clone();
-        loop {
-            let writes_enabled = std::env::var("CRAI_POSTGRES_USER_WRITES")
-                .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-            if !writes_enabled {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                continue;
-            }
-            if let Err(error) = crate::postgres::pg_dead_letter_exhausted_domain_outbox(&pool, 100).await {
-                eprintln!("Workspace Outbox dead-letter sweep failed: {error}");
-            }
-            match crate::postgres::pg_claim_domain_outbox(&pool, "workspace", &worker, 8, 120).await {
-                Ok(events) if events.is_empty() => tokio::time::sleep(Duration::from_secs(2)).await,
-                Ok(events) => {
-                    for event in events {
-                        let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                        let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or(0);
-                        let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default().to_owned();
-                        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
-                        let project_id = payload.get("project_id").and_then(Value::as_str).unwrap_or_default();
-                        let result: Result<(), String> = if event_id.is_empty() || generation < 1 || project_id.trim().is_empty() {
-                            Err("Malformed Workspace lifecycle outbox event".into())
-                        } else {
-                            match event_type.as_str() {
-                                "workspace.project.archive_upsert" => {
-                                    let title = payload.get("title").and_then(Value::as_str).unwrap_or("프로젝트");
-                                    let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
-                                    let operation: Result<(), String> = if let Some(conversation_id) = conversation_id {
-                                        sqlx::query(
-                                            "INSERT INTO user_domain.conversations(id,project_id,title,is_archived)
-                                             VALUES($1,$2,$3,TRUE)
-                                             ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,is_archived=TRUE,updated_at=now()
-                                             WHERE user_domain.conversations.project_id=EXCLUDED.project_id"
-                                        ).bind(conversation_id).bind(project_id).bind(title)
-                                         .execute(&user_pool).await.map(|_| ()).map_err(|error| error.to_string())
-                                    } else {
-                                        async {
-                                            let existing: Option<String> = sqlx::query_scalar(
-                                                "SELECT id FROM user_domain.conversations WHERE project_id=$1
-                                                 ORDER BY created_at ASC,id ASC LIMIT 1"
-                                            ).bind(project_id).fetch_optional(&user_pool).await.map_err(|error| error.to_string())?;
-                                            if let Some(existing) = existing {
-                                                sqlx::query("UPDATE user_domain.conversations SET is_archived=TRUE,title=$2,updated_at=now() WHERE id=$1 AND project_id=$3")
-                                                    .bind(existing).bind(title).bind(project_id).execute(&user_pool).await
-                                                    .map(|_| ()).map_err(|error| error.to_string())
-                                            } else {
-                                                sqlx::query("INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)")
-                                                    .bind(Uuid::new_v4().to_string()).bind(project_id).bind(title).execute(&user_pool).await
-                                                    .map(|_| ()).map_err(|error| error.to_string())
-                                            }
-                                        }.await
-                                    };
-                                    operation
-                                }
-                                "workspace.project.archive_delete" => {
-                                    sqlx::query("DELETE FROM user_domain.conversations WHERE project_id=$1")
-                                        .bind(project_id).execute(&user_pool).await
-                                        .map(|_| ()).map_err(|error| error.to_string())
-                                }
-                                _ => Err(format!("Unsupported Workspace lifecycle event: {event_type}")),
-                            }
-                        };
-                        match result {
-                            Ok(()) => {
-                                let digest = format!("{:x}", sha2::Sha256::digest(
-                                    serde_json::to_vec(&json!({"event_id":event_id,"event_type":event_type,"payload":payload})).unwrap_or_default()
-                                ));
-                                if let Err(error) = crate::postgres::pg_ack_domain_outbox(
-                                    &pool, &event_id, &worker, generation, consumer, Some(&digest)
-                                ).await {
-                                    eprintln!("Workspace Outbox acknowledgement failed for {event_id}: {error}");
-                                }
-                            }
-                            Err(error) => {
-                                if let Err(retry_error) = crate::postgres::pg_nack_domain_outbox(
-                                    &pool, &event_id, &worker, generation, &error
-                                ).await {
-                                    eprintln!("Workspace Outbox retry scheduling failed for {event_id}: {retry_error}");
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    eprintln!("Workspace Outbox claim failed: {error}");
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
-            }
-        }
-    });
-}
-
 fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
     tokio::spawn(async move {
         let worker = format!("crai-agent-outbox-{}", Uuid::new_v4());
@@ -3893,6 +3793,43 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                                     let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or_default();
                                     let action_round = payload.get("action_round").and_then(Value::as_i64).unwrap_or(0);
                                     state.workspace_manager.project_agent_round_plan(run_id, action_round, &payload).await
+                                }
+                                "workspace.project.archive_upsert" => {
+                                    let pools = state.postgres.as_ref().ok_or_else(|| "PostgreSQL pools are unavailable".to_owned())?;
+                                    let user_pool = &pools.user;
+                                    let project_id = payload.get("project_id").and_then(Value::as_str).unwrap_or_default();
+                                    let title = payload.get("title").and_then(Value::as_str).unwrap_or("프로젝트");
+                                    if let Some(conversation_id) = payload.get("conversation_id").and_then(Value::as_str) {
+                                        sqlx::query(
+                                            "INSERT INTO user_domain.conversations(id,project_id,title,is_archived)
+                                             VALUES($1,$2,$3,TRUE)
+                                             ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,is_archived=TRUE,updated_at=now()
+                                             WHERE user_domain.conversations.project_id=EXCLUDED.project_id"
+                                        ).bind(conversation_id).bind(project_id).bind(title).execute(user_pool).await
+                                         .map(|_| conversation_id.to_owned()).map_err(|error| error.to_string())
+                                    } else {
+                                        let existing: Option<String> = sqlx::query_scalar(
+                                            "SELECT id FROM user_domain.conversations WHERE project_id=$1
+                                             ORDER BY created_at ASC,id ASC LIMIT 1"
+                                        ).bind(project_id).fetch_optional(user_pool).await.map_err(|error| error.to_string())?;
+                                        if let Some(existing) = existing {
+                                            sqlx::query("UPDATE user_domain.conversations SET is_archived=TRUE,title=$2,updated_at=now() WHERE id=$1 AND project_id=$3")
+                                                .bind(&existing).bind(title).bind(project_id).execute(user_pool).await
+                                                .map(|_| existing).map_err(|error| error.to_string())
+                                        } else {
+                                            let new_id = Uuid::new_v4().to_string();
+                                            sqlx::query("INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)")
+                                                .bind(&new_id).bind(project_id).bind(title).execute(user_pool).await
+                                                .map(|_| new_id).map_err(|error| error.to_string())
+                                        }
+                                    }
+                                }
+                                "workspace.project.archive_delete" => {
+                                    let pools = state.postgres.as_ref().ok_or_else(|| "PostgreSQL pools are unavailable".to_owned())?;
+                                    let project_id = payload.get("project_id").and_then(Value::as_str).unwrap_or_default();
+                                    sqlx::query("DELETE FROM user_domain.conversations WHERE project_id=$1")
+                                        .bind(project_id).execute(&pools.user).await
+                                        .map(|_| format!("project:{project_id}")).map_err(|error| error.to_string())
                                 }
                                 _ => Err(format!("Unsupported Agent outbox event: {event_type}"))
                             }
