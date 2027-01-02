@@ -2340,18 +2340,36 @@ pub async fn connect_project(
             .bind(&id).fetch_one(&state.agent_db).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     };
-    let existing_conversation: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM conversations WHERE project_id = ? ORDER BY created_at ASC, id ASC LIMIT 1",
-    )
-    .bind(&id)
-    .fetch_optional(&state.user_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let postgres_user_enabled = postgres_user_writes_enabled();
+    let existing_conversation: Option<String> = if postgres_user_enabled {
+        let pools = state.postgres.as_ref().ok_or_else(|| {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
+        })?;
+        sqlx::query_scalar(
+            "SELECT id FROM user_domain.conversations WHERE project_id=$1 ORDER BY created_at ASC,id ASC LIMIT 1",
+        ).bind(&id).fetch_optional(&pools.user).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    } else {
+        sqlx::query_scalar(
+            "SELECT id FROM conversations WHERE project_id = ? ORDER BY created_at ASC, id ASC LIMIT 1",
+        ).bind(&id).fetch_optional(&state.user_db).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    };
 
     let conversation_id = if let Some(conversation_id) = existing_conversation {
-        state
-            .user_writer
-            .execute(
+        if postgres_user_enabled {
+            let pools = state.postgres.as_ref().ok_or_else(|| {
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
+            })?;
+            let updated = sqlx::query(
+                "UPDATE user_domain.conversations SET is_archived=TRUE WHERE id=$1 AND project_id=$2",
+            ).bind(&conversation_id).bind(&id).execute(&pools.user).await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            if updated.rows_affected() != 1 {
+                return Err(api_error(StatusCode::CONFLICT, "Project archive conversation ownership changed"));
+            }
+        } else {
+            state.user_writer.execute(
                 "workspace.ensure_project_archive_conversation",
                 vec![crate::sqlite_writer::WriteStatement::new(
                     "UPDATE conversations SET is_archived = 1 WHERE id = ? AND project_id = ?",
@@ -2359,28 +2377,40 @@ pub async fn connect_project(
                         crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
                         crate::sqlite_writer::SqliteValue::Text(id.clone()),
                     ],
-                )
-                .expect_rows_affected(1)],
-            )
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+                ).expect_rows_affected(1)],
+            ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        }
         conversation_id
     } else {
         let conversation_id = Uuid::new_v4().to_string();
-        state.user_writer.execute(
-            "workspace.create_connected_project_archive_conversation",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "INSERT INTO conversations (id, project_id, title, is_archived) VALUES (?, ?, ?, 1)",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(format!("{project_name} 프로젝트")),
-                ],
-            )],
-        ).await.map_err(|error| api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Project folder was connected, but its archive conversation could not be created: {error}"),
-        ))?;
+        let title = format!("{project_name} 프로젝트");
+        if postgres_user_enabled {
+            let pools = state.postgres.as_ref().ok_or_else(|| {
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
+            })?;
+            sqlx::query(
+                "INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)",
+            ).bind(&conversation_id).bind(&id).bind(&title).execute(&pools.user).await
+                .map_err(|error| api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Project folder was connected, but its PostgreSQL archive conversation could not be created: {error}"),
+                ))?;
+        } else {
+            state.user_writer.execute(
+                "workspace.create_connected_project_archive_conversation",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "INSERT INTO conversations (id, project_id, title, is_archived) VALUES (?, ?, ?, 1)",
+                    vec![
+                        crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(title),
+                    ],
+                )],
+            ).await.map_err(|error| api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Project folder was connected, but its archive conversation could not be created: {error}"),
+            ))?;
+        }
         conversation_id
     };
 
