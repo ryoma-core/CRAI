@@ -119,8 +119,8 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 66 {
-        return Err(format!("PostgreSQL migration version {migration_version} is below required version 66 (first-wave domain repositories and resource policy integer compatibility)").into());
+    if migration_version < 67 {
+        return Err(format!("PostgreSQL migration version {migration_version} is below required version 67 (Cognitive deletion audit repository)").into());
     }
     for schema in REQUIRED_SCHEMAS {
         let exists: bool = sqlx::query_scalar(
