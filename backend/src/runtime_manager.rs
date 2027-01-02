@@ -1568,30 +1568,41 @@ impl RuntimeManager {
             } else {
                 None
             };
-        let distributed_admission = if postgres_distributed_admission.is_none() {
-            if let Some(pool) = self.admission_store.as_ref() {
-                let writer = self.admission_writer.as_ref().ok_or_else(|| {
-                    "Shared runtime admission requires the Agent DB SQLite writer".to_string()
-                })?;
-                let local_limit = self.effective_in_flight_limit();
-                let shared_limit = shared_resource_admission_limit(pool, self.max_in_flight).await;
-                Some(
-                    acquire_distributed_admission_inner(
-                        pool,
-                        &self.admission_key,
-                        local_limit.min(shared_limit),
-                        queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
-                        priority,
-                        &self.admission_schema,
-                        Some(writer.clone()),
-                    )
-                    .await?,
-                )
-            } else {
+        let distributed_admission = {
+            #[cfg(test)]
+            {
+                if postgres_distributed_admission.is_none() {
+                    if let Some(pool) = self.admission_store.as_ref() {
+                        let writer = self.admission_writer.as_ref().ok_or_else(|| {
+                            "Shared runtime admission requires the Agent DB SQLite writer".to_string()
+                        })?;
+                        let local_limit = self.effective_in_flight_limit();
+                        let shared_limit = shared_resource_admission_limit(pool, self.max_in_flight).await;
+                        Some(
+                            acquire_distributed_admission_inner(
+                                pool,
+                                &self.admission_key,
+                                local_limit.min(shared_limit),
+                                queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
+                                priority,
+                                &self.admission_schema,
+                                Some(writer.clone()),
+                            ).await?,
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(test))]
+            {
+                if postgres_distributed_admission.is_none() {
+                    return Err("PostgreSQL Runtime admission store is unavailable; SQLite fallback is disabled".to_owned());
+                }
                 None
             }
-        } else {
-            None
         };
         let resource_admission = self.acquire_resource_admission(queue_deadline).await?;
         let request_slot =
