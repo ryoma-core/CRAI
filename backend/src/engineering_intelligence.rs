@@ -2532,10 +2532,11 @@ pub async fn attach_acceptance_evidence_in_transaction(
         .map_err(|error| format!("Acceptance mapping lookup failed: {error}"))?;
     let test_kind: String = link.get("test_kind");
     let test_ref: String = link.get("test_ref");
-    let expected_command = match test_kind.as_str() {
-        "compiler_check" => "cargo check --locked --message-format=json",
-        "cargo_test" | "integration_test" => "cargo test --locked --all-targets --no-fail-fast",
-        _ => return Err("UNSUPPORTED_MAPPING: This acceptance mapping requires a dedicated trusted evidence adapter".into()),
+    let expected_command=match test_kind.as_str(){
+        "compiler_check"=>"cargo check --locked --message-format=json".to_owned(),
+        "cargo_test"=>"cargo test --locked --all-targets --no-fail-fast".to_owned(),
+        "integration_test" if is_allowlisted_integration_test_ref(&test_ref)=>test_ref.clone(),
+        _=>return Err("UNSUPPORTED_MAPPING: This acceptance mapping requires a dedicated trusted evidence adapter".into())
     };
     if test_ref != expected_command {
         return Err(
@@ -2654,9 +2655,9 @@ async fn attach_acceptance_evidence_postgres(
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::NOT_FOUND,"Acceptance-test mapping not found"))?;
     let test_kind:String=link.get("test_kind");let test_ref:String=link.get("test_ref");
     let expected_command=match test_kind.as_str(){
-        "compiler_check"=>"cargo check --locked --message-format=json",
-        "cargo_test"=>"cargo test --locked --all-targets --no-fail-fast",
-        "integration_test"=>return Err(err(StatusCode::BAD_REQUEST,"Integration test evidence must use its dedicated allowlisted execution adapter")),
+        "compiler_check"=>"cargo check --locked --message-format=json".to_owned(),
+        "cargo_test"=>"cargo test --locked --all-targets --no-fail-fast".to_owned(),
+        "integration_test" if is_allowlisted_integration_test_ref(&test_ref)=>test_ref.clone(),
         _=>return Err(err(StatusCode::BAD_REQUEST,"This acceptance mapping requires a dedicated trusted evidence adapter"))
     };
     if test_ref!=expected_command{return Err(err(StatusCode::CONFLICT,"Acceptance mapping does not match its allowlisted test command"));}
