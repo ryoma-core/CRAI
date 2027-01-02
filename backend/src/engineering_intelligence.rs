@@ -336,6 +336,43 @@ pub(crate) struct AgentExecutionSpanStart {
     pub(crate) lease_epoch: i64,
 }
 
+pub async fn start_agent_execution_span_postgres(
+    pool:&sqlx::PgPool,
+    request:AgentExecutionSpanStart,
+)->Result<String,String>{
+    let AgentExecutionSpanStart{
+        project_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,lease_owner,lease_epoch
+    }=request;
+    if !bounded_text(&project_id,128)||!bounded_text(&task_id,128)
+        ||!bounded_text(&dispatch_id,128)||!bounded_text(&span_kind,64)
+        ||!bounded_text(&agent_role,64)||!bounded_text(&lease_owner,256)||lease_epoch<=0{
+        return Err("Invalid Agent execution span identity".into());
+    }
+    let span_id=Uuid::new_v4().to_string();
+    let inserted=crate::postgres::pg_start_agent_execution_span(
+        pool,&span_id,&project_id,&task_id,&dispatch_id,agent_run_id.as_deref(),
+        &span_kind,&agent_role,&lease_owner,lease_epoch,now_unix_ms()
+    ).await?;
+    if inserted{Ok(span_id)}else{Err("Dispatch lease changed or expired before Agent span creation".into())}
+}
+
+pub async fn finish_agent_execution_span_postgres(
+    pool:&sqlx::PgPool,
+    span_id:&str,
+    dispatch_id:&str,
+    lease_owner:&str,
+    lease_epoch:i64,
+    status:&str,
+    failure_stage:Option<&str>,
+)->Result<bool,String>{
+    if !matches!(status,"completed"|"failed"|"cancelled"|"interrupted"){
+        return Err("Invalid Agent execution span terminal status".into());
+    }
+    crate::postgres::pg_finish_agent_execution_span(
+        pool,span_id,dispatch_id,lease_owner,lease_epoch,status,failure_stage,now_unix_ms()
+    ).await
+}
+
 pub async fn start_agent_execution_span_queued(
     _writer:crate::sqlite_writer::SqliteWriteQueue,
     postgres:Option<&sqlx::PgPool>,
