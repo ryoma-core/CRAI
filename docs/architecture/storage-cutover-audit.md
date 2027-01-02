@@ -98,6 +98,8 @@ Implementation commits:
 - `50748efda0772be3a6d1fc4228ed00c7cda9f5e0` (startup schema gate)
 - `9b27912266ed2cfe80de6c879c214b8458c6b2a4` and `78bce304d62902ac81a4604f06447341aa9edc7b` (Agent Control implementation and query correction)
 
+Project-scoped permission grants were also tightened: create, revoke, and one-time consume now enqueue their Agent domain outbox events in the same transaction as the grant mutation and integrity-ledger writes. Non-one-time grant checks do not emit a misleading `consumed` event.
+
 The SQLite transaction helpers remain for legacy writer compatibility and are not evidence that the wider Agent domain is cut over. The migration has not been applied to the user's local database in this session. Build, tests, and CI remain unverified.
 
 ## Required migration sequence
