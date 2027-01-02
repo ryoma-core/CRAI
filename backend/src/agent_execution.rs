@@ -4624,6 +4624,28 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
         action,
         idempotency_key,
     } = request;
+    if let Some(root_execution_id) = query_execution_id.as_deref() {
+        let workspace_id = state
+            .workspace_manager
+            .require_workspace_id_for_execution(root_execution_id)
+            .await?;
+        let pools = state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| "PostgreSQL Agent workspace binding repository is unavailable".to_owned())?;
+        crate::postgres::pg_bind_agent_execution_workspace(
+            &pools.agent,
+            &run_id,
+            root_execution_id,
+            &workspace_id,
+            &project_id,
+            Some(&run_id),
+            None,
+            parent_execution_id.as_deref().or(Some(root_execution_id)),
+            "child",
+        )
+        .await?;
+    }
     if action_round == 1
         && matches!(
             &action,
