@@ -13024,33 +13024,28 @@ async fn chat(
         .map(str::to_owned)
     {
         // Keep project_id owned across awaits so this handler future remains Send.
-        if let Err(error) = engineering_intelligence::record_llm_runtime_metrics_queued(
-            state.agent_writer.clone(),
-            engineering_intelligence::LlmRuntimeMetricsInput {
-                project_id: project_id.to_owned(),
-                model_id: payload
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                request_latency_ms: Some(llm_request_latency_ms),
-                inference_latency_ms: llm_inference_latency_ms,
-                ttft_ms: None,
-                tokens_per_second: llm_tokens_per_second,
-                completion_tokens,
-                queue_wait_ms: runtime_lease
-                    .as_ref()
-                    .map(|lease| lease.queue_wait_ms() as f64),
-                agent_role: active_agent_role.clone(),
-                task_id: active_task_id.clone(),
-                dispatch_id: task_dispatch_binding
-                    .as_ref()
-                    .map(|(dispatch_id, _, _)| dispatch_id.clone()),
-            },
-        )
-        .await
-        {
-            eprintln!("Resource Intelligence LLM telemetry persistence failed: {error}");
-        }
+        let telemetry_input=engineering_intelligence::LlmRuntimeMetricsInput{
+            project_id:project_id.to_owned(),
+            model_id:payload.get("model").and_then(Value::as_str).map(str::to_owned),
+            request_latency_ms:Some(llm_request_latency_ms),
+            inference_latency_ms:llm_inference_latency_ms,
+            ttft_ms:None,
+            tokens_per_second:llm_tokens_per_second,
+            completion_tokens,
+            queue_wait_ms:runtime_lease.as_ref().map(|lease|lease.queue_wait_ms() as f64),
+            agent_role:active_agent_role.clone(),
+            task_id:active_task_id.clone(),
+            dispatch_id:task_dispatch_binding.as_ref().map(|(dispatch_id,_,_)|dispatch_id.clone())
+        };
+        let telemetry_result=if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
+            match state.postgres.as_ref(){
+                Some(pools)=>engineering_intelligence::record_llm_runtime_metrics_postgres(&pools.agent,telemetry_input).await,
+                None=>Err("PostgreSQL Engineering Intelligence repository is unavailable".to_owned())
+            }
+        }else{
+            engineering_intelligence::record_llm_runtime_metrics_queued(state.agent_writer.clone(),telemetry_input).await
+        };
+        if let Err(error)=telemetry_result{eprintln!("Resource Intelligence LLM telemetry persistence failed: {error}");}
     }
 
     body["crai_hook_lifecycle"]["generation_completed"] = hook_system::dispatch_engine_event(
