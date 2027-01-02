@@ -4712,18 +4712,50 @@ pub async fn cancel_job(
         target_project_id,
         timestamp_unix: now(),
     };
+    if postgres_asset_enabled() {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
+            .agent;
+        let mut tx = pool.begin().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let changed = sqlx::query(
+            "UPDATE agent.asset_jobs SET status='cancelled',updated_at_unix=$1
+             WHERE id=$2 AND asset_project_id=$3 AND status IN ('awaiting_approval','queued','running')"
+        )
+        .bind(command.timestamp_unix).bind(&command.job_id).bind(&command.asset_project_id)
+        .execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if changed.rows_affected() != 1 {
+            return Err(err(StatusCode::CONFLICT, "ASSET_JOB_CANCEL_CONFLICT: Job not found or already finished"));
+        }
+        let event_id = format!("{}:cancelled", command.job_id);
+        let payload = json!({
+            "asset_project_id": command.asset_project_id,
+            "job_id": command.job_id,
+            "target_project_id": command.target_project_id,
+            "status": "cancelled",
+            "worker_stop": "requested"
+        });
+        sqlx::query(
+            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
+             VALUES($1,'asset_job',$2,'asset.job.cancelled',$3::jsonb,to_timestamp($4),to_timestamp($4))
+             ON CONFLICT(event_id) DO NOTHING"
+        )
+        .bind(event_id).bind(&command.job_id).bind(payload.to_string()).bind(command.timestamp_unix)
+        .execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Ok(Json(json!({
+            "job_id": command.job_id,
+            "status": "cancelled",
+            "worker_stop": "requested",
+            "audit_recorded": false,
+            "outbox_event": "asset.job.cancelled"
+        })));
+    }
     let task = crate::workspace::workspace_writer_task("asset.job.cancel");
-    let ticket = state
-        .agent_writer
-        .submit_cancel_asset_job_task(&task, command)
-        .await
+    let ticket = state.agent_writer.submit_cancel_asset_job_task(&task, command).await
         .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_JOB_CANCEL_CONFLICT") {
-            StatusCode::CONFLICT
-        } else {
-            StatusCode::INTERNAL_SERVER_ERROR
-        };
+        let status = if error.contains("ASSET_JOB_CANCEL_CONFLICT") { StatusCode::CONFLICT }
+            else { StatusCode::INTERNAL_SERVER_ERROR };
         err(status, error)
     })?;
     let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
@@ -4737,16 +4769,22 @@ pub async fn job_cancel_status(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
-    let status: String = sqlx::query_scalar(
-        "SELECT status FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=?",
-    )
-    .bind(&job_id)
-    .bind(&project_id)
-    .bind(&device_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Job not found for this agent"))?;
+    let status: String = if postgres_asset_enabled() {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
+            .agent;
+        sqlx::query_scalar(
+            "SELECT status FROM agent.asset_jobs WHERE id=$1 AND asset_project_id=$2 AND agent_id=$3"
+        )
+        .bind(&job_id).bind(&project_id).bind(&device_id).fetch_optional(pool).await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    } else {
+        sqlx::query_scalar(
+            "SELECT status FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=?"
+        )
+        .bind(&job_id).bind(&project_id).bind(&device_id).fetch_optional(&state.agent_db).await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    }.ok_or_else(|| err(StatusCode::NOT_FOUND, "Job not found for this agent"))?;
     Ok(Json(
         json!({"job_id":job_id,"status":status,"cancelled":status=="cancelled"}),
     ))
