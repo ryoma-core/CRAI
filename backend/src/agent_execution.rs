@@ -9517,8 +9517,19 @@ pub(crate) async fn append_agent_round_two_actions_in_writer_transaction(
 
 async fn persist_round_plan_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     command: PersistAgentRoundPlanCommand,
 ) -> Result<(), String> {
+    let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_agent_writes {
+        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for action-round persistence".to_owned())?.agent;
+        let round_actions=serde_json::to_value(&command.round_actions).map_err(|e|e.to_string())?;
+        let all_actions=serde_json::to_value(&command.all_actions).map_err(|e|e.to_string())?;
+        crate::postgres::pg_persist_agent_round_plan(pool,&command.project_id,&command.run_id,command.action_round as i64,
+            &round_actions,&all_actions,command.tool_feedback.as_deref(),&command.request_payload,now_unix()).await?;
+        return Ok(());
+    }
     let task = crate::workspace::workspace_writer_task("agent.round_plan.persist");
     let ticket = writer
         .submit_persist_agent_round_plan_task(&task, command)
@@ -13022,6 +13033,7 @@ pub async fn process_chat_response(
         if !actions.is_empty() {
             if let Err(error) = persist_round_plan_queued(
                 &state.agent_writer,
+                state.postgres.as_ref(),
                 PersistAgentRoundPlanCommand {
                     project_id: project_id.clone(),
                     run_id: run_id.clone(),
@@ -13157,6 +13169,7 @@ pub async fn process_chat_response(
                     combined_actions.extend(next_actions.iter().cloned());
                     match persist_round_plan_queued(
                         &state.agent_writer,
+                        state.postgres.as_ref(),
                         PersistAgentRoundPlanCommand {
                             project_id: project_id.clone(),
                             run_id: run_id.clone(),
@@ -15449,6 +15462,7 @@ pub(crate) async fn resume_run_impl(
         let planned = all_actions.clone();
         if let Err(error) = persist_round_plan_queued(
             &state.agent_writer,
+            state.postgres.as_ref(),
             PersistAgentRoundPlanCommand {
                 project_id: project_id.clone(),
                 run_id: run_id.clone(),
@@ -15544,6 +15558,7 @@ pub(crate) async fn resume_run_impl(
                     combined_actions.extend(next_actions.iter().cloned());
                     match persist_round_plan_queued(
                         &state.agent_writer,
+                        state.postgres.as_ref(),
                         PersistAgentRoundPlanCommand {
                             project_id: project_id.clone(),
                             run_id: run_id.clone(),
@@ -15755,6 +15770,7 @@ pub(crate) async fn resume_run_impl(
                                 combined_actions.extend(next_actions.iter().cloned());
                                 match persist_round_plan_queued(
                                     &state.agent_writer,
+                                    state.postgres.as_ref(),
                                     PersistAgentRoundPlanCommand {
                                         project_id: project_id.clone(),
                                         run_id: run_id.clone(),
