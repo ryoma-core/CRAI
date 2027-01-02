@@ -1136,9 +1136,9 @@ async fn run_research_job_postgres(
         .bind(timestamp).bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     if completed.rows_affected()!=1{return Err("Research Job was cancelled or transitioned before completion".into());}
     tx.commit().await.map_err(|e|e.to_string())?;
-    if let Err(error)=evaluate_semantic_claim_relations(client,runtime_url,pool,&state_writer_unavailable(),job_id).await{
-        eprintln!("Asset Research semantic entailment pass unavailable; lexical candidates retained: {error}");
-    }
+    // Semantic relation evaluation remains disabled here because its current
+    // implementation persists through the SQLite writer. Lexical relations
+    // are persisted atomically in PostgreSQL above.
     Ok(())
 }
 
