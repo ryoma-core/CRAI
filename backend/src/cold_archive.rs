@@ -1714,9 +1714,9 @@ pub async fn list_conversations(
                     .try_get("message_count")
                     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
                 is_archived: row
-                    .try_get::<i64, _>("is_archived")
-                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-                    != 0,
+                    .try_get::<bool, _>("is_archived")
+                    .or_else(|_| row.try_get::<i64, _>("is_archived").map(|value| value != 0))
+                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
                 restored_at: row
                     .try_get("restored_at")
                     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
