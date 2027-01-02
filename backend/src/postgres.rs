@@ -119,10 +119,10 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    const REQUIRED_MIGRATION_VERSION: i64 = 71;
+    const REQUIRED_MIGRATION_VERSION: i64 = 72;
     if migration_version < REQUIRED_MIGRATION_VERSION {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version {REQUIRED_MIGRATION_VERSION} (Navigation Knowledge Chunk index repository)"
+            "PostgreSQL migration version {migration_version} is below required version {REQUIRED_MIGRATION_VERSION} (PostgreSQL Cold Archive catalog repository)"
         )
         .into());
     }
@@ -233,6 +233,9 @@ async fn verify_postgres_foundation(
         ("agent", "agent_run_verification_checks"),
         ("user_domain", "working_memory_entries"),
         ("user_domain", "working_memory_retrieval_items"),
+        ("user_domain", "cold_archives"),
+        ("user_domain", "cold_archive_conversations"),
+        ("user_domain", "cold_archive_terms"),
         ("agent", "independent_completion_judgements"),
         ("agent", "cognitive_profiles"),
         ("agent", "cognitive_experiences"),
