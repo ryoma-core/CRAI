@@ -326,3 +326,11 @@ A consolidated Windows CI run is requested for the current PostgreSQL cutover ch
 - HNSW manifest validation now requires the SHA-256 fingerprint of the exact source embedding JSONL. Full and incremental HNSW builds persist that fingerprint, and legacy manifests with missing/malformed fingerprints are rejected rather than silently treated as compatible.
 - Remaining Workspace Project/Patch Batch/Task operations still contain SQLite Writer/Pool paths. Startup still creates SQLite pools and Writer queues. Elasticsearch workspace lifecycle metadata is still stored in the shared ES metadata index; PostgreSQL recovery-ledger ownership remains to be implemented.
 - Source changes are committed but not locally compiled or tested. CI and local PostgreSQL verification remain outstanding.
+
+## 2027-01-02 follow-up: Snapshot PostgreSQL cutover
+
+- Snapshot create/list/detail/restore handlers now use PostgreSQL `agent.snapshots`, `agent.snapshot_blobs`, and `agent.snapshot_files` directly. The handler-level SQLite read/write branches were removed.
+- Snapshot creation now persists its project audit and `agent.snapshot.created` Outbox event in the same PostgreSQL transaction as snapshot metadata and file references. Blob bytes remain in Local Storage and metadata remains PostgreSQL-owned.
+- Project deletion now invokes the PostgreSQL Snapshot orphan-blob collector instead of the SQLite Writer-backed collector.
+- SQLite Snapshot collector helpers remain in the module for legacy/test cleanup and have not yet been removed. Workspace Project/Patch Batch/Task APIs still contain other SQLite Writer/Pool references.
+- Snapshot file creation and PostgreSQL metadata commit remain a cross-resource lifecycle: failed metadata commits can leave unreferenced blobs, which the PostgreSQL collector reclaims on a later maintenance pass. This path has not yet been exercised against a live PostgreSQL instance.
