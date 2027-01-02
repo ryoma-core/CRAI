@@ -1583,7 +1583,7 @@ impl RuntimeManager {
             } else {
                 None
             };
-        let distributed_admission = {
+        let distributed_admission: Option<DistributedAdmissionLease> = {
             #[cfg(test)]
             {
                 if postgres_distributed_admission.is_none() {
