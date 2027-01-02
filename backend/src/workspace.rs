@@ -1190,9 +1190,15 @@ pub async fn apply_patch_proposal(
             if updated.rows_affected()!=1 {
                 return Err("PATCH_APPLY_CONFLICT: Patch state changed during apply".into());
             }
+            let payload=json!({"patch_id":patch_id,"sha256":actual_hash,"status":"applied"});
             crate::postgres_integrity::append_project_audit(
                 &mut *tx,&project_id,"patch.applied",Some(&patch_id),"local_user",
-                json!({"sha256":actual_hash}),chrono::Utc::now().timestamp()
+                payload.clone(),chrono::Utc::now().timestamp()
+            ).await.map_err(|e|e.to_string())?;
+            let event_id=Uuid::new_v4().to_string();
+            crate::postgres::pg_enqueue_domain_outbox(
+                &mut tx,&event_id,"agent","patch_proposal",&patch_id,
+                "agent.patch_proposal.applied",&payload,&event_id,chrono::Utc::now().timestamp()
             ).await.map_err(|e|e.to_string())?;
             tx.commit().await.map_err(|e|e.to_string())?;
             Ok(())
