@@ -2844,7 +2844,7 @@ pub async fn attach_manual_acceptance_evidence(
             .bind(&link_id).bind(&project_id).bind(&task_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
             .ok_or_else(||err(StatusCode::NOT_FOUND,"Manual acceptance mapping not found"))?;
         let criterion_id:String=link.get("criterion_id");
-        let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM created_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'")
+        let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM updated_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'")
             .bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let now=now_unix();
         if latest_patch_at.is_some_and(|patched_at|now<=patched_at){return Err(err(StatusCode::CONFLICT,"Manual attestation must occur after the latest applied patch"));}
