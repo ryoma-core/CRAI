@@ -1417,6 +1417,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(std::io::Error::other("CRAI_POSTGRES_IMPORT_BATCH_SIZE must be between 1 and 1000").into());
         }
         println!("CRAI PostgreSQL full reviewed import started; SQLite sources remain read-only.");
+        postgres::inventory_sqlite_schema(pools, &databases.user, &databases.agent).await?;
+        for source_database in ["user", "agent"] {
+            let coverage = postgres::inspect_reviewed_sqlite_import_coverage(
+                &pools.runtime, source_database,
+            ).await?;
+            println!("CRAI PostgreSQL reviewed import coverage [{source_database}]: {coverage}");
+        }
         let (user_imports, agent_imports) = postgres::import_all_reviewed_sqlite_domains(
             pools, &databases.user, &databases.agent, batch_size,
         ).await.map_err(|error| {
