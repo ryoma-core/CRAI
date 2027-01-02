@@ -6113,10 +6113,155 @@ pub async fn verify_user_and_evidence_identity_parity(
             return Err(format!("POSTGRES_PARITY_FAILED: {}", report.join("; ")));
         }
     }
+    let user_report = verify_user_content_parity(sqlite, user_pool).await?;
+    report.extend(user_report);
     let parent_report = verify_evidence_parent_content_parity(sqlite, evidence_pool).await?;
     report.extend(parent_report);
     let child_report = verify_evidence_child_content_parity(sqlite, evidence_pool).await?;
     report.extend(child_report);
+    Ok(report)
+}
+
+/// Verify complete User-domain row payloads after import, not only row identities.
+async fn verify_user_content_parity(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+) -> Result<Vec<String>, String> {
+    use sqlx::Row;
+    use std::collections::HashMap;
+
+    let mut report = Vec::with_capacity(3);
+    let mut offset = 0_i64;
+    let mut verified = 0_i64;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id, json_object(
+                'project_id', project_id,
+                'title', title,
+                'is_archived', json(CASE WHEN is_archived != 0 THEN 'true' ELSE 'false' END),
+                'created_epoch', CAST(strftime('%s', created_at) AS INTEGER),
+                'updated_epoch', CAST(strftime('%s', updated_at) AS INTEGER)
+             ) AS payload
+             FROM conversations ORDER BY id LIMIT 500 OFFSET ?",
+        ).bind(offset).fetch_all(sqlite).await.map_err(|e| format!("conversations source page: {e}"))?;
+        if rows.is_empty() { break; }
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut source = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let raw: String = row.try_get("payload").map_err(|e| e.to_string())?;
+            let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("conversations source JSON id={id}: {e}"))?;
+            ids.push(id.clone());
+            source.insert(id, value);
+        }
+        let rows = sqlx::query(
+            "SELECT id, jsonb_build_object(
+                'project_id', project_id, 'title', title, 'is_archived', is_archived,
+                'created_epoch', EXTRACT(EPOCH FROM created_at)::BIGINT,
+                'updated_epoch', EXTRACT(EPOCH FROM updated_at)::BIGINT
+             ) AS payload FROM user_domain.conversations WHERE id = ANY($1)",
+        ).bind(&ids).fetch_all(postgres).await.map_err(|e| format!("conversations target page: {e}"))?;
+        let mut target = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let value: serde_json::Value = row.try_get("payload").map_err(|e| format!("conversations target JSON id={id}: {e}"))?;
+            target.insert(id, value);
+        }
+        for (id, expected) in source {
+            let actual = target.remove(&id).ok_or_else(|| format!("POSTGRES_CONTENT_PARITY_FAILED: conversations missing id={id}"))?;
+            if actual != expected { return Err(format!("POSTGRES_CONTENT_PARITY_FAILED: conversations content mismatch id={id}")); }
+            verified += 1;
+        }
+        offset += 500;
+    }
+    report.push(format!("user_domain.conversations: content_verified={verified}"));
+
+    offset = 0;
+    verified = 0;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id, json_object(
+                'conversation_id', conversation_id, 'role', role, 'content', content,
+                'evidence_envelope_json', CASE WHEN evidence_envelope_json IS NULL THEN NULL ELSE json(evidence_envelope_json) END,
+                'created_epoch', CAST(strftime('%s', created_at) AS INTEGER),
+                'sequence_no', ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY rowid)
+             ) AS payload
+             FROM messages ORDER BY id LIMIT 500 OFFSET ?",
+        ).bind(offset).fetch_all(sqlite).await.map_err(|e| format!("messages source page: {e}"))?;
+        if rows.is_empty() { break; }
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut source = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let raw: String = row.try_get("payload").map_err(|e| e.to_string())?;
+            let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("messages source JSON id={id}: {e}"))?;
+            ids.push(id.clone());
+            source.insert(id, value);
+        }
+        let rows = sqlx::query(
+            "SELECT id, jsonb_build_object(
+                'conversation_id', conversation_id, 'role', role, 'content', content,
+                'evidence_envelope_json', evidence_envelope_json,
+                'created_epoch', EXTRACT(EPOCH FROM created_at)::BIGINT,
+                'sequence_no', sequence_no
+             ) AS payload FROM user_domain.messages WHERE id = ANY($1)",
+        ).bind(&ids).fetch_all(postgres).await.map_err(|e| format!("messages target page: {e}"))?;
+        let mut target = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let value: serde_json::Value = row.try_get("payload").map_err(|e| format!("messages target JSON id={id}: {e}"))?;
+            target.insert(id, value);
+        }
+        for (id, expected) in source {
+            let actual = target.remove(&id).ok_or_else(|| format!("POSTGRES_CONTENT_PARITY_FAILED: messages missing id={id}"))?;
+            if actual != expected { return Err(format!("POSTGRES_CONTENT_PARITY_FAILED: messages content mismatch id={id}")); }
+            verified += 1;
+        }
+        offset += 500;
+    }
+    report.push(format!("user_domain.messages: content_verified={verified}"));
+
+    offset = 0;
+    verified = 0;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id, json_object(
+                'message_id', message_id, 'filename', filename, 'file_path', file_path,
+                'mime_type', mime_type,
+                'created_epoch', CAST(strftime('%s', created_at) AS INTEGER)
+             ) AS payload
+             FROM attachments ORDER BY id LIMIT 500 OFFSET ?",
+        ).bind(offset).fetch_all(sqlite).await.map_err(|e| format!("attachments source page: {e}"))?;
+        if rows.is_empty() { break; }
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut source = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let raw: String = row.try_get("payload").map_err(|e| e.to_string())?;
+            let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("attachments source JSON id={id}: {e}"))?;
+            ids.push(id.clone());
+            source.insert(id, value);
+        }
+        let rows = sqlx::query(
+            "SELECT id, jsonb_build_object(
+                'message_id', message_id, 'filename', filename, 'file_path', file_path,
+                'mime_type', mime_type, 'created_epoch', EXTRACT(EPOCH FROM created_at)::BIGINT
+             ) AS payload FROM user_domain.attachments WHERE id = ANY($1)",
+        ).bind(&ids).fetch_all(postgres).await.map_err(|e| format!("attachments target page: {e}"))?;
+        let mut target = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let value: serde_json::Value = row.try_get("payload").map_err(|e| format!("attachments target JSON id={id}: {e}"))?;
+            target.insert(id, value);
+        }
+        for (id, expected) in source {
+            let actual = target.remove(&id).ok_or_else(|| format!("POSTGRES_CONTENT_PARITY_FAILED: attachments missing id={id}"))?;
+            if actual != expected { return Err(format!("POSTGRES_CONTENT_PARITY_FAILED: attachments content mismatch id={id}")); }
+            verified += 1;
+        }
+        offset += 500;
+    }
+    report.push(format!("user_domain.attachments: content_verified={verified}"));
     Ok(report)
 }
 
