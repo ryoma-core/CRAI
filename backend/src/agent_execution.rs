@@ -6890,6 +6890,7 @@ struct AgentRuntimePoolPermit {
     _local_permit: tokio::sync::OwnedSemaphorePermit,
     pool: sqlx::SqlitePool,
     writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
+    postgres: Option<sqlx::PgPool>,
     lease_id: String,
     renewal_task: Option<tokio::task::JoinHandle<()>>,
     lost: tokio::sync::watch::Receiver<bool>,
@@ -6903,18 +6904,20 @@ impl AgentRuntimePoolPermit {
         local_permit: tokio::sync::OwnedSemaphorePermit,
         renewal_interval: Duration,
     ) -> Self {
-        Self::new_with_optional_writer(pool, None, lease_id, local_permit, renewal_interval)
+        Self::new_with_optional_writer(pool, None, None, lease_id, local_permit, renewal_interval)
     }
 
     fn new_with_writer(
         pool: sqlx::SqlitePool,
         writer: crate::sqlite_writer::SqliteWriteQueue,
+        postgres: Option<&crate::postgres::PostgresPools>,
         lease_id: String,
         local_permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Self {
         Self::new_with_optional_writer(
             pool,
             Some(writer),
+            postgres.map(|p|p.agent.clone()),
             lease_id,
             local_permit,
             Duration::from_secs(AGENT_RUNTIME_POOL_LEASE_RENEW_SECS),
@@ -6924,6 +6927,7 @@ impl AgentRuntimePoolPermit {
     fn new_with_optional_writer(
         pool: sqlx::SqlitePool,
         writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
+        postgres: Option<sqlx::PgPool>,
         lease_id: String,
         local_permit: tokio::sync::OwnedSemaphorePermit,
         renewal_interval: Duration,
@@ -6931,11 +6935,14 @@ impl AgentRuntimePoolPermit {
         let (lost_tx, lost) = tokio::sync::watch::channel(false);
         let renewal_pool = pool.clone();
         let renewal_writer = writer.clone();
+        let renewal_postgres = postgres.clone();
         let renewal_id = lease_id.clone();
         let renewal_task = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(renewal_interval).await;
-                let renewed = if let Some(writer) = renewal_writer.as_ref() {
+                let renewed = if let Some(pg)=renewal_postgres.as_ref() {
+                    crate::postgres::pg_renew_agent_runtime_pool_lease(pg,&renewal_id,unix_now_seconds(),AGENT_RUNTIME_POOL_LEASE_TTL_SECS).await
+                } else if let Some(writer) = renewal_writer.as_ref() {
                     renew_agent_runtime_pool_lease(writer, renewal_id.clone()).await
                 } else {
                     let now = unix_now_seconds();
@@ -6965,6 +6972,7 @@ impl AgentRuntimePoolPermit {
             _local_permit: local_permit,
             pool,
             writer,
+            postgres,
             lease_id,
             renewal_task: Some(renewal_task),
             lost,
@@ -6998,10 +7006,13 @@ impl Drop for AgentRuntimePoolPermit {
         }
         let pool = self.pool.clone();
         let writer = self.writer.clone();
+        let postgres = self.postgres.clone();
         let lease_id = self.lease_id.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                if let Some(writer) = writer {
+                if let Some(pg)=postgres {
+                    let _=crate::postgres::pg_release_agent_runtime_pool_lease(&pg,&lease_id).await;
+                } else if let Some(writer) = writer {
                     let _ = release_agent_runtime_pool_lease(&writer, lease_id).await;
                 } else if let Ok(mut connection) = pool.acquire().await {
                     // Test-only legacy construction path. Production permits always
