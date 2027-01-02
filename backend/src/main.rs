@@ -9284,7 +9284,8 @@ async fn enforce_answer_gate(
 }
 
 struct StreamingAgentSpanGuard {
-    writer: sqlite_writer::SqliteWriteQueue,
+    writer:sqlite_writer::SqliteWriteQueue,
+    postgres:Option<sqlx::PgPool>,
     binding: Option<(String, String, String, i64)>,
     finalized: bool,
 }
@@ -9296,6 +9297,7 @@ impl StreamingAgentSpanGuard {
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.as_ref() {
             if let Err(error) = engineering_intelligence::finish_agent_execution_span_queued(
                 self.writer.clone(),
+                self.postgres.as_ref(),
                 span_id.clone(),
                 dispatch_id.clone(),
                 lease_owner.clone(),
@@ -9319,11 +9321,13 @@ impl Drop for StreamingAgentSpanGuard {
         let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.clone() else {
             return;
         };
-        let writer = self.writer.clone();
+        let writer=self.writer.clone();
+        let postgres=self.postgres.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let _ = engineering_intelligence::finish_agent_execution_span_queued(
                     writer,
+                    postgres.as_ref(),
                     span_id,
                     dispatch_id,
                     lease_owner,
@@ -9339,7 +9343,8 @@ impl Drop for StreamingAgentSpanGuard {
 }
 
 struct StreamingLlmMetricsGuard {
-    writer: sqlite_writer::SqliteWriteQueue,
+    writer:sqlite_writer::SqliteWriteQueue,
+    postgres:Option<sqlx::PgPool>,
     project_id: Option<String>,
     model_id: Option<String>,
     started_at: std::time::Instant,
@@ -9361,8 +9366,9 @@ impl StreamingLlmMetricsGuard {
         // cause Drop to enqueue a duplicate request-metrics row.
         self.finalized = true;
         let project_id = self.project_id.clone()?;
-        let writer = self.writer.clone();
-        let model_id = self.model_id.clone();
+        let writer=self.writer.clone();
+        let postgres=self.postgres.clone();
+        let model_id=self.model_id.clone();
         let latency_ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
         let ttft_ms = self.ttft_ms;
         let completion_tokens = self.completion_tokens;
@@ -9386,26 +9392,20 @@ impl StreamingLlmMetricsGuard {
             }
         };
         Some(runtime.spawn(async move {
-            if let Err(error) = engineering_intelligence::record_llm_runtime_metrics_queued(
-                writer,
-                engineering_intelligence::LlmRuntimeMetricsInput {
-                    project_id,
-                    model_id,
-                    request_latency_ms: Some(latency_ms),
-                    inference_latency_ms: None,
-                    ttft_ms,
-                    tokens_per_second,
-                    completion_tokens: completion_tokens.map(|tokens| tokens as i64),
-                    queue_wait_ms,
-                    agent_role,
-                    task_id,
-                    dispatch_id,
-                },
-            )
-            .await
-            {
-                eprintln!("Streaming LLM telemetry persistence failed: {error}");
-            }
+            let input=engineering_intelligence::LlmRuntimeMetricsInput{
+                project_id,model_id,request_latency_ms:Some(latency_ms),inference_latency_ms:None,
+                ttft_ms,tokens_per_second,completion_tokens:completion_tokens.map(|tokens|tokens as i64),
+                queue_wait_ms,agent_role,task_id,dispatch_id
+            };
+            let result=if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
+                match postgres.as_ref(){
+                    Some(pool)=>engineering_intelligence::record_llm_runtime_metrics_postgres(pool,input).await,
+                    None=>Err("PostgreSQL LLM telemetry repository is unavailable".to_owned())
+                }
+            }else{
+                engineering_intelligence::record_llm_runtime_metrics_queued(writer,input).await
+            };
+            if let Err(error)=result{eprintln!("Streaming LLM telemetry persistence failed: {error}");}
         }))
     }
 
