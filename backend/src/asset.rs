@@ -2580,7 +2580,7 @@ pub async fn create_asset_revision(
         let response=crate::postgres::pg_create_asset_revision(
             pool,&id,&project_id,&parent_job_id,&parent_type,&parent_title,
             brief,&parameters.to_string(),target_project_id.as_deref(),
-            &source_digest,now()
+            &source_digest,has_blend,now()
         ).await.map_err(|error|{
             let status=if error.contains("ASSET_REVISION_PROJECT_NOT_FOUND"){StatusCode::NOT_FOUND}
                 else{StatusCode::INTERNAL_SERVER_ERROR};
