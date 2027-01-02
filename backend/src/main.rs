@@ -4172,7 +4172,13 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                                 | "agent.dispatch.expired"
                                 | "agent.action_checkpointed"
                                 | "agent.round_planned" => {
-                                    Ok(format!("runtime.domain_outbox/{event_id}"))
+                                    match crate::postgres::pg_verify_domain_outbox_event(
+                                        &pool,&event_id,"agent",event_type,&payload
+                                    ).await {
+                                        Ok(true)=>Ok(format!("runtime.domain_outbox/{event_id}")),
+                                        Ok(false)=>Err(format!("Agent event is not durably present in PostgreSQL: {event_id}")),
+                                        Err(error)=>Err(format!("Agent PostgreSQL outbox verification failed: {error}")),
+                                    }
                                 }
                                 "workspace.project.archive_upsert" => {
                                     match state.postgres.as_ref() {
@@ -4332,7 +4338,13 @@ fn spawn_asset_outbox_consumer(state: Arc<AppState>) {
                             // Asset lifecycle state and artifacts are PostgreSQL-owned.
                             // Keep the durable event in PostgreSQL; do not create a
                             // permanent Elasticsearch lifecycle projection.
-                            Ok(format!("runtime.domain_outbox/{event_id}"))
+                            match crate::postgres::pg_verify_domain_outbox_event(
+                                &pool,&event_id,"asset",&event_type,&payload
+                            ).await {
+                                Ok(true)=>Ok(format!("runtime.domain_outbox/{event_id}")),
+                                Ok(false)=>Err(format!("Asset event is not durably present in PostgreSQL: {event_id}")),
+                                Err(error)=>Err(format!("Asset PostgreSQL outbox verification failed: {error}")),
+                            }
                         };
                         heartbeat.abort();
                         if lease_lost.load(Ordering::Acquire) {
