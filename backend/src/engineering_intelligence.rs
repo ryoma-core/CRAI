@@ -1915,107 +1915,56 @@ pub async fn get_resource_samples(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
-        let rows=sqlx::query("SELECT id,observed_at_unix,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,metrics_json,source FROM agent.engineering_resource_samples WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 300")
-            .bind(&project_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let samples:Vec<Value>=rows.into_iter().rev().map(|r|{
-            let metrics:Value=r.get("metrics_json");
-            let get=|key:&str|metrics.get(key).cloned().unwrap_or(Value::Null);
-            json!({"id":r.get::<String,_>("id"),"observed_at_unix":r.get::<i64,_>("observed_at_unix"),
-                "cpu_percent":r.get::<f64,_>("cpu_percent"),"memory_percent":r.get::<f64,_>("memory_percent"),
-                "free_memory_mb":r.get::<i64,_>("free_memory_mb"),"gpu_memory_percent":r.get::<Option<f64>,_>("gpu_memory_percent"),
-                "active_jobs":r.get::<i64,_>("active_jobs"),"source":r.get::<String,_>("source"),
-                "gpu_utilization_percent":get("gpu_utilization_percent"),"gpu_memory_used_mb":get("gpu_memory_used_mb"),
-                "gpu_memory_total_mb":get("gpu_memory_total_mb"),"disk_read_mb_s":get("disk_read_mb_s"),
-                "disk_write_mb_s":get("disk_write_mb_s"),"disk_queue_length":get("disk_queue_length"),
-                "disk_latency_ms":get("disk_latency_ms"),"network_rx_mb_s":get("network_rx_mb_s"),
-                "network_tx_mb_s":get("network_tx_mb_s"),"network_utilization_percent":get("network_utilization_percent"),
-                "process_cpu_percent":get("process_cpu_percent"),"process_memory_mb":get("process_memory_mb"),
-                "agent_running":get("agent_running"),"agent_queued":get("agent_queued"),"llm_in_flight":get("llm_in_flight"),
-                "llm_queue_depth":get("llm_queue_depth"),"llm_queue_wait_ms":get("llm_queue_wait_ms"),
-                "llm_lease_duration_ms":get("llm_lease_duration_ms"),"llm_request_latency_ms":get("llm_request_latency_ms"),
-                "llm_ttft_ms":get("llm_ttft_ms"),"llm_inference_latency_ms":get("llm_inference_latency_ms"),
-                "llm_tokens_per_second":get("llm_tokens_per_second"),"agent_attribution":get("agent_attribution"),
-                "diagnosis":get("diagnosis")})
-        }).collect();
-        return Ok(Json(json!({"project_id":project_id,"samples":samples,"storage":"postgresql"})));
-    }
-    let rows = sqlx::query(
-        "SELECT * FROM (
-            SELECT * FROM engineering_resource_samples
-            WHERE project_id=?
-            ORDER BY observed_at_unix DESC,id DESC
-            LIMIT 300
-         ) ORDER BY observed_at_unix ASC,id ASC",
-    )
-    .bind(project_id.clone())
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let samples = rows.into_iter().map(|row| {
-        let raw: String = row.try_get("diagnosis_json").unwrap_or_else(|_| "{}".into());
-        let diagnosis = serde_json::from_str::<Value>(&raw)
-            .unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?
+        .agent;
+    let rows=sqlx::query(
+        "SELECT id,observed_at_unix,cpu_percent,memory_percent,free_memory_mb,
+                gpu_memory_percent,active_jobs,metrics_json,source
+         FROM agent.engineering_resource_samples
+         WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 300",
+    ).bind(&project_id).fetch_all(pool).await
+      .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let samples:Vec<Value>=rows.into_iter().rev().map(|row|{
+        let metrics:Value=row.get("metrics_json");
+        let get=|key:&str|metrics.get(key).cloned().unwrap_or(Value::Null);
         json!({
             "id":row.get::<String,_>("id"),
             "observed_at_unix":row.get::<i64,_>("observed_at_unix"),
             "cpu_percent":row.get::<f64,_>("cpu_percent"),
             "memory_percent":row.get::<f64,_>("memory_percent"),
             "free_memory_mb":row.get::<i64,_>("free_memory_mb"),
-            "gpu_utilization_percent":row.try_get::<Option<f64>,_>("gpu_utilization_percent").unwrap_or(None),
             "gpu_memory_percent":row.get::<Option<f64>,_>("gpu_memory_percent"),
-            "gpu_memory_used_mb":row.try_get::<Option<i64>,_>("gpu_memory_used_mb").unwrap_or(None),
-            "gpu_memory_total_mb":row.try_get::<Option<i64>,_>("gpu_memory_total_mb").unwrap_or(None),
-            "disk_read_mb_s":row.try_get::<Option<f64>,_>("disk_read_mb_s").unwrap_or(None),
-            "disk_write_mb_s":row.try_get::<Option<f64>,_>("disk_write_mb_s").unwrap_or(None),
-            "disk_queue_length":row.try_get::<Option<f64>,_>("disk_queue_length").unwrap_or(None),
-            "disk_latency_ms":row.try_get::<Option<f64>,_>("disk_latency_ms").unwrap_or(None),
-            "network_rx_mb_s":row.try_get::<Option<f64>,_>("network_rx_mb_s").unwrap_or(None),
-            "network_tx_mb_s":row.try_get::<Option<f64>,_>("network_tx_mb_s").unwrap_or(None),
-            "network_utilization_percent":row.try_get::<Option<f64>,_>("network_utilization_percent").unwrap_or(None),
-            "process_cpu_percent":row.try_get::<Option<f64>,_>("process_cpu_percent").unwrap_or(None),
-            "process_memory_mb":row.try_get::<Option<i64>,_>("process_memory_mb").unwrap_or(None),
-            "agent_running":row.try_get::<Option<i64>,_>("agent_running").unwrap_or(None),
-            "agent_queued":row.try_get::<Option<i64>,_>("agent_queued").unwrap_or(None),
-            "llm_in_flight":row.try_get::<Option<i64>,_>("llm_in_flight").unwrap_or(None),
-            "llm_queue_depth":row.try_get::<Option<i64>,_>("llm_queue_depth").unwrap_or(None),
-            "llm_queue_wait_ms":row.try_get::<Option<f64>,_>("llm_queue_wait_ms").unwrap_or(None),
-            "llm_lease_duration_ms":row.try_get::<Option<f64>,_>("llm_lease_duration_ms").unwrap_or(None),
-            "llm_request_latency_ms":row.try_get::<Option<f64>,_>("llm_request_latency_ms").unwrap_or(None),
-            "llm_ttft_ms":row.try_get::<Option<f64>,_>("llm_ttft_ms").unwrap_or(None),
-            "llm_inference_latency_ms":row.try_get::<Option<f64>,_>("llm_inference_latency_ms").unwrap_or(None),
-            "llm_tokens_per_second":row.try_get::<Option<f64>,_>("llm_tokens_per_second").unwrap_or(None),
-            "agent_attribution":row.try_get::<Option<String>,_>("agent_attribution_json").unwrap_or(None)
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
             "active_jobs":row.get::<i64,_>("active_jobs"),
             "source":row.get::<String,_>("source"),
-            "diagnosis":diagnosis
+            "gpu_utilization_percent":get("gpu_utilization_percent"),
+            "gpu_memory_used_mb":get("gpu_memory_used_mb"),
+            "gpu_memory_total_mb":get("gpu_memory_total_mb"),
+            "disk_read_mb_s":get("disk_read_mb_s"),
+            "disk_write_mb_s":get("disk_write_mb_s"),
+            "disk_queue_length":get("disk_queue_length"),
+            "disk_latency_ms":get("disk_latency_ms"),
+            "network_rx_mb_s":get("network_rx_mb_s"),
+            "network_tx_mb_s":get("network_tx_mb_s"),
+            "network_utilization_percent":get("network_utilization_percent"),
+            "process_cpu_percent":get("process_cpu_percent"),
+            "process_memory_mb":get("process_memory_mb"),
+            "agent_running":get("agent_running"),
+            "agent_queued":get("agent_queued"),
+            "llm_in_flight":get("llm_in_flight"),
+            "llm_queue_depth":get("llm_queue_depth"),
+            "llm_queue_wait_ms":get("llm_queue_wait_ms"),
+            "llm_lease_duration_ms":get("llm_lease_duration_ms"),
+            "llm_request_latency_ms":get("llm_request_latency_ms"),
+            "llm_ttft_ms":get("llm_ttft_ms"),
+            "llm_inference_latency_ms":get("llm_inference_latency_ms"),
+            "llm_tokens_per_second":get("llm_tokens_per_second"),
+            "agent_attribution":get("agent_attribution"),
+            "diagnosis":get("diagnosis")
         })
-    }).collect::<Vec<_>>();
-    Ok(Json(json!({
-        "project_id":project_id,
-        "sample_count":samples.len(),
-        "limit":300,
-        "samples":samples,
-        "retention":{"max_age_days":7,"max_samples_per_project":1000}
-    })))
-}
-
-pub(crate) struct LlmRuntimeMetricsInput {
-    pub(crate) project_id: String,
-    pub(crate) model_id: Option<String>,
-    pub(crate) request_latency_ms: Option<f64>,
-    pub(crate) inference_latency_ms: Option<f64>,
-    pub(crate) ttft_ms: Option<f64>,
-    pub(crate) tokens_per_second: Option<f64>,
-    pub(crate) completion_tokens: Option<i64>,
-    pub(crate) queue_wait_ms: Option<f64>,
-    pub(crate) agent_role: Option<String>,
-    pub(crate) task_id: Option<String>,
-    pub(crate) dispatch_id: Option<String>,
+    }).collect();
+    Ok(Json(json!({"project_id":project_id,"samples":samples,"storage":"postgresql"})))
 }
 
 pub async fn record_llm_runtime_metrics_queued(
