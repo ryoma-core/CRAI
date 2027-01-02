@@ -1057,70 +1057,47 @@ pub async fn memory_hierarchy(
     })))
 }
 
-pub async fn get_profile(State(state):State<Arc<AppState>>) -> ApiResult {
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let row:Option<(Value,Value,Value,Value,String)>=if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
-        sqlx::query("SELECT personality_json,philosophy_json,communication_json,boundaries_json,updated_at::text AS updated_at FROM agent.cognitive_profiles WHERE id='default'")
-            .fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .map(|r|(r.get("personality_json"),r.get("philosophy_json"),r.get("communication_json"),r.get("boundaries_json"),r.get("updated_at")))
-    }else{
-        sqlx::query("SELECT personality_json,philosophy_json,communication_json,boundaries_json,updated_at FROM cognitive_profiles WHERE id='default'")
-            .fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .map(|r|(serde_json::from_str(&r.get::<String,_>("personality_json")).unwrap_or_else(|_|json!({})),
-                    serde_json::from_str(&r.get::<String,_>("philosophy_json")).unwrap_or_else(|_|json!({})),
-                    serde_json::from_str(&r.get::<String,_>("communication_json")).unwrap_or_else(|_|json!({})),
-                    serde_json::from_str(&r.get::<String,_>("boundaries_json")).unwrap_or_else(|_|json!({})),
-                    r.get("updated_at")))
+pub async fn get_profile(State(state):State<Arc<AppState>>)->ApiResult{
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
+    let row=sqlx::query(
+        "SELECT personality_json,philosophy_json,communication_json,boundaries_json,
+                updated_at::text AS updated_at
+         FROM agent.cognitive_profiles WHERE id='default'"
+    ).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let Some(row)=row else{
+        return Ok(Json(json!({"profile":{"personality":{},"philosophy":{},
+            "communication":{},"boundaries":{}},"configured":false})));
     };
-    let Some((personality,philosophy,communication,boundaries,updated_at))=row else {
-        return Ok(Json(json!({"profile":{"personality":{},"philosophy":{},"communication":{},"boundaries":{}},"configured":false})));
-    };
-    Ok(Json(json!({"profile":{"personality":personality,"philosophy":philosophy,"communication":communication,"boundaries":boundaries},"configured":true,"updated_at":updated_at,"storage":if postgres_enabled {"postgresql"} else {"sqlite"}})))
+    Ok(Json(json!({"profile":{
+        "personality":row.get::<Value,_>("personality_json"),
+        "philosophy":row.get::<Value,_>("philosophy_json"),
+        "communication":row.get::<Value,_>("communication_json"),
+        "boundaries":row.get::<Value,_>("boundaries_json")
+    },"configured":true,"updated_at":row.get::<String,_>("updated_at"),"storage":"postgresql"})))
 }
 
 pub async fn update_profile(
-    State(state): State<Arc<AppState>>,
-    Json(p): Json<UpdateProfile>,
-) -> ApiResult {
-    for value in [
-        &p.personality,
-        &p.philosophy,
-        &p.communication,
-        &p.boundaries,
-    ] {
-        if !value.is_object() || value.to_string().len() > 8192 {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Each profile section must be an object no larger than 8 KiB",
-            ));
+    State(state):State<Arc<AppState>>,
+    Json(p):Json<UpdateProfile>,
+)->ApiResult{
+    for value in [&p.personality,&p.philosophy,&p.communication,&p.boundaries] {
+        if !value.is_object()||value.to_string().len()>8192 {
+            return Err(err(StatusCode::BAD_REQUEST,"Each profile section must be an object no larger than 8 KiB"));
         }
     }
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
-        sqlx::query("INSERT INTO agent.cognitive_profiles(id,personality_json,philosophy_json,communication_json,boundaries_json) VALUES('default',$1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET personality_json=EXCLUDED.personality_json,philosophy_json=EXCLUDED.philosophy_json,communication_json=EXCLUDED.communication_json,boundaries_json=EXCLUDED.boundaries_json,updated_at=now()")
-            .bind(&p.personality).bind(&p.philosophy).bind(&p.communication).bind(&p.boundaries)
-            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"saved":true,"configured":true,"storage":"postgresql"})));
-    }
-    let write_result = state.agent_writer.execute(
-        "cognitive-profile-update",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO cognitive_profiles(id,personality_json,philosophy_json,communication_json,boundaries_json) VALUES ('default',?,?,?,?) ON CONFLICT(id) DO UPDATE SET personality_json=excluded.personality_json,philosophy_json=excluded.philosophy_json,communication_json=excluded.communication_json,boundaries_json=excluded.boundaries_json,updated_at=CURRENT_TIMESTAMP",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(p.personality.to_string()),
-                crate::sqlite_writer::SqliteValue::Text(p.philosophy.to_string()),
-                crate::sqlite_writer::SqliteValue::Text(p.communication.to_string()),
-                crate::sqlite_writer::SqliteValue::Text(p.boundaries.to_string()),
-            ],
-        )],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({
-        "saved":true,
-        "configured":true,
-        "write_request_id":write_result.request_id
-    })))
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
+    sqlx::query(
+        "INSERT INTO agent.cognitive_profiles
+         (id,personality_json,philosophy_json,communication_json,boundaries_json)
+         VALUES('default',$1,$2,$3,$4)
+         ON CONFLICT(id) DO UPDATE SET personality_json=EXCLUDED.personality_json,
+         philosophy_json=EXCLUDED.philosophy_json,communication_json=EXCLUDED.communication_json,
+         boundaries_json=EXCLUDED.boundaries_json,updated_at=now()"
+    ).bind(&p.personality).bind(&p.philosophy).bind(&p.communication).bind(&p.boundaries)
+      .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"saved":true,"configured":true,"storage":"postgresql"})))
 }
 
 #[derive(Deserialize)]
@@ -1135,77 +1112,37 @@ pub struct CreateExperience {
 }
 
 pub async fn create_experience(
-    State(state): State<Arc<AppState>>,
-    Json(p): Json<CreateExperience>,
-) -> ApiResult {
-    let category = p.category.trim();
-    let situation = p.situation.trim();
-    let decision = p.decision.trim();
-    let rationale = p.rationale.as_deref().unwrap_or("").trim();
-    let outcome = p.outcome.as_deref().unwrap_or("").trim();
-    if category.is_empty()
-        || category.len() > 64
-        || situation.is_empty()
-        || situation.len() > 4096
-        || decision.is_empty()
-        || decision.len() > 4096
-        || rationale.len() > 4096
-        || outcome.len() > 4096
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Experience fields exceed their bounds",
-        ));
+    State(state):State<Arc<AppState>>,
+    Json(p):Json<CreateExperience>,
+)->ApiResult{
+    let category=p.category.trim();
+    let situation=p.situation.trim();
+    let decision=p.decision.trim();
+    let rationale=p.rationale.as_deref().unwrap_or("").trim();
+    let outcome=p.outcome.as_deref().unwrap_or("").trim();
+    if category.is_empty()||category.len()>64||situation.is_empty()||situation.len()>4096
+        ||decision.is_empty()||decision.len()>4096||rationale.len()>4096||outcome.len()>4096 {
+        return Err(err(StatusCode::BAD_REQUEST,"Experience fields exceed their bounds"));
     }
-    let confidence = p.confidence.unwrap_or(0.5);
-    if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "confidence must be between 0 and 1",
-        ));
+    let confidence=p.confidence.unwrap_or(0.5);
+    if !confidence.is_finite()||!(0.0..=1.0).contains(&confidence) {
+        return Err(err(StatusCode::BAD_REQUEST,"confidence must be between 0 and 1"));
     }
-    let tags = p.tags.unwrap_or_default();
-    if tags.len() > 32
-        || tags
-            .iter()
-            .any(|tag| tag.trim().is_empty() || tag.len() > 64)
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "tags must contain at most 32 bounded non-empty values",
-        ));
+    let tags=p.tags.unwrap_or_default();
+    if tags.len()>32||tags.iter().any(|tag|tag.trim().is_empty()||tag.len()>64) {
+        return Err(err(StatusCode::BAD_REQUEST,"tags must contain at most 32 bounded non-empty values"));
     }
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
     let id=Uuid::new_v4().to_string();
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
-        sqlx::query("INSERT INTO agent.cognitive_experiences(id,category,situation,decision,rationale,outcome,tags_json,confidence) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(&id).bind(category).bind(situation).bind(decision).bind(rationale).bind(outcome).bind(json!(tags)).bind(confidence)
-            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"id":id,"saved":true,"confidence":confidence,"storage":"postgresql"})));
-    }
-    let write_result = state.agent_writer.execute(
-        "cognitive-experience-create",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO cognitive_experiences(id,category,situation,decision,rationale,outcome,tags_json,confidence) VALUES(?,?,?,?,?,?,?,?)",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(category.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(situation.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(decision.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(rationale.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(outcome.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(json!(tags).to_string()),
-                crate::sqlite_writer::SqliteValue::Real(confidence),
-            ],
-        )],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({
-        "id":id,
-        "saved":true,
-        "confidence":confidence,
-        "write_request_id":write_result.request_id
-    })))
+    sqlx::query(
+        "INSERT INTO agent.cognitive_experiences
+         (id,category,situation,decision,rationale,outcome,tags_json,confidence)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)"
+    ).bind(&id).bind(category).bind(situation).bind(decision).bind(rationale)
+      .bind(outcome).bind(json!(tags)).bind(confidence).execute(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id,"saved":true,"confidence":confidence,"storage":"postgresql"})))
 }
 
 #[derive(Deserialize)]
