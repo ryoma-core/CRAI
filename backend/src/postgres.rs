@@ -1,6 +1,13 @@
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::{env, time::Duration};
 
+fn postgres_unix_timestamp() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
 /// Separate pools isolate bounded contexts while sharing one local PostgreSQL
 /// database/cluster. Domain SQL must use schema-qualified table names.
 #[derive(Clone)]
@@ -8477,7 +8484,7 @@ pub struct PgMessage {
     pub role: String,
     pub content: String,
     pub evidence_envelope_json: Option<serde_json::Value>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: String,
 }
 
 /// PostgreSQL attachment metadata. File bytes remain in the configured
@@ -8661,7 +8668,7 @@ pub async fn pg_set_conversation_archived(
             event_type,
             &payload,
             &event_id,
-            chrono::Utc::now().timestamp(),
+            postgres_unix_timestamp(),
         )
         .await?;
     }
@@ -8692,7 +8699,7 @@ pub async fn pg_list_messages(
 ) -> Result<Vec<PgMessage>, sqlx::Error> {
     use sqlx::Row;
     let rows = sqlx::query(
-        r#"SELECT id,conversation_id,role,content,evidence_envelope_json,created_at
+        r#"SELECT id,conversation_id,role,content,evidence_envelope_json,created_at::TEXT AS created_at
            FROM user_domain.messages WHERE conversation_id=$1
            ORDER BY sequence_no,id LIMIT $2"#,
     )
@@ -10494,7 +10501,7 @@ pub async fn pg_save_conversation_with_evidence(
         "user.conversation.saved",
         &payload,
         &event_id,
-        chrono::Utc::now().timestamp(),
+        postgres_unix_timestamp(),
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -10563,7 +10570,7 @@ pub async fn pg_delete_personal_conversation(pool: &PgPool, id: &str) -> Result<
             "user.conversation.deleted",
             &payload,
             &event_id,
-            chrono::Utc::now().timestamp(),
+            postgres_unix_timestamp(),
         )
         .await?;
     }
@@ -10595,7 +10602,7 @@ pub async fn pg_delete_personal_archive(pool: &PgPool, id: &str) -> Result<bool,
             "user.conversation.archive_deleted",
             &payload,
             &event_id,
-            chrono::Utc::now().timestamp(),
+            postgres_unix_timestamp(),
         )
         .await?;
     }
@@ -10605,7 +10612,7 @@ pub async fn pg_delete_personal_archive(pool: &PgPool, id: &str) -> Result<bool,
 pub async fn pg_get_message(pool: &PgPool, id: &str) -> Result<Option<PgMessage>, sqlx::Error> {
     use sqlx::Row;
     let row = sqlx::query(
-        r#"SELECT id,conversation_id,role,content,evidence_envelope_json
+        r#"SELECT id,conversation_id,role,content,evidence_envelope_json,created_at::TEXT AS created_at
            FROM user_domain.messages WHERE id=$1"#,
     )
     .bind(id)
@@ -10618,6 +10625,7 @@ pub async fn pg_get_message(pool: &PgPool, id: &str) -> Result<Option<PgMessage>
             role: row.try_get("role")?,
             content: row.try_get("content")?,
             evidence_envelope_json: row.try_get("evidence_envelope_json")?,
+            created_at: row.try_get("created_at")?,
         })
     })
     .transpose()
