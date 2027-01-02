@@ -2063,6 +2063,28 @@ pub async fn record_llm_runtime_metrics_queued(
     Ok(())
 }
 
+pub async fn record_llm_runtime_metrics_postgres(
+    pool:&PgPool,input:LlmRuntimeMetricsInput
+)->Result<(),String>{
+    let metrics=[input.request_latency_ms,input.inference_latency_ms,input.ttft_ms,input.tokens_per_second,input.queue_wait_ms];
+    if metrics.into_iter().flatten().any(|value|!value.is_finite()||value<0.0)||input.completion_tokens.is_some_and(|value|value<0){
+        return Err("Invalid LLM runtime telemetry".into());
+    }
+    let now=now_unix();let id=Uuid::new_v4().to_string();
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    sqlx::query("INSERT INTO agent.engineering_llm_request_metrics(id,project_id,model_id,request_latency_ms,inference_latency_ms,ttft_ms,tokens_per_second,completion_tokens,queue_wait_ms,agent_role,task_id,dispatch_id,observed_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
+        .bind(id).bind(&input.project_id).bind(input.model_id.map(|v|v.chars().take(128).collect::<String>()))
+        .bind(input.request_latency_ms).bind(input.inference_latency_ms).bind(input.ttft_ms).bind(input.tokens_per_second)
+        .bind(input.completion_tokens).bind(input.queue_wait_ms).bind(input.agent_role.map(|v|v.chars().take(64).collect::<String>()))
+        .bind(input.task_id.map(|v|v.chars().take(128).collect::<String>()))
+        .bind(input.dispatch_id.map(|v|v.chars().take(128).collect::<String>())).bind(now)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("DELETE FROM agent.engineering_llm_request_metrics WHERE project_id=$1 AND (observed_at_unix<$2 OR id NOT IN(SELECT id FROM agent.engineering_llm_request_metrics WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1000))")
+        .bind(&input.project_id).bind(now.saturating_sub(7*24*60*60)).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)] // Test helper mirrors the LLM telemetry record fields.
 pub async fn record_llm_runtime_metrics(
