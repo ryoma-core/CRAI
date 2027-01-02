@@ -629,8 +629,14 @@ impl WorkspaceManager {
         limit: usize,
     ) -> Result<Vec<Value>, String> {
         let started = std::time::Instant::now();
-        if !self.is_enabled() || query.trim().is_empty() {
+        if query.trim().is_empty() {
             return Ok(Vec::new());
+        }
+        if !self.is_enabled() {
+            return Err("Elasticsearch is required for Agent workspace context but is disabled".into());
+        }
+        if execution_id.trim().is_empty() {
+            return Err("Agent workspace context requires an execution identity".into());
         }
         if query.len() > MAX_QUERY_BYTES {
             return Err(format!(
@@ -1958,9 +1964,10 @@ impl WorkspaceManager {
                 "Workspace context query exceeds {MAX_QUERY_BYTES} bytes"
             ));
         }
-        let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
-            return Ok(Vec::new());
-        };
+        let workspace_id = self
+            .find_workspace_id(execution_id)
+            .await?
+            .ok_or_else(|| format!("Active Elasticsearch workspace is missing for Agent execution {execution_id}"))?;
         let indices = [
             WorkspaceIndex::Documents,
             WorkspaceIndex::Evidence,
