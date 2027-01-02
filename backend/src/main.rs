@@ -2352,11 +2352,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         disk_io_pressure: disk_io.clone(),
     });
 
-    spawn_knowledge_refresh_scheduler(state.clone());
-    spawn_agent_outbox_consumer(state.clone());
-    spawn_knowledge_outbox_consumer(state.clone());
-    spawn_asset_outbox_consumer(state.clone());
-    spawn_evidence_outbox_consumer(state.clone());
+    let outbox_pools = state
+        .postgres
+        .as_ref()
+        .expect("PostgreSQL pools are required before background workers start");
+    spawn_domain_outbox_confirmation_worker(
+        outbox_pools.agent.clone(),
+        "agent",
+        "crai-postgres-agent-event-confirm-v1",
+    );
+    spawn_domain_outbox_confirmation_worker(
+        outbox_pools.knowledge.clone(),
+        "knowledge",
+        "crai-postgres-knowledge-confirm-v1",
+    );
+    spawn_domain_outbox_confirmation_worker(
+        outbox_pools.asset.clone(),
+        "asset",
+        "crai-postgres-asset-event-confirm-v1",
+    );
+    spawn_domain_outbox_confirmation_worker(
+        outbox_pools.evidence.clone(),
+        "evidence",
+        "crai-postgres-evidence-event-confirm-v1",
+    );
     spawn_agent_workspace_recovery_worker(state.clone());
     let user_postgres_pool = state
         .postgres
@@ -9280,6 +9299,117 @@ mod parent_execution_id_input_tests {
         assert_eq!(payload["messages"][0]["content"], "hello");
         assert_eq!(payload["stream"], true);
     }
+}
+
+
+/// PostgreSQL-owned domain events require a durable confirmation consumer.
+/// Event bodies stay in PostgreSQL; this worker verifies the claimed immutable
+/// payload and records an idempotent delivery receipt. It never mirrors payloads
+/// into Elasticsearch.
+fn spawn_domain_outbox_confirmation_worker(
+    pool: sqlx::PgPool,
+    domain: &'static str,
+    consumer: &'static str,
+) {
+    tokio::spawn(async move {
+        use sha2::Digest;
+        let worker = format!("crai-backend-{domain}-{}", uuid::Uuid::new_v4());
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(750));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            match crate::postgres::pg_dead_letter_exhausted_domain_outbox(&pool, 100).await {
+                Ok(_) => {}
+                Err(error) => eprintln!("CRAI {domain} Outbox dead-letter sweep failed: {error}"),
+            }
+            let events = match crate::postgres::pg_claim_domain_outbox(
+                &pool,
+                domain,
+                &worker,
+                32,
+                60,
+            )
+            .await
+            {
+                Ok(events) => events,
+                Err(error) => {
+                    eprintln!("CRAI {domain} Outbox claim failed: {error}");
+                    continue;
+                }
+            };
+            for event in events {
+                let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default();
+                let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
+                let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or_default();
+                let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+                if event_id.is_empty() || event_type.is_empty() || generation < 1 {
+                    if !event_id.is_empty() && generation > 0 {
+                        let _ = crate::postgres::pg_nack_domain_outbox(
+                            &pool,
+                            event_id,
+                            &worker,
+                            generation,
+                            "Claimed Outbox event is missing immutable identity fields",
+                        )
+                        .await;
+                    }
+                    continue;
+                }
+                let verified = crate::postgres::pg_verify_domain_outbox_event(
+                    &pool,
+                    event_id,
+                    domain,
+                    event_type,
+                    &payload,
+                )
+                .await;
+                let Ok(true) = verified else {
+                    let reason = match verified {
+                        Ok(false) => "Claimed Outbox payload no longer matches its durable event".to_owned(),
+                        Err(error) => format!("Outbox payload verification failed: {error}"),
+                        Ok(true) => unreachable!(),
+                    };
+                    let _ = crate::postgres::pg_nack_domain_outbox(
+                        &pool,
+                        event_id,
+                        &worker,
+                        generation,
+                        &reason,
+                    )
+                    .await;
+                    continue;
+                };
+                let digest = hex::encode(sha2::Sha256::digest(
+                    serde_json::to_vec(&payload).unwrap_or_default(),
+                ));
+                match crate::postgres::pg_ack_domain_outbox(
+                    &pool,
+                    event_id,
+                    &worker,
+                    generation,
+                    consumer,
+                    Some(&digest),
+                )
+                .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => eprintln!(
+                        "CRAI {domain} Outbox acknowledgement rejected by lease/consumer fence: {event_id}"
+                    ),
+                    Err(error) => {
+                        let _ = crate::postgres::pg_nack_domain_outbox(
+                            &pool,
+                            event_id,
+                            &worker,
+                            generation,
+                            &format!("Outbox acknowledgement failed: {error}"),
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+    });
 }
 
 fn spawn_agent_workspace_recovery_worker(state: Arc<AppState>) {
