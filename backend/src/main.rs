@@ -8959,7 +8959,6 @@ async fn enforce_answer_gate(
                         }
                     }
                 }
-            }
             response["crai_knowledge_gap"] = gap;
         }
         let blocked_message = "근거 검증을 통과하지 못해 답변을 보류했습니다. 독립 Reviewer가 핵심 주장을 근거로 확인하지 못했거나, 모순 또는 근거 부족을 발견했습니다.";
