@@ -2646,6 +2646,14 @@ pub async fn pg_create_or_retry_asset_promotion(
         return Err("Invalid Asset promotion request".into());
     }
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let parent_locked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.asset_jobs WHERE id=$1 AND asset_project_id=$2)"
+    ).bind(job_id).bind(asset_project_id).fetch_one(&mut *tx).await
+      .map_err(|error| format!("ASSET_PROMOTION_JOB_LOOKUP_FAILED: {error}"))?;
+    if !parent_locked { return Err("ASSET_PROMOTION_JOB_NOT_FOUND".into()); }
+    sqlx::query("SELECT id FROM agent.asset_jobs WHERE id=$1 AND asset_project_id=$2 FOR UPDATE")
+        .bind(job_id).bind(asset_project_id).fetch_optional(&mut *tx).await
+        .map_err(|error| format!("ASSET_PROMOTION_JOB_LOCK_FAILED: {error}"))?;
     let existing = sqlx::query(
         "SELECT id,status,sha256,destination_relative_path FROM agent.asset_promotions
          WHERE job_id=$1 AND game_project_id=$2 FOR UPDATE"
