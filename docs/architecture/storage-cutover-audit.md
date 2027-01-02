@@ -174,6 +174,7 @@ This is a bounded Chat and worker cutover, not a claim that every User/Evidence 
 - The persistent DAG worker scans enabled schedulers from PostgreSQL, performs stale Agent Run recovery through pg_recover_stale_agent_runs, dispatches ready tasks through the PostgreSQL claim path, and claims failed dispatches for checkpointed resume using a fresh fenced lease.
 - Dispatch heartbeat renewal, initial dispatch failure, and recovery failure are PostgreSQL operations guarded by lease owner and epoch.
 - Agent Run role-state persistence now writes PostgreSQL for both task-scoped fenced role checkpoints and non-task role states; the runtime feature-flagged SQLite fallback was removed from these write paths.
+- Agent Run creation (including atomic Dispatch-to-Run linking and start Outbox event), execution-span linking, and finalization (including Dispatch fencing, Task status update, finalized Outbox, and project audit) now use PostgreSQL without runtime SQLite fallback.
 - Migration 0080_agent_dag_domain_write_guards.sql guards the core DAG task/dispatch/role-state tables. Migration 0081_project_dag_scheduler.sql adds the PostgreSQL scheduler table and its write/TRUNCATE guards. Required PostgreSQL migration version is 81.
 - Agent Outbox payload validation recognizes the new DAG dispatch and scheduler lifecycle event types.
 
