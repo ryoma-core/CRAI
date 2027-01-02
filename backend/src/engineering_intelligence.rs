@@ -2809,8 +2809,8 @@ pub async fn attach_manual_acceptance_evidence(
         sqlx::query("UPDATE agent.acceptance_test_links SET status=$1,compiler_check_id=NULL,evidence_json=$2,updated_at_unix=$3 WHERE id=$4 AND project_id=$5 AND task_id=$6 AND test_kind='manual'")
             .bind(status).bind(&evidence).bind(now).bind(&link_id).bind(&project_id).bind(&task_id)
             .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        agent_control::record_event_in_transaction(&mut tx,&project_id,"acceptance.manual_evidence_attached",Some(&link_id),
-            json!({"task_id":task_id,"criterion_id":criterion_id,"passed":p.passed,"operator":"control_operator","evidence_reference":p.evidence_reference.trim()}))
+        crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"acceptance.manual_evidence_attached",Some(&link_id),"control_operator",
+            json!({"task_id":task_id,"criterion_id":criterion_id,"passed":p.passed,"operator":"control_operator","evidence_reference":p.evidence_reference.trim()}),now)
             .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"link_id":link_id,"status":status,"evidence":evidence,"attestation_required_control_token":true,"storage":"postgresql"})));
