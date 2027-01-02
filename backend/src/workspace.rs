@@ -2555,74 +2555,48 @@ pub struct RecoverPatchLockRequest {
 }
 
 pub async fn inspect_patch_recovery(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let rows = sqlx::query(
-        "SELECT l.proposal_id, l.operation, l.created_at, p.path, p.status,
-                p.expected_sha256, p.proposed_sha256, pr.root_path
-         FROM project_patch_locks l
-         JOIN project_patch_proposals p ON p.id = l.proposal_id AND p.project_id = l.project_id
-         JOIN projects pr ON pr.id = l.project_id
-         WHERE l.project_id = ? ORDER BY l.created_at",
-    )
-    .bind(&project_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let mut items = Vec::new();
-    for row in rows {
-        let patch_id: String = row.get("proposal_id");
-        let path: String = row.get("path");
-        let root: Option<String> = row.get("root_path");
-        let expected: String = row.get("expected_sha256");
-        let proposed: String = row.get("proposed_sha256");
-        let status: String = row.get("status");
-        let created_at: String = row.get("created_at");
-        let operation: String = row.get("operation");
-        let file_state = if let Some(root) = root {
-            match project_patch_file(&root, &path).await {
-                Ok(file) => match tokio::fs::read(file).await {
-                    Ok(bytes) => {
-                        let hash = patch_engine::sha256_hex(&bytes);
-                        if hash == expected {
-                            "original"
-                        } else if hash == proposed {
-                            "proposed"
-                        } else {
-                            "diverged"
-                        }
-                    }
-                    Err(_) => "unreadable",
+    State(state):State<Arc<AppState>>,
+    Path(project_id):Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?;
+    let rows=sqlx::query(
+        "SELECT l.proposal_id,l.operation,l.created_at,p.path,p.status,
+                p.expected_sha256,p.proposed_sha256,pr.root_path
+         FROM agent.project_patch_locks l
+         JOIN agent.project_patch_proposals p ON p.id=l.proposal_id AND p.project_id=l.project_id
+         JOIN agent.projects pr ON pr.id=l.project_id
+         WHERE l.project_id=$1 ORDER BY l.created_at,l.proposal_id"
+    ).bind(&project_id).fetch_all(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let mut items=Vec::new();
+    for row in rows{
+        let patch_id:String=row.get("proposal_id");
+        let path:String=row.get("path");
+        let root:Option<String>=row.get("root_path");
+        let expected:String=row.get("expected_sha256");
+        let proposed:String=row.get("proposed_sha256");
+        let status:String=row.get("status");
+        let created_at:chrono::DateTime<chrono::Utc>=row.get("created_at");
+        let operation:String=row.get("operation");
+        let file_state=if let Some(root)=root{
+            match project_patch_file(&root,&path).await{
+                Ok(file)=>match tokio::fs::read(file).await{
+                    Ok(bytes)=>{
+                        let hash=patch_engine::sha256_hex(&bytes);
+                        if hash==expected{"original"}else if hash==proposed{"proposed"}else{"diverged"}
+                    },
+                    Err(_)=>"unreadable"
                 },
-                Err(_) => "unavailable",
+                Err(_)=>"unavailable"
             }
-        } else {
-            "project_disconnected"
-        };
-        items.push(json!({
-            "patch_id":patch_id,"operation":operation,"created_at":created_at,
-            "proposal_status":status,"file_state":file_state,
-            "recovery_action_required":true
-        }));
+        }else{"project_disconnected"};
+        items.push(json!({"patch_id":patch_id,"operation":operation,"created_at":created_at.to_rfc3339(),
+            "proposal_status":status,"file_state":file_state,"recovery_action_required":true}));
     }
-    Ok(Json(
-        json!({"project_id":project_id,"active_or_stale_locks":items,
-        "note":"Inspection is read-only. A lock is never cleared automatically."}),
-    ))
+    Ok(Json(json!({"project_id":project_id,"active_or_stale_locks":items,
+        "note":"Inspection is read-only. A lock is never cleared automatically.","storage":"postgresql"})))
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RecoverPatchLockCommand {
-    pub project_id: String,
-    pub patch_id: String,
-    pub outcome: String,
-    pub actual_hash: String,
-    pub proposed_hash: String,
-    pub path: String,
-}
-
 pub async fn recover_patch_lock_in_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: &RecoverPatchLockCommand,
@@ -2674,308 +2648,70 @@ pub async fn recover_patch_lock_in_transaction(
 }
 
 pub async fn recover_patch_lock(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, patch_id)): Path<(String, String)>,
-    Json(payload): Json<RecoverPatchLockRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !payload.confirm_process_stopped {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Explicit confirmation that the lock owner has stopped is required",
-        ));
+    State(state):State<Arc<AppState>>,
+    Path((project_id,patch_id)):Path<(String,String)>,
+    Json(payload):Json<RecoverPatchLockRequest>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    if !payload.confirm_process_stopped{
+        return Err(api_error(StatusCode::BAD_REQUEST,"Explicit confirmation that the lock owner has stopped is required"));
     }
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let row = if let Some(pools)=state.postgres.as_ref() {
-        sqlx::query(
-            "SELECT l.created_at,p.path,p.status,p.expected_sha256,p.proposed_sha256,
-                    p.original_content,p.proposed_content,pr.root_path,
-                    (l.created_at < now()-interval '5 minutes') AS stale
-             FROM agent.project_patch_locks l
-             JOIN agent.project_patch_proposals p ON p.id=l.proposal_id AND p.project_id=l.project_id
-             JOIN agent.projects pr ON pr.id=l.project_id
-             WHERE l.proposal_id=$1 AND l.project_id=$2"
-        ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    } else {
-        sqlx::query(
-            "SELECT l.created_at,p.path,p.status,p.expected_sha256,p.proposed_sha256,
-                    p.original_content,p.proposed_content,pr.root_path
-             FROM project_patch_locks l
-             JOIN project_patch_proposals p ON p.id=l.proposal_id AND p.project_id=l.project_id
-             JOIN projects pr ON pr.id=l.project_id
-             WHERE l.proposal_id=? AND l.project_id=?"
-        ).bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    }.ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch lock not found"))?;
-    let stale:bool=if state.postgres.is_some() {
-        row.get("stale")
-    } else {
-        let created_at:String=row.get("created_at");
-        sqlx::query_scalar("SELECT CASE WHEN ? < datetime('now','-5 minutes') THEN 1 ELSE 0 END")
-            .bind(created_at).fetch_one(&state.agent_db).await
-            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))? == 1
-    };
-    if !stale {
-        return Err(api_error(StatusCode::CONFLICT,
-            "Patch lock is newer than five minutes; recovery is refused"));
-    }
-    let root: Option<String> = row.get("root_path");
-    let root =
-        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is disconnected"))?;
-    let path: String = row.get("path");
-    let file = project_patch_file(&root, &path).await?;
-    let bytes = tokio::fs::read(&file)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let actual_hash = patch_engine::sha256_hex(&bytes);
-    let proposed: String = row.get("proposed_sha256");
-    let status: String = row.get("status");
-    let outcome = if status == "approved" && actual_hash == row.get::<String, _>("expected_sha256")
-    {
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?;
+    let row=sqlx::query(
+        "SELECT l.created_at,p.path,p.status,p.expected_sha256,p.proposed_sha256,
+                p.original_content,p.proposed_content,pr.root_path,
+                (l.created_at<now()-interval '5 minutes') AS stale
+         FROM agent.project_patch_locks l
+         JOIN agent.project_patch_proposals p ON p.id=l.proposal_id AND p.project_id=l.project_id
+         JOIN agent.projects pr ON pr.id=l.project_id
+         WHERE l.proposal_id=$1 AND l.project_id=$2"
+    ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch lock not found"))?;
+    let stale:bool=row.get("stale");
+    if !stale{return Err(api_error(StatusCode::CONFLICT,"Patch lock is newer than five minutes; recovery is refused"));}
+    let root:Option<String>=row.get("root_path");
+    let root=root.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is disconnected"))?;
+    let path:String=row.get("path");
+    let file=project_patch_file(&root,&path).await?;
+    let bytes=tokio::fs::read(&file).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let actual_hash=patch_engine::sha256_hex(&bytes);
+    let proposed:String=row.get("proposed_sha256");
+    let status:String=row.get("status");
+    let outcome=if status=="approved"&&actual_hash==row.get::<String,_>("expected_sha256"){
         "released_without_file_change"
-    } else if status == "approved" && actual_hash == proposed {
+    }else if status=="approved"&&actual_hash==proposed{
         "reconciled_applied"
-    } else if status != "approved" {
+    }else if status!="approved"{
         "released_terminal_proposal"
-    } else {
-        return Err(api_error(StatusCode::CONFLICT, "File content diverged from both stored original and proposed hashes; manual recovery required"));
+    }else{
+        return Err(api_error(StatusCode::CONFLICT,"File content diverged from both stored original and proposed hashes; manual recovery required"));
     };
-    let command = RecoverPatchLockCommand {
-        project_id,
-        patch_id,
-        outcome: outcome.to_owned(),
-        actual_hash,
-        proposed_hash: proposed,
-        path,
-    };
-    if let Some(pools)=state.postgres.as_ref() {
-        let mut tx=pools.agent.begin().await
-            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if outcome=="reconciled_applied" {
-            let updated=sqlx::query(
-                "UPDATE agent.project_patch_proposals SET status='applied',applied_sha256=$1,updated_at=now()
-                 WHERE id=$2 AND project_id=$3 AND status='approved' AND proposed_sha256=$4"
-            ).bind(&actual_hash).bind(&patch_id).bind(&project_id).bind(&proposed)
-             .execute(&mut *tx).await
-             .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            if updated.rows_affected()!=1 {
-                return Err(api_error(StatusCode::CONFLICT,"Proposal state changed during recovery"));
-            }
-        }
-        let deleted=sqlx::query(
-            "DELETE FROM agent.project_patch_locks WHERE proposal_id=$1 AND project_id=$2"
-        ).bind(&patch_id).bind(&project_id).execute(&mut *tx).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if deleted.rows_affected()!=1 {
-            return Err(api_error(StatusCode::CONFLICT,"Patch lock changed during recovery"));
-        }
-        crate::postgres_integrity::append_project_audit(
-            &mut *tx,&project_id,"patch_lock.recovered",Some(&patch_id),"local_user",
-            json!({"recovery":outcome,"file_sha256":actual_hash,"path":path}),
-            chrono::Utc::now().timestamp()
-        ).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({
-            "project_id":project_id,"patch_id":patch_id,"recovery":outcome,
-            "file_sha256":actual_hash,"status":"recovered","audit_recorded":true
-        })));
+    let now=chrono::Utc::now().timestamp();
+    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if outcome=="reconciled_applied"{
+        let updated=sqlx::query(
+            "UPDATE agent.project_patch_proposals SET status='applied',applied_sha256=$1,updated_at=now()
+             WHERE id=$2 AND project_id=$3 AND status='approved' AND proposed_sha256=$4"
+        ).bind(&actual_hash).bind(&patch_id).bind(&project_id).bind(&proposed)
+         .execute(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if updated.rows_affected()!=1{return Err(api_error(StatusCode::CONFLICT,"Proposal state changed during recovery"));}
     }
-    let task = workspace_writer_task("workspace.patch_lock.recover");
-    let ticket = state.agent_writer.submit_recover_patch_lock_task(&task, command)
-        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-
-    let result = ticket.wait().await.map_err(|error| {
-        if error.contains("PATCH_STATE_CONFLICT:") || error.contains("PATCH_LOCK_CONFLICT:") {
-            api_error(StatusCode::CONFLICT, error)
-        } else {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
-        }
-    })?;
-    Ok(Json(workspace_writer_result(result)?))
+    let deleted=sqlx::query("DELETE FROM agent.project_patch_locks WHERE proposal_id=$1 AND project_id=$2")
+        .bind(&patch_id).bind(&project_id).execute(&mut *tx).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if deleted.rows_affected()!=1{return Err(api_error(StatusCode::CONFLICT,"Patch lock changed during recovery"));}
+    let event_payload=json!({"recovery":outcome,"file_sha256":actual_hash,"path":path});
+    crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"patch_lock.recovered",Some(&patch_id),"local_user",event_payload.clone(),now)
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let event_id=Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_proposal",&patch_id,
+        "agent.patch_lock.recovered",&event_payload,&event_id,now)
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"project_id":project_id,"patch_id":patch_id,"recovery":outcome,
+        "file_sha256":actual_hash,"status":"recovered","audit_recorded":true,"storage":"postgresql"})))
 }
-
-#[derive(Clone, Deserialize, Serialize)]
-pub struct CreatePatchBatchItem {
-    pub path: String,
-    #[serde(default)]
-    pub expected_sha256: Option<String>,
-    #[serde(default)]
-    pub proposed_content: Option<String>,
-    #[serde(default)]
-    pub edits: Option<Vec<CreatePatchBatchEdit>>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreatePatchBatchEdit {
-    pub expected_text: String,
-    pub replacement: String,
-}
-
-fn apply_exact_text_edits(current: &str, edits: &[CreatePatchBatchEdit]) -> Result<String, String> {
-    if edits.is_empty() || edits.len() > 50 {
-        return Err("A text-edit patch requires 1-50 exact replacements".into());
-    }
-    let mut proposed = current.to_string();
-    for (index, edit) in edits.iter().enumerate() {
-        if edit.expected_text.is_empty()
-            || edit.expected_text.len() > 64 * 1024
-            || edit.replacement.len() > 64 * 1024
-        {
-            return Err(format!(
-                "Text edit {} has an empty or oversized match/replacement",
-                index + 1
-            ));
-        }
-        let Some(start) = proposed.find(&edit.expected_text) else {
-            return Err(format!(
-                "Text edit {} could not find its exact expected_text",
-                index + 1
-            ));
-        };
-        let next_character = proposed[start..]
-            .chars()
-            .next()
-            .map(char::len_utf8)
-            .unwrap_or(1);
-        if proposed[start + next_character..].contains(&edit.expected_text) {
-            return Err(format!(
-                "Text edit {} is ambiguous because expected_text occurs more than once",
-                index + 1
-            ));
-        }
-        proposed.replace_range(start..start + edit.expected_text.len(), &edit.replacement);
-        if proposed.len() > patch_engine::MAX_PATCH_BYTES {
-            return Err("Edited file exceeds the 1 MiB patch limit".into());
-        }
-    }
-    Ok(proposed)
-}
-
-fn rejected_patch_fingerprint_matches(
-    current: &[(String, String, String)],
-    rejected: &std::collections::BTreeSet<(String, String, String)>,
-) -> bool {
-    !current.is_empty() && current.iter().all(|entry| rejected.contains(entry))
-}
-
-fn patch_batch_idempotency_hash(
-    title: &str,
-    task_id: Option<&str>,
-    files: &[CreatePatchBatchItem],
-) -> Result<String, String> {
-    let canonical =
-        serde_json::to_vec(&(title, task_id, files)).map_err(|error| error.to_string())?;
-    Ok(patch_engine::sha256_hex(&canonical))
-}
-
-async fn existing_agent_patch_batch_response(
-    state: &AppState,
-    project_id: &str,
-    key: &str,
-    expected_hash: &str,
-) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
-    let (existing,existing_files)=if let Some(pools)=state.postgres.as_ref() {
-        let row=sqlx::query(
-            "SELECT id,task_id,title,status,file_count::bigint AS file_count,total_bytes,agent_action_hash,impact_analysis_json
-             FROM agent.project_patch_batches WHERE project_id=$1 AND agent_action_key=$2"
-        ).bind(project_id).bind(key).fetch_optional(&pools.agent).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let Some(row)=row else{return Ok(None)};
-        let id:String=row.get("id");
-        let files=sqlx::query(
-            "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.unified_diff,p.status
-             FROM agent.project_patch_batch_items i
-             JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
-             WHERE i.batch_id=$1 ORDER BY i.ordinal"
-        ).bind(&id).fetch_all(&pools.agent).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        (row,files)
-    } else {
-        let row=sqlx::query(
-            "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_hash,impact_analysis_json
-             FROM project_patch_batches WHERE project_id=? AND agent_action_key=?"
-        ).bind(project_id).bind(key).fetch_optional(&state.agent_db).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let Some(row)=row else{return Ok(None)};
-        let id:String=row.get("id");
-        let files=sqlx::query(
-            "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.unified_diff,p.status
-             FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id=i.proposal_id
-             WHERE i.batch_id=? ORDER BY i.ordinal"
-        ).bind(&id).fetch_all(&state.agent_db).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        (row,files)
-    };
-    let stored_hash:Option<String>=existing.get("agent_action_hash");
-    if stored_hash.as_deref()!=Some(expected_hash) {
-        return Err(api_error(StatusCode::CONFLICT,
-            "Agent action idempotency key was already used with a different patch payload"));
-    }
-    let id:String=existing.get("id");
-    let status:String=existing.get("status");
-    let files:Vec<Value>=existing_files.into_iter().map(|row|json!({
-        "patch_id":row.get::<String,_>("id"),
-        "path":row.get::<String,_>("path"),
-        "expected_sha256":row.get::<String,_>("expected_sha256"),
-        "proposed_sha256":row.get::<String,_>("proposed_sha256"),
-        "unified_diff":row.get::<String,_>("unified_diff"),
-        "status":row.get::<String,_>("status")
-    })).collect();
-    let impact=existing.try_get::<Value,_>("impact_analysis_json")
-        .or_else(|_|serde_json::from_str::<Value>(&existing.get::<String,_>("impact_analysis_json")))
-        .unwrap_or_else(|_|json!({}));
-    Ok(Some(json!({
-        "batch_id":id,"project_id":project_id,
-        "task_id":existing.get::<Option<String>,_>("task_id"),
-        "title":existing.get::<String,_>("title"),
-        "status":status,
-        "file_count":existing.get::<i64,_>("file_count"),
-        "total_bytes":existing.get::<i64,_>("total_bytes"),
-        "files":files,"impact_analysis":impact,
-        "audit_recorded":false,"approval_required":status=="proposed",
-        "awaiting_apply":status=="approved","applied":status=="applied",
-        "idempotent_replay":true
-    })))
-}
-
-#[derive(Deserialize)]
-pub struct CreatePatchBatch {
-    pub title: String,
-    pub task_id: Option<String>,
-    pub files: Vec<CreatePatchBatchItem>,
-    #[serde(default)]
-    pub agent_action_key: Option<String>,
-}
-
-/// Creates one review unit containing multiple file proposals. Proposal creation
-/// is transactional: either every file diff is persisted or none is.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PatchBatchProposalRecord {
-    pub id: String,
-    pub ordinal: usize,
-    pub path: String,
-    pub expected_sha256: String,
-    pub proposed_sha256: String,
-    pub original_content: String,
-    pub proposed_content: String,
-    pub unified_diff: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PatchBatchCreateCommand {
-    pub batch_id: String,
-    pub project_id: String,
-    pub task_id: Option<String>,
-    pub title: String,
-    pub file_count: usize,
-    pub total_bytes: usize,
-    pub agent_action_key: Option<String>,
-    pub idempotency_hash: Option<String>,
-    pub impact_analysis: Value,
-    pub proposals: Vec<PatchBatchProposalRecord>,
-}
-
 pub async fn create_patch_batch_postgres_in_transaction(
     connection: &mut sqlx::PgConnection,
     command: &PatchBatchCreateCommand,
