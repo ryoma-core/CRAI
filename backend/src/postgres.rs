@@ -1292,7 +1292,7 @@ pub async fn pg_finish_agent_execution_span(
              AND EXISTS(SELECT 1 FROM agent.agent_task_dispatches d
                WHERE d.id=s.dispatch_id AND d.lease_owner=s.lease_owner
                  AND d.lease_epoch=s.lease_epoch
-                 AND d.lease_expires_at_unix*1000 >= $8
+                 AND d.lease_expires_at_unix*1000 >= $5
                  AND d.status IN ('claimed','running','completed','failed','cancelled'))"#
     ).bind(span_id).bind(dispatch_id).bind(lease_owner).bind(lease_epoch)
       .bind(ended_at_unix_ms).bind(status).bind(failure_stage.map(|s|s.chars().take(128).collect::<String>()))
