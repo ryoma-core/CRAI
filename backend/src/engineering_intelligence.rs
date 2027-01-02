@@ -1856,93 +1856,78 @@ pub async fn get_resource_status(
 }
 
 pub async fn create_acceptance_link(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, task_id)): Path<(String, String)>,
-    Json(p): Json<AcceptanceLinkInput>,
-) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    if !bounded_text(&p.criterion_id, 128)
-        || !bounded_text(&p.criterion_text, 2048)
-        || !bounded_text(&p.test_ref, 512)
-        || !matches!(
-            p.test_kind.as_str(),
-            "cargo_test" | "compiler_check" | "integration_test" | "manual"
-        )
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Invalid acceptance criterion or test mapping",
-        ));
+    State(state):State<Arc<AppState>>,
+    Path((project_id,task_id)):Path<(String,String)>,
+    Json(p):Json<AcceptanceLinkInput>,
+)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if !bounded_text(&p.criterion_id,128)||!bounded_text(&p.criterion_text,2048)
+        ||!bounded_text(&p.test_ref,512)
+        ||!matches!(p.test_kind.as_str(),"cargo_test"|"compiler_check"|"integration_test"|"manual") {
+        return Err(err(StatusCode::BAD_REQUEST,"Invalid acceptance criterion or test mapping"));
     }
-    let required_test_ref = match p.test_kind.as_str() {
-        "compiler_check" => Some(p.test_ref.trim() == "cargo check --locked --message-format=json"),
-        "cargo_test" => {
-            Some(p.test_ref.trim() == "cargo test --locked --all-targets --no-fail-fast")
-        }
-        "integration_test" => Some(is_allowlisted_integration_test_ref(p.test_ref.trim())),
-        _ => None,
+    let valid=match p.test_kind.as_str(){
+        "compiler_check"=>p.test_ref.trim()=="cargo check --locked --message-format=json",
+        "cargo_test"=>p.test_ref.trim()=="cargo test --locked --all-targets --no-fail-fast",
+        "integration_test"=>is_allowlisted_integration_test_ref(p.test_ref.trim()),
+        _=>true
     };
-    if required_test_ref == Some(false) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Compiler and Cargo test mappings must use an exact allowlisted command; integration tests may select one safe Cargo test target",
-        ));
-    }
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if !valid{return Err(err(StatusCode::BAD_REQUEST,
+        "Compiler and Cargo test mappings must use an exact allowlisted command; integration tests may select one safe Cargo test target"));}
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
     let id=Uuid::new_v4().to_string();
     let now=now_unix();
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.project_tasks WHERE id=$1 AND project_id=$2")
-            .bind(&task_id).bind(&project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if exists==0{return Err(err(StatusCode::NOT_FOUND,"Task not found in project"));}
-        sqlx::query("INSERT INTO agent.acceptance_test_links(id,project_id,task_id,criterion_id,criterion_text,test_kind,test_ref,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$8)")
-            .bind(&id).bind(&project_id).bind(&task_id).bind(p.criterion_id.trim()).bind(p.criterion_text.trim()).bind(&p.test_kind).bind(p.test_ref.trim()).bind(now)
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::CONFLICT,e))?;
-        crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"acceptance.test_link_created",Some(&id),"agent_control",
-            json!({"task_id":task_id,"criterion_id":p.criterion_id.trim(),"test_kind":p.test_kind,"test_ref":p.test_ref.trim()}),now)
-            .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"id":id,"task_id":task_id,"status":"pending","traceability":"criterion_linked_to_test","storage":"postgresql"})));
-    }
-    let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM project_tasks WHERE id=? AND project_id=?")
-        .bind(&task_id).bind(&project_id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if exists==0{return Err(err(StatusCode::NOT_FOUND,"Task not found in project"));}
-    if let Err(e)=state.agent_writer.execute(
-        "engineering_intelligence.create_acceptance_test_link",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO acceptance_test_links(id,project_id,task_id,criterion_id,criterion_text,test_kind,test_ref,status,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?,?,'pending',?,?)",
-            vec![crate::sqlite_writer::SqliteValue::Text(id.clone()),crate::sqlite_writer::SqliteValue::Text(project_id.clone()),crate::sqlite_writer::SqliteValue::Text(task_id.clone()),crate::sqlite_writer::SqliteValue::Text(p.criterion_id.trim().to_owned()),crate::sqlite_writer::SqliteValue::Text(p.criterion_text.trim().to_owned()),crate::sqlite_writer::SqliteValue::Text(p.test_kind),crate::sqlite_writer::SqliteValue::Text(p.test_ref.trim().to_owned()),crate::sqlite_writer::SqliteValue::Integer(now),crate::sqlite_writer::SqliteValue::Integer(now)]
-        )]
-    ).await{return Err(err(StatusCode::CONFLICT,e));}
-    Ok(Json(
-        json!({"id":id,"task_id":task_id,"status":"pending","traceability":"criterion_linked_to_test"}),
-    ))
+    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let exists:bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)"
+    ).bind(&task_id).bind(&project_id).fetch_one(&mut *tx).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if !exists{return Err(err(StatusCode::NOT_FOUND,"Task not found in project"));}
+    sqlx::query(
+        "INSERT INTO agent.acceptance_test_links
+         (id,project_id,task_id,criterion_id,criterion_text,test_kind,test_ref,status,created_at_unix,updated_at_unix)
+         VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$8)"
+    ).bind(&id).bind(&project_id).bind(&task_id).bind(p.criterion_id.trim())
+      .bind(p.criterion_text.trim()).bind(&p.test_kind).bind(p.test_ref.trim()).bind(now)
+      .execute(&mut *tx).await.map_err(|e|err(StatusCode::CONFLICT,e))?;
+    crate::postgres_integrity::append_project_audit(&mut tx,&project_id,
+        "acceptance.test_link_created",Some(&id),"agent_control",
+        json!({"task_id":task_id,"criterion_id":p.criterion_id.trim(),
+            "test_kind":p.test_kind,"test_ref":p.test_ref.trim()}),now)
+        .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id,"task_id":task_id,"status":"pending",
+        "traceability":"criterion_linked_to_test","storage":"postgresql"})))
 }
+
 pub async fn list_acceptance_links(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, task_id)): Path<(String, String)>,
-) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let rows=if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
-        sqlx::query("SELECT id,criterion_id,criterion_text,test_kind,test_ref,status,compiler_check_id,evidence_json::text AS evidence_json,created_at_unix,updated_at_unix FROM agent.acceptance_test_links WHERE project_id=$1 AND task_id=$2 ORDER BY created_at_unix,id")
-            .bind(&project_id).bind(&task_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    }else{
-        sqlx::query("SELECT id,criterion_id,criterion_text,test_kind,test_ref,status,compiler_check_id,evidence_json,created_at_unix,updated_at_unix FROM acceptance_test_links WHERE project_id=? AND task_id=? ORDER BY created_at_unix,id")
-            .bind(&project_id).bind(&task_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    };
-    let items:Vec<Value>=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"criterion_id":r.get::<String,_>("criterion_id"),
-        "criterion_text":r.get::<String,_>("criterion_text"),"test_kind":r.get::<String,_>("test_kind"),"test_ref":r.get::<String,_>("test_ref"),
-        "status":r.get::<String,_>("status"),"compiler_check_id":r.get::<Option<String>,_>("compiler_check_id"),
-        "evidence":if postgres_enabled {r.get::<Value,_>("evidence_json")} else {serde_json::from_str::<Value>(&r.get::<String,_>("evidence_json")).unwrap_or(json!({}))},
-        "created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")})).collect();
-    Ok(Json(
-        json!({"project_id":project_id,"task_id":task_id,"items":items,"total":items.len()}),
-    ))
+    State(state):State<Arc<AppState>>,
+    Path((project_id,task_id)):Path<(String,String)>,
+)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
+    let rows=sqlx::query(
+        "SELECT id,criterion_id,criterion_text,test_kind,test_ref,status,compiler_check_id,
+                evidence_json,created_at_unix,updated_at_unix
+         FROM agent.acceptance_test_links WHERE project_id=$1 AND task_id=$2
+         ORDER BY created_at_unix,id"
+    ).bind(&project_id).bind(&task_id).fetch_all(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let items:Vec<Value>=rows.into_iter().map(|row|json!({
+        "id":row.get::<String,_>("id"),"criterion_id":row.get::<String,_>("criterion_id"),
+        "criterion_text":row.get::<String,_>("criterion_text"),
+        "test_kind":row.get::<String,_>("test_kind"),"test_ref":row.get::<String,_>("test_ref"),
+        "status":row.get::<String,_>("status"),
+        "compiler_check_id":row.get::<Option<String>,_>("compiler_check_id"),
+        "evidence":row.get::<Value,_>("evidence_json"),
+        "created_at_unix":row.get::<i64,_>("created_at_unix"),
+        "updated_at_unix":row.get::<i64,_>("updated_at_unix")
+    })).collect();
+    Ok(Json(json!({"project_id":project_id,"task_id":task_id,"items":items,"total":items.len()})))
 }
+
 #[derive(Deserialize)]
 pub struct AcceptanceEvidenceInput {
     check_id: String,
@@ -2148,199 +2133,65 @@ async fn attach_acceptance_evidence_postgres(
 }
 
 pub async fn attach_acceptance_evidence(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, task_id, link_id)): Path<(String, String, String)>,
-    Json(p): Json<AcceptanceEvidenceInput>,
-) -> ApiResult {
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    State(state):State<Arc<AppState>>,
+    Path((project_id,task_id,link_id)):Path<(String,String,String)>,
+    Json(p):Json<AcceptanceEvidenceInput>,
+)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
     let command=AcceptanceEvidenceCommand{project_id,task_id,link_id,check_id:p.check_id};
-    if postgres_enabled{
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
-        return attach_acceptance_evidence_postgres(pool,&command).await;
-    }
-    let task = engineering_writer_task("engineering.acceptance.evidence", 30_000);
-    let ticket = state
-        .agent_writer
-        .submit_acceptance_evidence_task(&task, command)
-        .await
-        .map_err(engineering_writer_error)?;
-    let result = ticket.wait().await.map_err(engineering_writer_error)?;
-    let payload = result.returned_text.as_deref().ok_or_else(|| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Acceptance evidence Writer result is missing",
-        )
-    })?;
-    let value = serde_json::from_str::<Value>(payload)
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(value))
-}
-
-pub async fn attach_manual_acceptance_evidence_in_transaction(
-    connection: &mut SqliteConnection,
-    command: &ManualAcceptanceEvidenceCommand,
-) -> Result<Value, String> {
-    let locked = sqlx::query("UPDATE acceptance_test_links SET updated_at_unix=updated_at_unix WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'")
-        .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id)
-        .execute(&mut *connection).await
-        .map_err(|error| format!("Manual acceptance lock failed: {error}"))?;
-    if locked.rows_affected() != 1 {
-        return Err("MAPPING_NOT_FOUND: Manual acceptance mapping not found".into());
-    }
-    let link = sqlx::query("SELECT criterion_id FROM acceptance_test_links WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'")
-        .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id)
-        .fetch_one(&mut *connection).await
-        .map_err(|error| format!("Manual acceptance mapping lookup failed: {error}"))?;
-    let criterion_id: String = link.get("criterion_id");
-    let latest_patch_at: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER)) FROM project_patch_batches
-         WHERE project_id=? AND task_id=? AND status='applied'",
-    )
-    .bind(&command.project_id)
-    .bind(&command.task_id)
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(|error| format!("Manual acceptance patch lookup failed: {error}"))?;
-    let now = now_unix();
-    if latest_patch_at.is_some_and(|patched_at| now <= patched_at) {
-        return Err("PATCH_FRESHNESS_CONFLICT: Manual attestation must occur after the latest applied patch".into());
-    }
-    let evidence = json!({
-        "kind":"manual_attestation",
-        "passed":command.passed,
-        "operator":"control_operator",
-        "operator_note":command.operator_note.trim(),
-        "evidence_reference":command.evidence_reference.trim(),
-        "attested_at_unix":now,
-        "latest_applied_patch_at_unix":latest_patch_at,
-        "fresh_after_latest_patch":true
-    });
-    let updated = sqlx::query(
-        "UPDATE acceptance_test_links SET status=?,compiler_check_id=NULL,evidence_json=?,updated_at_unix=?
-         WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'"
-    )
-    .bind(if command.passed { "passed" } else { "failed" })
-    .bind(evidence.to_string()).bind(now)
-    .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id)
-    .execute(&mut *connection).await
-    .map_err(|error| format!("Manual acceptance update failed: {error}"))?;
-    if updated.rows_affected() != 1 {
-        return Err(
-            "MAPPING_CONFLICT: Manual acceptance mapping changed during attestation".into(),
-        );
-    }
-    agent_control::record_event_in_transaction(
-        connection,
-        &command.project_id,
-        "acceptance.manual_evidence_attached",
-        Some(&command.link_id),
-        json!({
-            "task_id":command.task_id,
-            "criterion_id":criterion_id,
-            "passed":command.passed,
-            "operator":"control_operator",
-            "evidence_reference":command.evidence_reference.trim()
-        }),
-    )
-    .await
-    .map_err(|error| format!("Manual acceptance audit append failed: {error}"))?;
-    let linked_batches = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM project_patch_batches WHERE project_id=? AND task_id=? AND status='applied' ORDER BY created_at,id"
-    )
-    .bind(&command.project_id).bind(&command.task_id)
-    .fetch_all(&mut *connection).await
-    .map_err(|error| format!("Manual acceptance patch lineage lookup failed: {error}"))?;
-    for batch_id in linked_batches {
-        crate::semantic_repair_lineage::record_in_transaction(
-            connection,
-            &command.project_id,
-            Some(&command.task_id),
-            &batch_id,
-            "verification_attached",
-            "Manual acceptance attestation attached to the task",
-            json!({
-                "acceptance_link_id":command.link_id,
-                "criterion_id":criterion_id,
-                "passed":command.passed,
-                "evidence_reference":command.evidence_reference.trim(),
-                "operator":"control_operator"
-            }),
-        )
-        .await
-        .map_err(|error| format!("Manual acceptance lineage append failed: {error}"))?;
-    }
-    Ok(json!({
-        "link_id":command.link_id,
-        "status":if command.passed { "passed" } else { "failed" },
-        "evidence":evidence,
-        "attestation_required_control_token":true
-    }))
+    attach_acceptance_evidence_postgres(pool,&command).await
 }
 
 pub async fn attach_manual_acceptance_evidence(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, task_id, link_id)): Path<(String, String, String)>,
-    headers: HeaderMap,
-    Json(p): Json<ManualAcceptanceEvidenceInput>,
-) -> ApiResult {
+    State(state):State<Arc<AppState>>,
+    Path((project_id,task_id,link_id)):Path<(String,String,String)>,
+    headers:HeaderMap,
+    Json(p):Json<ManualAcceptanceEvidenceInput>,
+)->ApiResult{
     agent_control::require_control_auth(&headers)?;
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    if !bounded_text(&p.operator_note, 4096) || !bounded_text(&p.evidence_reference, 2048) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Manual attestation requires a bounded note and evidence reference",
-        ));
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if !bounded_text(&p.operator_note,4096)||!bounded_text(&p.evidence_reference,2048) {
+        return Err(err(StatusCode::BAD_REQUEST,"Manual attestation requires a bounded note and evidence reference"));
     }
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let link=sqlx::query("SELECT criterion_id FROM agent.acceptance_test_links WHERE id=$1 AND project_id=$2 AND task_id=$3 AND test_kind='manual' FOR UPDATE")
-            .bind(&link_id).bind(&project_id).bind(&task_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||err(StatusCode::NOT_FOUND,"Manual acceptance mapping not found"))?;
-        let criterion_id:String=link.get("criterion_id");
-        let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM updated_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'")
-            .bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let now=now_unix();
-        if latest_patch_at.is_some_and(|patched_at|now<=patched_at){return Err(err(StatusCode::CONFLICT,"Manual attestation must occur after the latest applied patch"));}
-        let evidence=json!({"kind":"manual_attestation","passed":p.passed,"operator":"control_operator",
-            "operator_note":p.operator_note.trim(),"evidence_reference":p.evidence_reference.trim(),
-            "attested_at_unix":now,"latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":true});
-        let status=if p.passed{"passed"}else{"failed"};
-        sqlx::query("UPDATE agent.acceptance_test_links SET status=$1,compiler_check_id=NULL,evidence_json=$2,updated_at_unix=$3 WHERE id=$4 AND project_id=$5 AND task_id=$6 AND test_kind='manual'")
-            .bind(status).bind(&evidence).bind(now).bind(&link_id).bind(&project_id).bind(&task_id)
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"acceptance.manual_evidence_attached",Some(&link_id),"control_operator",
-            json!({"task_id":task_id,"criterion_id":criterion_id,"passed":p.passed,"operator":"control_operator","evidence_reference":p.evidence_reference.trim()}),now)
-            .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"link_id":link_id,"status":status,"evidence":evidence,"attestation_required_control_token":true,"storage":"postgresql"})));
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
+    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let link=sqlx::query(
+        "SELECT criterion_id FROM agent.acceptance_test_links
+         WHERE id=$1 AND project_id=$2 AND task_id=$3 AND test_kind='manual' FOR UPDATE"
+    ).bind(&link_id).bind(&project_id).bind(&task_id).fetch_optional(&mut *tx).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+      .ok_or_else(||err(StatusCode::NOT_FOUND,"Manual acceptance mapping not found"))?;
+    let criterion_id:String=link.get("criterion_id");
+    let latest_patch_at:Option<i64>=sqlx::query_scalar(
+        "SELECT MAX(EXTRACT(EPOCH FROM updated_at)::bigint)
+         FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'"
+    ).bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let now=now_unix();
+    if latest_patch_at.is_some_and(|patched_at|now<=patched_at) {
+        return Err(err(StatusCode::CONFLICT,"Manual attestation must occur after the latest applied patch"));
     }
-    let command = ManualAcceptanceEvidenceCommand {
-        project_id,
-        task_id,
-        link_id,
-        passed: p.passed,
-        operator_note: p.operator_note,
-        evidence_reference: p.evidence_reference,
-    };
-    let task = engineering_writer_task("engineering.acceptance.manual_evidence", 30_000);
-    let ticket = state
-        .agent_writer
-        .submit_manual_acceptance_evidence_task(&task, command)
-        .await
-        .map_err(engineering_writer_error)?;
-    let result = ticket.wait().await.map_err(engineering_writer_error)?;
-    let payload = result.returned_text.as_deref().ok_or_else(|| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Manual acceptance Writer result is missing",
-        )
-    })?;
-    let value = serde_json::from_str::<Value>(payload)
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(value))
+    let evidence=json!({"kind":"manual_attestation","passed":p.passed,"operator":"control_operator",
+        "operator_note":p.operator_note.trim(),"evidence_reference":p.evidence_reference.trim(),
+        "attested_at_unix":now,"latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":true});
+    let status=if p.passed{"passed"}else{"failed"};
+    sqlx::query(
+        "UPDATE agent.acceptance_test_links SET status=$1,compiler_check_id=NULL,
+         evidence_json=$2,updated_at_unix=$3
+         WHERE id=$4 AND project_id=$5 AND task_id=$6 AND test_kind='manual'"
+    ).bind(status).bind(&evidence).bind(now).bind(&link_id).bind(&project_id).bind(&task_id)
+      .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    crate::postgres_integrity::append_project_audit(&mut tx,&project_id,
+        "acceptance.manual_evidence_attached",Some(&link_id),"control_operator",
+        json!({"task_id":task_id,"criterion_id":criterion_id,"passed":p.passed,
+            "operator":"control_operator","evidence_reference":p.evidence_reference.trim()}),now)
+        .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"link_id":link_id,"status":status,"evidence":evidence,
+        "attestation_required_control_token":true,"storage":"postgresql"})))
 }
 
 fn acceptance_evidence_status(check_succeeded: bool, evidence_is_fresh: bool) -> &'static str {
@@ -2882,32 +2733,13 @@ async fn run_completion_judge_postgres(pool:&PgPool,command:&CompletionJudgeComm
 }
 
 pub async fn run_completion_judge(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, run_id)): Path<(String, String)>,
-) -> ApiResult {
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    State(state):State<Arc<AppState>>,
+    Path((project_id,run_id)):Path<(String,String)>,
+)->ApiResult{
     agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    let command=CompletionJudgeCommand{project_id,run_id};
-    if postgres_enabled{
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Completion Judge repository is unavailable"))?.agent;
-        return run_completion_judge_postgres(pool,&command).await;
-    }
-    let task = engineering_writer_task("engineering.completion_judge", 60_000);
-    let ticket = state
-        .agent_writer
-        .submit_completion_judge_task(&task, command)
-        .await
-        .map_err(engineering_writer_error)?;
-    let result = ticket.wait().await.map_err(engineering_writer_error)?;
-    let payload = result.returned_text.as_deref().ok_or_else(|| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Completion judgement Writer result is missing",
-        )
-    })?;
-    let value = serde_json::from_str::<Value>(payload)
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(value))
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Completion Judge repository is unavailable"))?.agent;
+    run_completion_judge_postgres(pool,&CompletionJudgeCommand{project_id,run_id}).await
 }
 
 #[derive(Deserialize)]
