@@ -1,3 +1,11 @@
+fn unix_timestamp() -> Result<i64, std::convert::Infallible> {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    Ok(seconds.min(i64::MAX as u64) as i64)
+}
+
 mod adaptive_replanning;
 mod agent_control;
 mod agent_execution;
@@ -4574,7 +4582,7 @@ async fn create_knowledge_acquisition_dataset(
     .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Dataset Outbox event could not be persisted","details":e})),
+            Json(json!({"error":"Dataset Outbox event could not be persisted","details":e.to_string()})),
         )
     })?;
     tx.commit().await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation dataset transaction could not commit","details":e.to_string()}))))?;
