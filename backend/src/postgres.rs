@@ -2611,6 +2611,17 @@ pub async fn pg_create_asset_revision(
             &mut *tx,project_id,"asset.job.revision_created",Some(id),
             "asset-workspace",payload.clone(),timestamp_unix
         ).await?;
+        crate::postgres_integrity::append_cross_system_event(
+            &mut *tx,project_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(),event_type:"asset.job.revision_created".into(),
+                external_event_id:format!("{id}:revision_created"),
+                correlation_id:Some(parent_job_id.to_owned()),
+                actor:Some("asset-workspace".into()),occurred_at_unix:Some(timestamp_unix),
+                payload:payload.clone(),
+                evidence_refs:vec![format!("asset-job:{parent_job_id}"),format!("asset-job:{id}")],
+            },timestamp_unix
+        ).await?;
     }
     pg_enqueue_domain_outbox(
         &mut tx,&uuid::Uuid::new_v4().to_string(),"asset","asset_job_revision",
@@ -2727,6 +2738,16 @@ pub async fn pg_create_or_retry_asset_promotion(
         &mut *tx,game_project_id,event_type,Some(&effective_id),
         "asset-workspace",audit_payload.clone(),timestamp_unix
     ).await?;
+    crate::postgres_integrity::append_cross_system_event(
+        &mut *tx,game_project_id,
+        crate::cross_system_ledger::EventIngestRequest {
+            source:"asset".into(),event_type:event_type.to_owned(),
+            external_event_id:format!("{effective_id}:{}",if was_retry{"retry"}else{"requested"}),
+            correlation_id:Some(job_id.to_owned()),actor:Some("asset-workspace".into()),
+            occurred_at_unix:Some(timestamp_unix),payload:audit_payload.clone(),
+            evidence_refs:vec![format!("asset-job:{job_id}"),format!("asset-promotion:{effective_id}")],
+        },timestamp_unix
+    ).await?;
     pg_enqueue_domain_outbox(
         &mut tx,&uuid::Uuid::new_v4().to_string(),"asset","asset_promotion",
         &effective_id,event_type,&audit_payload,
@@ -2796,6 +2817,16 @@ pub async fn pg_revoke_asset_agent(
         crate::postgres_integrity::append_project_audit(
             &mut *tx, project_id, "asset.agent.revoked", Some(agent_id),
             "asset-workspace", payload.clone(), timestamp_unix
+        ).await?;
+        crate::postgres_integrity::append_cross_system_event(
+            &mut *tx,project_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(),event_type:"asset.agent.revoked".into(),
+                external_event_id:format!("{agent_id}:revoked:{timestamp_unix}"),
+                correlation_id:Some(asset_project_id.to_owned()),
+                actor:Some("asset-workspace".into()),occurred_at_unix:Some(timestamp_unix),
+                payload:payload.clone(),evidence_refs:vec![format!("asset-agent:{agent_id}")],
+            },timestamp_unix
         ).await?;
     }
     tx.commit().await.map_err(|error| error.to_string())?;
