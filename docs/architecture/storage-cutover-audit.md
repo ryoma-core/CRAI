@@ -157,7 +157,7 @@ The Chat execution lifecycle now uses PostgreSQL Evidence persistence without co
 - Chat archive fallback uses `cold_archive::search_archives_postgres`.
 - The Chat handler no longer references `state.user_db` or `state.user_writer`, and contains no Evidence/User PostgreSQL feature-flag selection.
 
-Evidence QueryExecution creation, RetrievalRun completion, QueryExecution answer, and QueryExecution failure now enqueue Evidence-domain Outbox events in the same PostgreSQL transaction as their state changes. The Outbox dispatcher has an Evidence confirmation consumer with schema/payload validation, lease claim, ACK/NACK, retry, and dead-letter sweep.
+Evidence QueryExecution creation, RetrievalRun completion, QueryExecution answer, and QueryExecution failure now enqueue Evidence-domain Outbox events in the same PostgreSQL transaction as their state changes. The Outbox dispatcher has an Evidence confirmation consumer with schema/payload validation, lease claim, ACK/NACK, retry, and dead-letter sweep. RetrievalRun follow-up metadata updates and QueryExecution/ RetrievalRun message-link mutations also enqueue Evidence Outbox events transactionally.
 
 The Working Memory cleanup worker and Cold Archive maintenance worker are now started against PostgreSQL directly. Main startup no longer initializes the SQLite Working Memory schema for production.
 
@@ -187,5 +187,6 @@ This is a bounded Chat and worker cutover, not a claim that every User/Evidence 
 
 ## Next implementation target
 
+Continue the User/Evidence cutover by auditing remaining QueryExecution lease/recovery and cross-domain message-link call sites, then migrate Agent/Studio task and project context paths. Finish Knowledge lifecycle persistence and Runtime/Telemetry repositories/workers. Remove the remaining global SQLite production pool/writer startup only after all live call paths and recovery workers have been migrated. Run the final full CI after implementation and source audits are complete.
 Continue with the remaining User and Evidence domain paths outside Chat: QueryExecution recovery/lease workers, message/conversation persistence and message-to-execution linking, Evidence record and retrieval lifecycle APIs, Outbox consumers, and User Working Memory/Cold Archive workers. Then finish Knowledge lifecycle and Runtime/Telemetry persistence. Keep global PostgreSQL-required startup and SQLite infrastructure removal until every domain path and recovery worker is migrated. Run the final full CI only after those implementation slices and source audits are complete.
 Continue the remaining domain cutover in this order: User and Evidence production read/write paths and their workers; Knowledge lifecycle repositories and generation metadata; Runtime and Telemetry persistence; Outbox consumers and recovery; then remove SQLite production initialization, pools, and queues globally. Do not start the final full CI run until all source migration slices and verification fixes are complete.
