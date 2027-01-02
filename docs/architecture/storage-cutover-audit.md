@@ -104,34 +104,35 @@ Project-scoped permission grants were also tightened: create, revoke, and one-ti
 
 The SQLite transaction helpers remain for legacy writer compatibility and are not evidence that the wider Agent domain is cut over. The migration has not been applied to the user's local database in this session. Build, tests, and CI remain unverified.
 
-### 9. Asset Project and Job read paths are PostgreSQL-only
+### 9. Asset Project, Agent, and Job lifecycle PostgreSQL route cutover
 
-Asset Project, Agent enrollment, command-registration, and conversation workflows have additional PostgreSQL-only coverage:
+The Asset HTTP workflows have been extended beyond the initial read-path migration:
 
-- Asset Project create, list, and target-project update use PostgreSQL. Project creation and target relinking/unlinking enqueue Asset Outbox events in the same transaction.
-- Pairing-code creation and Agent enrollment use PostgreSQL. Enrollment locks and consumes the pairing code, creates the Agent record, and enqueues the enrollment event in one transaction.
-- Directory and Game Project directory-registration commands use PostgreSQL and enqueue command-created events atomically.
-- Agent enrollment consumes the pairing code and creates the Agent row atomically with its enrollment Outbox event.
-- Agent authentication for artifact uploads uses a PostgreSQL row lock and updates online/last-seen state. An online status transition emits an Asset Outbox event in the same transaction.
-- Agent command claim/completion now use PostgreSQL only. Claims use row locking with `SKIP LOCKED`, claim epochs, and Outbox events; expired claims are requeued with explicit expiry events. Completion validates the current claim epoch and commits directory metadata, command result, and completion event together. Promotion completion remains explicitly blocked pending cross-domain transaction support.
-- Artifact upload validates the running job against PostgreSQL, publishes immutable bytes to Local Storage, then commits artifact metadata and its Outbox event atomically in PostgreSQL. The previous blob is removed only after commit; a failed metadata transaction removes the newly published file unless the commit response is ambiguous, in which case PostgreSQL metadata is reconciled before any cleanup.
-- Asset Job listing reads jobs, artifact metadata, and promotion metadata from PostgreSQL, after a PostgreSQL-backed project permission check.
-- Asset conversation listing and artifact download metadata lookup use PostgreSQL. Artifact bytes continue to be read from Local Storage using the stored path, preserving the storage architecture.
-- Asset conversation message creation writes the message and its Asset Outbox event in the same PostgreSQL transaction, after checking the target project permission and optional job ownership.
+- Asset Project create/list/target relink and unlink use PostgreSQL. Mutations enqueue Asset Outbox events in the same transaction.
+- Pairing-code creation, Agent enrollment, authentication, heartbeat, revocation, and directory-registration commands use PostgreSQL. Enrollment consumes the pairing code and creates the Agent row atomically.
+- Agent command claim/completion use PostgreSQL row locks, `SKIP LOCKED`, claim epochs, expiry recovery, and transactional Outbox. Promotion command completion now updates the promotion state and appends the Game Project audit/cross-system ledger records in the same transaction; it is no longer intentionally blocked.
+- Asset Job create/revision, list, approval, priority, claim, lease renewal, result acceptance, QA rework, cancellation, and cancellation-status reads use PostgreSQL.
+- Job claim serializes global admission with a transaction-scoped advisory lock, checks recent PostgreSQL engineering resource diagnoses, requeues expired leases, and emits Outbox events for lease recovery and claim.
+- Job creation/revision/approval/priority/cancellation/result transitions append relevant project audit and cross-system events where a linked Game Project exists, and enqueue domain Outbox events in the same PostgreSQL transaction.
+- Artifact upload and Vision QA report persistence store metadata in PostgreSQL while bytes remain in Local Storage. Upload metadata commit ambiguity is reconciled before deleting a possibly live file.
+- Promotion request/retry/completion uses PostgreSQL and records the cross-domain Game Project audit and ledger events.
 
-Implementation commits:
-- `6334d19a2fd6609c848303026dab3bfe18873b70` (Asset Project listing)
-- `966cf5437a04288c08d6b6cd90ce358be4bf9a4c` (Asset Project create/update and pairing-code creation made PostgreSQL-only)
-- `c4081c36c68944e6494254efdc6a11309b27c31e` (Agent enrollment made PostgreSQL-only with transactional Outbox)
-- `4e89b86b942ad6992b6a0359f90649b33f246c8d` (directory-registration commands made PostgreSQL-only)
-- `c1d093c5884c9d30383f7f9a11e37ed74352fe57` (PostgreSQL Agent authentication and transactional artifact upload)
-- `a8459e7b5346d98e74dee8fdf76a01c84f1c4043` (reconcile ambiguous artifact metadata commits before file cleanup)
-- `84daca0d266e483ff004188c68632de8217bfe49` (PostgreSQL Agent command claim/completion and transactional Outbox)
-- `6915f46248ffe0eac65f6042de367b574cc6e8cd` (Asset Job, artifact, and promotion listing)
-- `9450bcdd1d24e5d3a0416bd239d3da013f81858e` (Asset conversation and artifact reads)
-- `d71a093e0187d9442aa34d497f3ee158de4300be` (Asset conversation message write + Outbox)
+Implementation commits for this wave:
+- `8eccacbe24e382daa054a13fdba3c37c59e2362e` (Agent heartbeat, Job lease renewal, Job claim and lease recovery)
+- `67dc47562cbdd2cbb9150ac3d52a30d563802560` and `ce1171cfceab72d6f282d98f77517a49f9169372` (PostgreSQL-only Job creation)
+- `a0611279dead527f7b04b4fe3a5bcde001fd9fce` and `90bca05e7ec33e96a5395f0bbe7079ef9c5dd3e4` (PostgreSQL-only revision creation and SQLite fallback removal)
+- `4c8043b2d0acdb8029eab22c54b8e8fd2992bfbc` (Job approval and priority transitions with audit/Outbox)
+- `e9b5348b315a79a5db4df5609ff61171657d97e1` (Job cancellation with project audit, cross-system ledger, and Outbox)
+- `9a86f99488115598603b60ceb986e8aa220643fc` (PostgreSQL cancellation status and Agent revocation)
+- `8441e3f1febdb1a751b97ef52d0a23f2212c0805`, `a7f52b9a8c3a820860df662ba975c5cf88336222`, and `3d74f100a7f40b98fb5021e8998edf68653b7c37` (PostgreSQL Vision QA persistence and Job result/rework)
+- `03ed2e5bf58c2c7d4ada39da939dd633e77410ea` and `e19720684f2e403fb0cde8a17da7be475585cc76` (PostgreSQL promotion request and completion)
+- `f96b5706ec7e9849aab06aad2aa4c95414cd1f9d` (Job creation project audit and cross-system event)
+- `66d072499da5832e90af5e479f04e434c97ad947` (removed obsolete Asset SQLite route-selection helpers)
+- `8e2a6b3e7df61dcb54e836a56ba54ee262a7fe22` and `825cd39b61ed2d725c33c4f5551aa48464ab5f44` (active lease/admission indexes and startup schema gate version 79)
 
-These are bounded workflow slices only. Agent authentication/heartbeat, command claim/completion, artifact upload, job execution/lease, promotion, cancellation, and recovery still require their own PostgreSQL cutover and transaction/outbox review. Build, tests, and CI are not yet verified.
+The current `backend/src/asset.rs` HTTP route implementation contains no direct `state.agent_db` or `state.agent_writer` references and no per-domain SQLite/PostgreSQL feature gate. Legacy SQLite transaction helper functions and writer-side compatibility code still exist and require a separate reference audit before they can be removed. This is not proof that all production Asset background-worker paths have been eliminated.
+
+The migration has not been applied to the user's local PostgreSQL database in this session. Build, tests, and CI are not verified; these changes must not be treated as a completed cutover until the full verification gates pass.
 
 ## Required migration sequence
 
