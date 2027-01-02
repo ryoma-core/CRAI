@@ -3720,9 +3720,6 @@ pub async fn record_engineering_event(
     Path(project_id): Path<String>,
     Json(p): Json<EngineeringEventInput>,
 ) -> ApiResult {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
-    }
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if !bounded_text(&p.component, 64)
         || !bounded_text(&p.event_type, 128)
@@ -3735,16 +3732,30 @@ pub async fn record_engineering_event(
     {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid observability event"));
     }
-    validate_observability_context(
-        state.agent_db.clone(),
-        project_id.clone(),
-        p.run_id.clone(),
-        p.task_id.clone(),
-    )
-    .await
-    .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
-    let id = Uuid::new_v4().to_string();
-    let now = now_unix();
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let id=Uuid::new_v4().to_string();
+    let now=now_unix();
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
+        if let Some(run_id)=p.run_id.as_deref(){
+            let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)").bind(run_id).bind(&project_id).fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            if !exists{return Err(err(StatusCode::BAD_REQUEST,"Observability run_id does not belong to this project"));}
+        }
+        if let Some(task_id)=p.task_id.as_deref(){
+            let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)").bind(task_id).bind(&project_id).fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            if !exists{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id does not belong to this project"));}
+        }
+        if let (Some(run_id),Some(task_id))=(p.run_id.as_deref(),p.task_id.as_deref()){
+            let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.agent_task_dispatches WHERE project_id=$1 AND agent_run_id=$2 AND task_id=$3)").bind(&project_id).bind(run_id).bind(task_id).fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            if !linked{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id is not dispatched by the supplied run_id"));}
+        }
+        sqlx::query("INSERT INTO agent.engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+            .bind(&id).bind(&project_id).bind(&p.run_id).bind(&p.task_id).bind(p.component.trim()).bind(p.event_type.trim()).bind(&p.severity).bind(p.duration_ms).bind(&p.details).bind(now)
+            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"id":id,"recorded":true,"created_at_unix":now,"storage":"postgresql"})));
+    }
+    validate_observability_context(state.agent_db.clone(),project_id.clone(),p.run_id.clone(),p.task_id.clone())
+        .await.map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
     state.agent_writer.execute(
         "engineering_intelligence.record_observability_event",
         vec![crate::sqlite_writer::WriteStatement::new(
