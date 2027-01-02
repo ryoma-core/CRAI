@@ -203,3 +203,10 @@ The SQLite route remains active when Agent PostgreSQL writes are disabled. This 
 With PostgreSQL Asset routing enabled, Agent revocation now updates the Agent status, releases its running jobs, fails pending/running commands, writes the project audit record when linked, and enqueues the `asset.agent.revoked` domain event in one Agent PostgreSQL transaction. The outbox idempotency key is scoped to the Agent ID and revocation timestamp. The SQLite Writer path remains in use when PostgreSQL Asset routing is disabled.
 
 This PostgreSQL path publishes through the domain outbox; it does not itself append a row to the legacy SQLite `cross_system_events` ledger. Full cross-system ledger parity and consumer reconciliation remain separate cutover requirements.
+
+
+### Asset promotion PostgreSQL write routing
+
+With PostgreSQL Asset routing enabled, the promotion endpoint now reads the completed Job, linked Game Project, GLB artifact metadata, registered destination directory, and paired Agent state from PostgreSQL. It creates or retries the promotion row and inserts the `promote_asset` Agent command in one PostgreSQL transaction. The same transaction appends the project audit record and enqueues an idempotent Asset domain-outbox event. Existing completed promotions return an idempotent replay; an existing pending command is not duplicated; a failed promotion can be retried only when the GLB digest still matches.
+
+The legacy SQLite Writer remains the path when PostgreSQL Asset routing is disabled. The Windows Agent must still claim and execute the queued command, and the completion/reporting path must be verified separately before considering Asset promotion fully migrated.
