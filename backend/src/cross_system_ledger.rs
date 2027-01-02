@@ -1068,6 +1068,14 @@ pub async fn rebuild_projection(
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    if let Some(pools) = state.postgres.as_ref() {
+        let report = crate::postgres_integrity::rebuild_project_projection(
+            &pools.runtime, &project_id, now_unix()
+        ).await.map_err(|error| (
+            StatusCode::CONFLICT,Json(json!({"error":error,"storage":"postgresql"}))
+        ))?;
+        return Ok(Json(report));
+    }
     let report = rebuild_project_projection_via_writer(&state, &project_id)
         .await
         .map_err(|error| (StatusCode::CONFLICT, Json(json!({"error":error}))))?;
@@ -1632,6 +1640,40 @@ pub async fn get_projection(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if let Some(pools) = state.postgres.as_ref() {
+        let row = sqlx::query(
+            "SELECT schema_version,last_ledger_sequence,head_hash,source_counts_json::text AS source_counts_json,
+                    event_type_counts_json::text AS event_type_counts_json,event_count,
+                    audit_last_ledger_sequence,audit_head_hash,audit_event_count,
+                    checkpoint_hash,verification_status,verification_errors::text AS verification_errors,
+                    updated_at_unix
+             FROM runtime.cross_system_projection_checkpoints WHERE project_id=$1"
+        ).bind(&project_id).fetch_optional(&pools.runtime).await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":error.to_string()}))
+        ))?;
+        let Some(row) = row else {
+            return Ok(Json(json!({"project_id":project_id,"status":"not_built","rebuild_available":true,"storage":"postgresql"})));
+        };
+        let source_json:String=row.get("source_counts_json");
+        let type_json:String=row.get("event_type_counts_json");
+        let errors_json:String=row.get("verification_errors");
+        return Ok(Json(json!({
+            "project_id":project_id,"status":row.get::<String,_>("verification_status"),
+            "schema_version":row.get::<i32,_>("schema_version"),
+            "last_ledger_sequence":row.get::<i64,_>("last_ledger_sequence"),
+            "head_hash":row.get::<Option<String>,_>("head_hash"),
+            "source_counts":serde_json::from_str::<Value>(&source_json).unwrap_or(json!({})),
+            "event_type_counts":serde_json::from_str::<Value>(&type_json).unwrap_or(json!({})),
+            "event_count":row.get::<i64,_>("event_count"),
+            "audit_last_ledger_sequence":row.get::<i64,_>("audit_last_ledger_sequence"),
+            "audit_head_hash":row.get::<Option<String>,_>("audit_head_hash"),
+            "audit_event_count":row.get::<i64,_>("audit_event_count"),
+            "checkpoint_hash":row.get::<String,_>("checkpoint_hash"),
+            "verification_errors":serde_json::from_str::<Value>(&errors_json).unwrap_or(json!([])),
+            "updated_at_unix":row.get::<i64,_>("updated_at_unix"),
+            "rebuild_available":true,"storage":"postgresql"
+        })));
+    }
     ensure_projection_schema(&state.agent_db)
         .await
         .map_err(|error| {
