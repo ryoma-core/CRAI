@@ -215,3 +215,8 @@ The legacy SQLite Writer remains the path when PostgreSQL Asset routing is disab
 ### Asset revision PostgreSQL write routing
 
 With PostgreSQL Asset routing enabled, revision creation now reads the parent Job and source GLB metadata from PostgreSQL, applies the existing supported-job-type, artifact-size, output-manifest, optional Blender checkpoint, and global admission checks, then creates the revision Job and its user conversation message in one PostgreSQL transaction. Revision numbering is serialized by locking the owning Asset Project row. The transaction also records the linked project audit entry and enqueues the Asset domain-outbox event. New revisions remain `awaiting_approval`; no automatic execution or approval is performed.
+
+
+### Asset transactional outbox consolidation
+
+PostgreSQL-routed Asset Job creation, approval, cancellation, priority updates, conversation-message creation, artifact upload, and vision-report persistence now enqueue through `runtime.domain_outbox` in the same transaction as their owning data mutation. These paths no longer write the legacy `runtime.outbox_events` table. The Asset domain's required Elasticsearch consumer is registered by the shared outbox helper. This consolidates delivery and retry semantics, but does not by itself prove downstream consumer completion or legacy cross-system ledger projection parity.
