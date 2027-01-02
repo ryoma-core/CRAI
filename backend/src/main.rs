@@ -10517,11 +10517,11 @@ async fn chat(
                 })?;
             payload["crai_parent_execution_id"] = json!(dispatch_parent_execution_id);
 
-            let task_package_future = studio_workflow::build_task_work_package(
-                state.agent_db.clone(),
-                project_id.to_owned(),
-                project_name.clone(),
-                task_id.clone(),
+            let task_package_future = studio_workflow::build_task_work_package_postgres(
+                &agent_pool,
+                project_id,
+                &project_name,
+                &task_id,
             );
             assert_send_future(&task_package_future);
             let task_package = task_package_future
