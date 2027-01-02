@@ -7358,6 +7358,7 @@ async fn select_agent_runtime_candidate(
                     Some(AgentRuntimePoolPermit::new_with_writer(
                         pool.clone(),
                         writer.clone(),
+                        postgres,
                         lease_id,
                         local_permit,
                     )),
@@ -7383,6 +7384,7 @@ async fn select_agent_runtime_candidate(
                 Some(AgentRuntimePoolPermit::new_with_writer(
                     pool,
                     writer,
+                    postgres,
                     lease_id,
                     local_permit,
                 )),
@@ -7560,6 +7562,7 @@ async fn run_tool_followup_inner(
             _runtime_pool_permit = Some(AgentRuntimePoolPermit::new_with_writer(
                 state.agent_db.clone(),
                 state.agent_writer.clone(),
+                state.postgres.as_ref(),
                 lease_id,
                 local_permit,
             ));
