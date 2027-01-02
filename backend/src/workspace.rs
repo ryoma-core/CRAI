@@ -1756,6 +1756,7 @@ pub async fn create_project(
     let root_path = canonical_root.to_string_lossy().into_owned();
 
     let id = Uuid::new_v4().to_string();
+    let conversation_id = Uuid::new_v4().to_string();
     let (created_at, updated_at, creation_warnings) =
         if let Some(pools) = state.postgres.as_ref() {
             let mut tx = pools.agent.begin().await
@@ -1777,7 +1778,6 @@ pub async fn create_project(
              .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
             let created_at: String = row.get("created_at");
             let updated_at: String = row.get("updated_at");
-            let conversation_id = Uuid::new_v4().to_string();
             let archive_title = format!("{} 프로젝트", name);
             crate::postgres::pg_enqueue_domain_outbox(
                 &mut tx,
@@ -1838,7 +1838,6 @@ pub async fn create_project(
         };
 
     // Every project owns one persistent archive conversation from creation.
-    let conversation_id = Uuid::new_v4().to_string();
     let archive_title = format!("{} 프로젝트", name);
     let postgres_user_enabled = postgres_user_writes_enabled();
     let archive_result: Result<(), String> = if postgres_user_enabled {
