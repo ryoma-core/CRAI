@@ -2,6 +2,7 @@
 -- Writers serialize per project inside the caller-owned transaction.
 CREATE TABLE IF NOT EXISTS runtime.cross_system_events (
     id TEXT PRIMARY KEY,
+    ledger_sequence BIGSERIAL UNIQUE,
     project_id TEXT NOT NULL,
     source TEXT NOT NULL,
     event_type TEXT NOT NULL,
@@ -17,13 +18,14 @@ CREATE TABLE IF NOT EXISTS runtime.cross_system_events (
     UNIQUE(project_id, source, external_event_id)
 );
 CREATE INDEX IF NOT EXISTS idx_pg_cross_system_events_project_order
-    ON runtime.cross_system_events(project_id, received_at_unix, id);
+    ON runtime.cross_system_events(project_id, ledger_sequence);
 CREATE INDEX IF NOT EXISTS idx_pg_cross_system_events_correlation
     ON runtime.cross_system_events(project_id, correlation_id)
     WHERE correlation_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS runtime.project_execution_audit (
     id TEXT PRIMARY KEY,
+    ledger_sequence BIGSERIAL UNIQUE,
     project_id TEXT NOT NULL,
     event_type TEXT NOT NULL,
     resource_id TEXT,
@@ -34,4 +36,4 @@ CREATE TABLE IF NOT EXISTS runtime.project_execution_audit (
     created_at_unix BIGINT NOT NULL CHECK (created_at_unix >= 0)
 );
 CREATE INDEX IF NOT EXISTS idx_pg_project_execution_audit_project_order
-    ON runtime.project_execution_audit(project_id, created_at_unix, id);
+    ON runtime.project_execution_audit(project_id, ledger_sequence);
