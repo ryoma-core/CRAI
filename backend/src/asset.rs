@@ -5950,26 +5950,29 @@ pub async fn job_cancel_status(
     Path(job_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
-    let status: String = if postgres_asset_enabled() {
-        let pool = &state.postgres.as_ref()
-            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
-            .agent;
-        sqlx::query_scalar(
-            "SELECT status FROM agent.asset_jobs WHERE id=$1 AND asset_project_id=$2 AND agent_id=$3"
-        )
-        .bind(&job_id).bind(&project_id).bind(&device_id).fetch_optional(pool).await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-    } else {
-        sqlx::query_scalar(
-            "SELECT status FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=?"
-        )
-        .bind(&job_id).bind(&project_id).bind(&device_id).fetch_optional(&state.agent_db).await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-    }.ok_or_else(|| err(StatusCode::NOT_FOUND, "Job not found for this agent"))?;
-    Ok(Json(
-        json!({"job_id":job_id,"status":status,"cancelled":status=="cancelled"}),
-    ))
+    let (device_id, project_id) = authenticate_agent_postgres(&state, &headers).await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is required for cancellation status"))?
+        .agent;
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM agent.asset_jobs
+         WHERE id=$1 AND asset_project_id=$2 AND agent_id=$3",
+    )
+    .bind(&job_id)
+    .bind(&project_id)
+    .bind(&device_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Job not found for this Agent"))?;
+    Ok(Json(json!({
+        "job_id": job_id,
+        "status": status,
+        "cancelled": status == "cancelled",
+        "storage": "postgresql"
+    })))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -6051,48 +6054,31 @@ pub async fn revoke_agent(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let postgres_asset = postgres_asset_enabled();
-    let asset_project_id: Option<String> = if postgres_asset {
-        let pool = &state.postgres.as_ref().ok_or_else(|| err(
-            StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"
-        ))?.agent;
-        sqlx::query_scalar("SELECT asset_project_id FROM agent.asset_agents WHERE id=$1")
-            .bind(&agent_id).fetch_optional(pool).await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    } else {
-        sqlx::query_scalar("SELECT asset_project_id FROM asset_agents WHERE id=?")
-            .bind(&agent_id).fetch_optional(&state.agent_db).await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    };
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is required for Agent revocation"))?
+        .agent;
+    let asset_project_id: Option<String> = sqlx::query_scalar(
+        "SELECT asset_project_id FROM agent.asset_agents WHERE id=$1",
+    )
+    .bind(&agent_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let asset_project_id =
         asset_project_id.ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent not found"))?;
-    let target_project_id = require_asset_project_write(&state, &asset_project_id).await?;
-    if postgres_asset {
-        let pool = &state.postgres.as_ref().ok_or_else(|| err(
-            StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"
-        ))?.agent;
-        let response = crate::postgres::pg_revoke_asset_agent(
-            pool, &agent_id, &asset_project_id, target_project_id.as_deref(), now()
-        ).await.map_err(|error| {
-            let status = if error.contains("ASSET_AGENT_REVOKE_CONFLICT") {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            err(status, error)
-        })?;
-        return Ok(Json(response));
-    }
-    let command = RevokeAssetAgentCommand {
-        agent_id: agent_id.clone(),
-        asset_project_id,
-        target_project_id,
-        timestamp_unix: now(),
-    };
-    let task = crate::workspace::workspace_writer_task("asset.agent.revoke");
-    let ticket = state.agent_writer.submit_revoke_asset_agent_task(&task, command)
-        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket.wait().await.map_err(|error| {
+    let target_project_id =
+        require_asset_project_write_postgres(&state, &asset_project_id).await?;
+    let response = crate::postgres::pg_revoke_asset_agent(
+        pool,
+        &agent_id,
+        &asset_project_id,
+        target_project_id.as_deref(),
+        now(),
+    )
+    .await
+    .map_err(|error| {
         let status = if error.contains("ASSET_AGENT_REVOKE_CONFLICT") {
             StatusCode::NOT_FOUND
         } else {
@@ -6100,8 +6086,6 @@ pub async fn revoke_agent(
         };
         err(status, error)
     })?;
-    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(response))
 }
 
