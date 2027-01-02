@@ -1738,14 +1738,14 @@ pub async fn export_memories(
 }
 
 pub async fn delete_experience(
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Cognitive Memory deletion has not yet been migrated to PostgreSQL; refusing SQLite mutation"));
-    }
     State(state): State<Arc<AppState>>,
     Path(experience_id): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Cognitive Memory deletion has not yet been migrated to PostgreSQL; refusing SQLite mutation"));
+    }
     if experience_id.trim().is_empty() || experience_id.len() > 128 {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid experience id"));
     }
