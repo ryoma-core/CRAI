@@ -1667,6 +1667,90 @@ pub async fn load_knowledge_chunk_batch_bounded(
     .map_err(|error| format!("Chunk batch reader task failed: {error}"))?
 }
 
+pub async fn load_knowledge_chunk_batch_bounded_postgres(
+    pool: &sqlx::PgPool,
+    knowledge_root: &std::path::Path,
+    refs: &[crate::retriever::RankedChunkRef],
+    max_source_bytes: usize,
+) -> Result<Vec<crate::retriever::RetrievedChunk>, String> {
+    let mut document_ids = refs.iter()
+        .filter_map(|reference| parse_knowledge_chunk_reference(&reference.chunk_id))
+        .map(|(document_id, _)| document_id)
+        .collect::<Vec<_>>();
+    document_ids.sort();
+    document_ids.dedup();
+
+    let mut selected = Vec::with_capacity(refs.len());
+    if !document_ids.is_empty() {
+        let rows = sqlx::query(
+            "SELECT native_id,namespace,metadata_json
+             FROM agent.navigation_source_catalog
+             WHERE source_kind='knowledge_item' AND native_id=ANY($1)",
+        )
+        .bind(&document_ids)
+        .fetch_all(pool).await
+        .map_err(|error| format!("PostgreSQL Knowledge Item locator lookup failed: {error}"))?;
+        let mut catalog = std::collections::HashMap::<String,(String,Value)>::new();
+        for row in rows {
+            let document_id: String = row.try_get("native_id").map_err(|e|e.to_string())?;
+            let generation_id: String = row.try_get("namespace").map_err(|e|e.to_string())?;
+            let metadata: Value = row.try_get("metadata_json").map_err(|e|e.to_string())?;
+            catalog.insert(document_id,(generation_id,metadata));
+        }
+        for reference in refs {
+            let Some((document_id,chunk_index))=parse_knowledge_chunk_reference(&reference.chunk_id) else { continue; };
+            let Some((generation_id,metadata))=catalog.get(&document_id) else { continue; };
+            let expected_artifact=format!("documents/{document_id}.jsonl");
+            if metadata.get("artifact").and_then(Value::as_str)!=Some(expected_artifact.as_str()) { continue; }
+            let chunk_count=metadata.get("chunk_count").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if chunk_index>=chunk_count { continue; }
+            selected.push((reference.clone(),document_id,generation_id.clone(),chunk_index,chunk_count));
+        }
+    }
+
+    let root=knowledge_root.to_path_buf();
+    let reference_count=refs.len();
+    tokio::task::spawn_blocking(move || {
+        let mut groups=std::collections::BTreeMap::<
+            (String,String),
+            Vec<(usize,usize,crate::retriever::RankedChunkRef)>
+        >::new();
+        for (reference,document_id,generation_id,chunk_index,chunk_count) in selected {
+            groups.entry((generation_id,document_id)).or_default()
+                .push((chunk_index,chunk_count,reference));
+        }
+        let mut chunks=Vec::with_capacity(reference_count);
+        for ((generation_id,document_id),mut references) in groups {
+            references.sort_by_key(|(chunk_index,_,_)|*chunk_index);
+            let indices=references.iter().map(|(chunk_index,_,_)|*chunk_index)
+                .collect::<std::collections::BTreeSet<_>>();
+            let expected_chunk_count=references.first().map(|(_,count,_)|*count).unwrap_or(0);
+            let values=load_generation_chunks_by_indices(
+                &root,&generation_id,&document_id,&indices,expected_chunk_count,max_source_bytes
+            )?;
+            for (chunk_index,_,reference) in references {
+                let Some(value)=values.get(&chunk_index) else { continue; };
+                let content=value.get("content").and_then(Value::as_str).unwrap_or_default().to_string();
+                chunks.push(crate::retriever::RetrievedChunk {
+                    chunk_id:reference.chunk_id,
+                    document_id:document_id.clone(),
+                    source_path:value.get("source_path").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    extension:value.get("extension").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    category:value.get("category").and_then(Value::as_str).unwrap_or("General").to_string(),
+                    subcategory:value.get("subcategory").and_then(Value::as_str).unwrap_or("Unclassified").to_string(),
+                    source_size_bytes:value.get("source_size_bytes").and_then(Value::as_u64).unwrap_or(content.len() as u64),
+                    chunk_index:value.get("chunk_index").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    content,
+                    score:reference.score,
+                    generation_id:Some(generation_id.clone()),
+                    source_sha256:value.get("source_sha256").and_then(Value::as_str).map(str::to_owned),
+                });
+            }
+        }
+        Ok::<_,String>(chunks)
+    }).await.map_err(|error|format!("PostgreSQL Chunk batch reader task failed: {error}"))?
+}
+
 pub async fn search_for_agent(
     state: Arc<AppState>,
     request: SearchRequest,
