@@ -2890,28 +2890,6 @@ async fn persist_agent_role_state_fenced_queued(
     Ok(())
 }
 
-        project_id,
-        run_id,
-        role: role.as_str().to_owned(),
-        stage,
-        cycle,
-        status,
-        output,
-        task_id: Some(task_id),
-        dispatch_id: Some(dispatch_id),
-        lease_owner: Some(lease_owner),
-        lease_epoch: Some(lease_epoch),
-    };
-    let task = crate::workspace::workspace_writer_task("agent.role_state.persist");
-    let ticket = writer
-        .submit_persist_agent_role_state_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Persist fenced Agent role state: {error}"))?;
-    Ok(())
-}
 
 fn record_agent_role_step(
     results: &mut Vec<Value>,
