@@ -1569,120 +1569,64 @@ fn valid_verification_evidence(evidence: &str) -> bool {
 }
 
 pub async fn list_project_tasks(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let items: Vec<Value> = if let Some(pools) = state.postgres.as_ref() {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
-            .bind(&project_id).fetch_one(&pools.agent).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if !exists { return Err(api_error(StatusCode::NOT_FOUND, "Project not found")); }
-        let rows = sqlx::query(
-            "SELECT id,title,status,details_json,created_at,updated_at
-             FROM agent.project_tasks WHERE project_id=$1 ORDER BY updated_at DESC,id"
-        ).bind(&project_id).fetch_all(&pools.agent).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        rows.into_iter().map(|row| {
-            let status:String=row.get("status");
-            json!({"id":row.get::<String,_>("id"),"title":row.get::<String,_>("title"),
-                "status":status,"allowed_transitions":allowed_task_transitions(&status),
-                "details":row.get::<Option<Value>,_>("details_json"),
-                "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
-                "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()})
-        }).collect()
-    } else {
-        let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-            .bind(&project_id).fetch_one(&state.agent_db).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if exists == 0 { return Err(api_error(StatusCode::NOT_FOUND, "Project not found")); }
-        let rows = sqlx::query(
-            "SELECT id,title,status,details_json,created_at,updated_at
-             FROM project_tasks WHERE project_id=? ORDER BY updated_at DESC,id"
-        ).bind(&project_id).fetch_all(&state.agent_db).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        rows.into_iter().map(|row| {
-            let details:Option<String>=row.get("details_json"); let status:String=row.get("status");
-            json!({"id":row.get::<String,_>("id"),"title":row.get::<String,_>("title"),
-                "status":status,"allowed_transitions":allowed_task_transitions(&status),
-                "details":details.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()),
-                "created_at":row.get::<String,_>("created_at"),"updated_at":row.get::<String,_>("updated_at")})
-        }).collect()
-    };
-
-    Ok(Json(json!({ "project_id": project_id, "items": items })))
+    State(state):State<Arc<AppState>>,
+    Path(project_id):Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project Task repository is unavailable"))?;
+    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+        .bind(&project_id).fetch_one(&pools.agent).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if !exists{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
+    let rows=sqlx::query(
+        "SELECT id,title,status,details_json,created_at,updated_at
+         FROM agent.project_tasks WHERE project_id=$1 ORDER BY updated_at DESC,id"
+    ).bind(&project_id).fetch_all(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let items:Vec<Value>=rows.into_iter().map(|row|{
+        let status:String=row.get("status");
+        json!({"id":row.get::<String,_>("id"),"title":row.get::<String,_>("title"),
+            "status":status,"allowed_transitions":allowed_task_transitions(&status),
+            "details":row.get::<Option<Value>,_>("details_json"),
+            "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
+            "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()})
+    }).collect();
+    Ok(Json(json!({"project_id":project_id,"items":items,"storage":"postgresql"})))
 }
-
 pub async fn create_project_task(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
-    Json(payload): Json<CreateProjectTask>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let title = payload.title.trim();
-    if !valid_task_title(title) {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Task title must contain 1 to 200 characters",
-        ));
+    State(state):State<Arc<AppState>>,
+    Path(project_id):Path<String>,
+    Json(payload):Json<CreateProjectTask>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let title=payload.title.trim();
+    if !valid_task_title(title){return Err(api_error(StatusCode::BAD_REQUEST,"Task title must contain 1 to 200 characters"));}
+    if payload.details.as_ref().is_some_and(|details|details.to_string().len()>64*1024){
+        return Err(api_error(StatusCode::BAD_REQUEST,"Task details must be 64 KiB or smaller"));
     }
-    if payload
-        .details
-        .as_ref()
-        .is_some_and(|details| details.to_string().len() > 64 * 1024)
-    {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Task details must be 64 KiB or smaller",
-        ));
-    }
-    let id = Uuid::new_v4().to_string();
-    let details_json = payload.details.as_ref().map(|value| value.to_string());
-    if let Some(pools) = state.postgres.as_ref() {
-        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
-            .bind(&project_id).fetch_one(&pools.agent).await
-            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        if !exists { return Err(api_error(StatusCode::NOT_FOUND,"Project not found")); }
-        sqlx::query("INSERT INTO agent.project_tasks(id,project_id,title,status,details_json) VALUES($1,$2,$3,'planned',$4)")
-            .bind(&id).bind(&project_id).bind(title)
-            .bind(payload.details.clone())
-            .execute(&pools.agent).await
-            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        return Ok(Json(json!({"id":id,"project_id":project_id,"title":title,
-            "status":"planned","details":payload.details})));
-    }
-    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-        .bind(&project_id).fetch_one(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if exists == 0 { return Err(api_error(StatusCode::NOT_FOUND, "Project not found")); }
-    state
-        .agent_writer
-        .execute(
-            "workspace.create_project_task",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "INSERT INTO project_tasks (id,project_id,title,status,details_json) VALUES (?,?,?,'planned',?)",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(title.to_owned()),
-                    details_json
-                        .map(crate::sqlite_writer::SqliteValue::Text)
-                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                ],
-            ).expect_rows_affected(1)],
-        )
-        .await
-        .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
-
-    Ok(Json(json!({
-        "id": id,
-        "project_id": project_id,
-        "title": title,
-        "status": "planned",
-        "details": payload.details
-    })))
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project Task repository is unavailable"))?;
+    let id=Uuid::new_v4().to_string();
+    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+        .bind(&project_id).fetch_one(&mut *tx).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if !exists{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
+    sqlx::query(
+        "INSERT INTO agent.project_tasks(id,project_id,title,status,details_json)
+         VALUES($1,$2,$3,'planned',$4)"
+    ).bind(&id).bind(&project_id).bind(title).bind(payload.details.clone())
+     .execute(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let event_id=Uuid::new_v4().to_string();
+    let event_payload=json!({"task_id":id,"project_id":project_id,"title":title,"status":"planned","details":payload.details});
+    crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"project_task.created",Some(&id),"local_user",event_payload.clone(),chrono::Utc::now().timestamp())
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","project_task",&id,
+        "agent.project_task.created",&event_payload,&event_id,chrono::Utc::now().timestamp())
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id,"project_id":project_id,"title":title,
+        "status":"planned","details":payload.details,"storage":"postgresql"})))
 }
-
 pub async fn create_project(
     State(state):State<Arc<AppState>>,
     headers:HeaderMap,
