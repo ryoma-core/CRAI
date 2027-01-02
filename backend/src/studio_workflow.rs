@@ -1019,6 +1019,7 @@ fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: 
     json!({"stage":"verify","action":"review_completion_evidence","reason":"No actionable tasks remain; review verification evidence and completion state before release"})
 }
 
+#[cfg(test)]
 async fn load_task_records(
     db: SqlitePool,
     project_id: String,
@@ -1053,6 +1054,7 @@ async fn load_task_records(
         .collect())
 }
 
+#[cfg(test)]
 async fn load_latest_scan(
     db: SqlitePool,
     project_id: String,
@@ -1201,6 +1203,7 @@ pub(crate) async fn build_task_work_package_postgres(
     Ok(Some(build_work_package(project_id, project_name, Some(&value))))
 }
 
+#[cfg(test)]
 pub(crate) async fn build_task_work_package(
     db: SqlitePool,
     project_id: String,
@@ -1224,6 +1227,7 @@ pub(crate) async fn build_task_work_package(
     )))
 }
 
+#[cfg(test)]
 pub(crate) async fn build_agent_work_context(
     db: SqlitePool,
     project_id: String,
