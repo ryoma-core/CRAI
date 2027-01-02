@@ -1250,7 +1250,39 @@ pub async fn record_resource_sample(
         sqlx::query("DELETE FROM agent.engineering_resource_samples WHERE project_id=$1 AND (observed_at_unix<$2 OR id NOT IN (SELECT id FROM agent.engineering_resource_samples WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1000))")
             .bind(&project_id).bind(now.saturating_sub(7*24*60*60)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"id":id,"observed_at_unix":now,"diagnosis":diagnosis,"storage":"postgresql"})));
+        let recent:Vec<Value>=sqlx::query_scalar("SELECT DISTINCT ON(project_id) metrics_json->'diagnosis' FROM agent.engineering_resource_samples WHERE observed_at_unix >= $1 AND metrics_json->'diagnosis'->>'status' IN ('normal','warning','critical') ORDER BY project_id,observed_at_unix DESC,id DESC")
+            .bind(now.saturating_sub(120)).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let mut global_severity="normal";
+        for value in recent{
+            match value.get("status").and_then(Value::as_str){
+                Some("critical")=>{global_severity="critical";break;}
+                Some("warning")=>global_severity="warning",
+                _=>{}
+            }
+        }
+        if diagnosis.get("status").and_then(Value::as_str)==Some(global_severity){
+            state.runtime_manager.set_resource_pressure(global_severity);
+        }
+        let critical_indexing_pressure=global_severity=="critical"
+            &&(sample.cpu_percent>=98.0||sample.memory_percent>=95.0||sample.free_memory_mb<512);
+        let sync_snapshot=state.sync_jobs.snapshot().map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,format!("Read Knowledge Sync state: {e}")))?;
+        let mut indexing_control=json!({"action":"none","reason":"resource_pressure_below_indexing_pause_threshold"});
+        if critical_indexing_pressure{
+            if sync_snapshot.as_ref().is_some_and(|job|job.status=="running"&&!job.pause_requested){
+                indexing_control=match state.sync_jobs.request_pause_for_resource_pressure(){
+                    Ok(job)=>json!({"action":"pause_requested","reason":"critical_cpu_or_host_memory_pressure","effective_at":"next_durable_stage_boundary","job_id":job.job_id}),
+                    Err(error)=>json!({"action":"not_applied","reason":error})
+                };
+            }else if sync_snapshot.as_ref().is_some_and(|job|job.status=="running"&&job.pause_requested){
+                indexing_control=json!({"action":"pause_already_requested","reason":"existing_pause_request_preserved"});
+            }else{
+                indexing_control=json!({"action":"not_applied","reason":"no_running_knowledge_sync_job"});
+            }
+        }else if sync_snapshot.as_ref().is_some_and(|job|job.status=="paused"&&job.pause_reason.as_deref()==Some("resource_pressure")){
+            indexing_control=json!({"action":"resume_required","reason":"resource_pressure_recovered","automatic_resume":false,"resume_endpoint":"/api/knowledge/sync/resume"});
+        }
+        return Ok(Json(json!({"id":id,"recorded":true,"observed_at_unix":now,"diagnosis":diagnosis,
+            "indexing_control":indexing_control,"retention":{"max_age_days":7,"max_samples_per_project":1000},"storage":"postgresql"})));
     }
     let task_id = Uuid::new_v4().to_string();
     let created_at_unix_ms = now.saturating_mul(1000).max(1);
