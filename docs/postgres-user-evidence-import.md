@@ -182,3 +182,10 @@ The configured inventory contains target table names grouped by their approved t
 Navigation's conversation search now treats PostgreSQL User write routing as authoritative for reads as well: when either `CRAI_POSTGRES_USER_READS=1` or `CRAI_POSTGRES_USER_WRITES=1`, conversation search reads from `user_domain.messages` and `user_domain.conversations` instead of falling back to the SQLite User database. The source resolver applies the same independent User-domain routing, and Navigation's Working Memory existence checks use the same read-authority decision. Navigation's QueryExecution scope checks use the PostgreSQL Evidence pool whenever Evidence PostgreSQL routing is enabled. This prevents a split-brain read where writes have moved to PostgreSQL but Navigation still searches stale SQLite rows.
 
 This is a routing correction, not proof that every Navigation source/API has completed migration. Workspace, Agent Run, Knowledge, Asset, and other Navigation source paths still require domain-by-domain verification and parity before SQLite can be retired.
+
+
+### Navigation status and Agent arbitration analytics read routing
+
+The Navigation status endpoint now reads its Navigation catalog, Knowledge item/chunk counts, and indexed-term/category coverage from PostgreSQL when PostgreSQL Navigation routing is enabled. It no longer consults the SQLite Navigation index-state tables in that mode. The existing SQLite status query remains only for the SQLite routing path.
+
+Agent arbitration analytics are also routed by `CRAI_POSTGRES_AGENT_WRITES=1`: the longitudinal arbitration history reads Developer role-state JSON from `agent.agent_run_role_states`, and the project arbitration-quality endpoint reads human labels from `agent.agent_arbitration_labels`. These changes cover read paths only. Arbitration-label submission and its trusted cross-system ledger event still require a coordinated PostgreSQL write-path migration; do not enable a cutover on the strength of these read-path changes alone.
