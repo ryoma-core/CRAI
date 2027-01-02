@@ -332,9 +332,18 @@ pub async fn approve_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let path: Option<String> = sqlx::query_scalar("SELECT path FROM project_patch_proposals WHERE id=? AND project_id=? AND status='proposed'")
-        .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let path: Option<String> = if let Some(pools) = state.postgres.as_ref() {
+        sqlx::query_scalar(
+            "SELECT path FROM agent.project_patch_proposals
+             WHERE id=$1 AND project_id=$2 AND status='proposed'"
+        ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    } else {
+        sqlx::query_scalar(
+            "SELECT path FROM project_patch_proposals WHERE id=? AND project_id=? AND status='proposed'"
+        ).bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    };
     let path = path.ok_or_else(|| {
         api_error(
             StatusCode::CONFLICT,
@@ -346,12 +355,36 @@ pub async fn approve_patch_proposal(
         project_id,
         patch_id,
     };
+    if let Some(pools) = state.postgres.as_ref() {
+        let mut tx = pools.agent.begin().await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let updated = sqlx::query(
+            "UPDATE agent.project_patch_proposals SET status='approved',updated_at=now()
+             WHERE id=$1 AND project_id=$2 AND status='proposed'"
+        ).bind(&patch_id).bind(&project_id).execute(&mut *tx).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if updated.rows_affected()!=1 {
+            return Err(api_error(StatusCode::CONFLICT,
+                "Patch proposal not found or not in proposed state"));
+        }
+        sqlx::query(
+            "INSERT INTO agent.project_patch_events
+             (id,proposal_id,project_id,event_type,from_status,to_status,actor)
+             VALUES($1,$2,$3,'approved','proposed','approved','local_user')"
+        ).bind(Uuid::new_v4().to_string()).bind(&patch_id).bind(&project_id)
+         .execute(&mut *tx).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,&project_id,"patch.approved",Some(&patch_id),"local_user",json!({}),
+            chrono::Utc::now().timestamp()
+        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        return Ok(Json(json!({"id":patch_id,"status":"approved","applied":false,"audit_recorded":true})));
+    }
     let task = workspace_writer_task("workspace.patch_proposal.approve");
-    let ticket = state
-        .agent_writer
-        .submit_patch_proposal_approve_task(&task, command)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let ticket = state.agent_writer.submit_patch_proposal_approve_task(&task, command)
+        .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     let result = ticket.wait().await.map_err(|error| {
         if error.contains("PATCH_PROPOSAL_CONFLICT:") {
             api_error(StatusCode::CONFLICT, error)
