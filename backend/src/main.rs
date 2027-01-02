@@ -1737,6 +1737,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Explicit operator-only cleanup of legacy durable-domain Elasticsearch
     // projections. This runs before maintenance workers and never touches
     // execution-scoped workspace documents or whole indices.
+    let inspect_legacy_es_requested = std::env::var("CRAI_ELASTICSEARCH_INSPECT_LEGACY_DOMAIN_PROJECTIONS")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if inspect_legacy_es_requested {
+        let inventory = workspace_manager.inspect_legacy_domain_projections().await
+            .map_err(|error| std::io::Error::other(format!("Legacy Elasticsearch projection inventory failed: {error}")))?;
+        println!("CRAI legacy Elasticsearch durable-domain projection inventory: {inventory}");
+        println!("Read-only inventory completed; no Elasticsearch documents were deleted.");
+        return Ok(());
+    }
     let purge_legacy_es_requested = std::env::var("CRAI_ELASTICSEARCH_PURGE_LEGACY_DOMAIN_PROJECTIONS")
         .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     if purge_legacy_es_requested {
