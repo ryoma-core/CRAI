@@ -176,6 +176,7 @@ This is a bounded Chat and worker cutover, not a claim that every User/Evidence 
 - Agent Run role-state persistence now writes PostgreSQL for both task-scoped fenced role checkpoints and non-task role states; the runtime feature-flagged SQLite fallback was removed from these write paths.
 - Same-run Agent role-state context now reads the PostgreSQL role-state repositories, including task-scoped checkpoints and shared task workspace context. Execution-stage updates and stage-budget lookups are PostgreSQL-only.
 - Agent project semantic scan selection, symbol search, architecture inspection, and symbol-impact analysis now read PostgreSQL workspace scan and JSONB semantic-file repositories without SQLite fallback.
+- Native runtime telemetry ingestion and history now use PostgreSQL Telemetry tables; SQLite telemetry schema initialization is test-only and removed from backend startup.
 - Agent Run creation (including atomic Dispatch-to-Run linking and start Outbox event), execution-span linking, and finalization (including Dispatch fencing, Task status update, finalized Outbox, and project audit) now use PostgreSQL without runtime SQLite fallback.
 - Agent Run resume now requires PostgreSQL for stale-run recovery, persisted run/checkpoint metadata, approval/job hydration, and fenced dispatch reacquisition; the runtime feature-flagged SQLite resume fallback is disabled.
 - Agent Run list/detail and cancellation endpoints now read and mutate PostgreSQL only; cancellation keeps the active Dispatch lease valid until the worker commits its fenced finalization.
