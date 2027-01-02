@@ -995,6 +995,9 @@ pub struct CreatePatchBatchFile {
     pub edits: Option<Vec<CreatePatchBatchEdit>>,
 }
 
+pub type CreatePatchBatchItem = CreatePatchBatchFile;
+
+
 #[derive(Debug, Deserialize)]
 pub struct CreatePatchBatch {
     pub title: String,
@@ -1028,6 +1031,42 @@ pub struct PatchBatchCreateCommand {
     pub impact_analysis: Value,
     pub proposals: Vec<PatchBatchProposalRecord>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchProposalRejectCommand {
+    pub project_id: String,
+    pub patch_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectProject {
+    pub root_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleProjectTaskCommand {
+    pub project_id: String,
+    pub task_id: String,
+    pub priority: i64,
+    pub dependencies: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TaskScheduleRequest {
+    pub priority: Option<i64>,
+    pub depends_on: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoverPatchLockCommand {
+    pub project_id: String,
+    pub patch_id: String,
+    pub outcome: String,
+    pub actual_hash: String,
+    pub proposed_hash: String,
+    pub path: String,
+}
+
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatchBatchApproveCommand {
@@ -3842,6 +3881,15 @@ pub async fn create_patch_batch_in_transaction(
         "applied":false,
         "idempotent_replay":false
     }))
+}
+
+
+fn rejected_patch_fingerprint_matches(
+    current: &[(String, String, String)],
+    rejected: &std::collections::BTreeSet<(String, String, String)>,
+) -> bool {
+    current.len() == rejected.len()
+        && current.iter().all(|fingerprint| rejected.contains(fingerprint))
 }
 
 fn patch_batch_idempotency_hash(
