@@ -2010,6 +2010,118 @@ async fn list_archives_postgres(pool: &sqlx::PgPool) -> Result<Vec<ArchiveSummar
     })).collect()
 }
 
+async fn restore_conversation_postgres(
+    pool: &sqlx::PgPool,
+    root: PathBuf,
+    archive_id: String,
+    conversation_id: String,
+) -> Result<usize, String> {
+    use sqlx::Row;
+    let (payload, _) = load_archive_bytes_postgres(pool, root, archive_id.clone()).await?;
+    let mut conversation = None;
+    let mut messages = Vec::new();
+    let mut query_links = Vec::new();
+    let mut retrieval_links = Vec::new();
+    for record in parse_records(&payload)? {
+        match &record {
+            ArchiveRecord::Conversation { id,title,created_at,updated_at,is_archived }
+                if id == &conversation_id => {
+                    conversation = Some((title.clone(),created_at.clone(),updated_at.clone(),*is_archived != 0));
+                }
+            ArchiveRecord::Message { conversation_id: owner,.. } if owner == &conversation_id => {
+                messages.push(record.clone());
+            }
+            ArchiveRecord::QueryLink { message_id,.. } if messages.iter().any(|r| matches!(r, ArchiveRecord::Message{id,..} if id == message_id)) => {
+                query_links.push(record);
+            }
+            ArchiveRecord::RetrievalLink { message_id,.. } if messages.iter().any(|r| matches!(r, ArchiveRecord::Message{id,..} if id == message_id)) => {
+                retrieval_links.push(record);
+            }
+            _ => {}
+        }
+    }
+    let (title,created_at,updated_at,is_archived) =
+        conversation.ok_or_else(|| "Conversation is not part of this Cold Archive".to_owned())?;
+    let message_ids = messages.iter().filter_map(|record| match record {
+        ArchiveRecord::Message { id,.. } => Some(id.clone()),
+        _ => None,
+    }).collect::<HashSet<_>>();
+
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let catalog = sqlx::query(
+        "SELECT restored_at FROM user_domain.cold_archive_conversations \
+         WHERE archive_id=$1 AND conversation_id=$2 FOR UPDATE",
+    ).bind(&archive_id).bind(&conversation_id).fetch_optional(&mut *tx)
+        .await.map_err(|e| e.to_string())?
+        .ok_or_else(|| "Cold Archive conversation is not cataloged".to_owned())?;
+    let restored_at: Option<String> = catalog.try_get("restored_at").map_err(|e| e.to_string())?;
+    if restored_at.is_some() {
+        return Err("Cold Archive conversation is already restored".into());
+    }
+    let existing: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM user_domain.conversations WHERE id=$1)",
+    ).bind(&conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    if existing {
+        return Err("Conversation already exists; refusing to overwrite live data".into());
+    }
+    sqlx::query(
+        "INSERT INTO user_domain.conversations(id,project_id,title,is_archived,created_at,updated_at) \
+         VALUES($1,NULL,$2,$3,$4::timestamptz,$5::timestamptz)",
+    ).bind(&conversation_id).bind(&title).bind(is_archived).bind(&created_at).bind(&updated_at)
+     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+
+    for (index, record) in messages.iter().enumerate() {
+        if let ArchiveRecord::Message {
+            id,conversation_id: owner,role,content,evidence_envelope_json,created_at,
+        } = record {
+            let envelope = evidence_envelope_json.as_ref()
+                .map(|raw| serde_json::from_str::<Value>(raw).map_err(|e| format!("Invalid evidence envelope for message {id}: {e}")))
+                .transpose()?;
+            sqlx::query(
+                "INSERT INTO user_domain.messages(id,conversation_id,role,content,evidence_envelope_json,created_at,sequence_no) \
+                 VALUES($1,$2,$3,$4,$5,$6::timestamptz,$7)",
+            ).bind(id).bind(owner).bind(role).bind(content).bind(envelope).bind(created_at)
+             .bind(index as i64 + 1).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        }
+    }
+    for record in &query_links {
+        if let ArchiveRecord::QueryLink { query_execution_id,message_id } = record {
+            if !message_ids.contains(message_id) { continue; }
+            let linked = sqlx::query(
+                "UPDATE evidence.query_executions SET message_id=$1 \
+                 WHERE id=$2 AND (message_id IS NULL OR message_id=$1)",
+            ).bind(message_id).bind(query_execution_id).execute(&mut *tx)
+             .await.map_err(|e| e.to_string())?;
+            if linked.rows_affected() != 1 {
+                return Err(format!("QueryExecution {query_execution_id} could not be safely relinked"));
+            }
+        }
+    }
+    for record in &retrieval_links {
+        if let ArchiveRecord::RetrievalLink { retrieval_run_id,message_id } = record {
+            if !message_ids.contains(message_id) { continue; }
+            let linked = sqlx::query(
+                "UPDATE evidence.retrieval_runs SET message_id=$1 \
+                 WHERE id=$2 AND (message_id IS NULL OR message_id=$1)",
+            ).bind(message_id).bind(retrieval_run_id).execute(&mut *tx)
+             .await.map_err(|e| e.to_string())?;
+            if linked.rows_affected() != 1 {
+                return Err(format!("RetrievalRun {retrieval_run_id} could not be safely relinked"));
+            }
+        }
+    }
+    let marked = sqlx::query(
+        "UPDATE user_domain.cold_archive_conversations SET restored_at=now() \
+         WHERE archive_id=$1 AND conversation_id=$2 AND restored_at IS NULL",
+    ).bind(&archive_id).bind(&conversation_id).execute(&mut *tx)
+     .await.map_err(|e| e.to_string())?;
+    if marked.rows_affected() != 1 {
+        return Err("Cold Archive restore state changed during the transaction".into());
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(messages.len())
+}
+
 fn api_error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Value>) {
     (status, Json(json!({"error":message.into()})))
 }
@@ -2181,10 +2293,26 @@ pub async fn restore(
     if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
         matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
     }) {
-        return Err(api_error(
-            StatusCode::NOT_IMPLEMENTED,
-            "PostgreSQL Cold Archive restore is not yet enabled; SQLite writes are blocked after User cutover",
-        ));
+        let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
+        })?;
+        return restore_conversation_postgres(
+            pool,
+            state.archive_root.clone(),
+            archive_id.clone(),
+            conversation_id.clone(),
+        ).await
+        .map(|count| Json(json!({"restored":true,"archive_id":archive_id,"conversation_id":conversation_id,"message_count":count})))
+        .map_err(|error| {
+            let status = if error.contains("already exists") || error.contains("already restored") || error.contains("could not be safely relinked") {
+                StatusCode::CONFLICT
+            } else if error.contains("not found") || error.contains("not part") || error.contains("not cataloged") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            api_error(status,error)
+        });
     }
     restore_conversation(state.user_db.clone(),state.archive_root.clone(),archive_id.clone(),conversation_id.clone(),Some(state.user_writer.clone())).await
         .map(|count|Json(json!({"restored":true,"archive_id":archive_id,"conversation_id":conversation_id,"message_count":count})))
