@@ -592,7 +592,6 @@ pub async fn send_message(
                 "evidence_attested_count":attestations.len(),
                 "append_only":true,"lease_fenced":true,"storage":"postgresql"
             })));
-        }
         } else {
             return Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Agent writes are enabled but PostgreSQL is not configured"));
         }
