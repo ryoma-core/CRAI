@@ -5415,7 +5415,7 @@ pub async fn report_job_result(
     headers: HeaderMap,
     Json(p): Json<JobResult>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
+    let (device_id, project_id) = authenticate_agent_postgres(&state, &headers).await?;
     if p.output_files.len() > 32 || p.log_tail.as_ref().is_some_and(|v| v.len() > 16000) {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -5442,32 +5442,21 @@ pub async fn report_job_result(
         None
     };
     if p.success && p.cancelled != Some(true) {
-        let job_context: Option<(String, String)> = if postgres_asset_enabled() {
-            let pool = &state
-                .postgres
-                .as_ref()
-                .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
-                .agent;
-            sqlx::query_as(
-                "SELECT job_type, title FROM agent.asset_jobs WHERE id=$1 AND asset_project_id=$2 AND agent_id=$3 AND status='running'",
-            )
-            .bind(&job_id)
-            .bind(&project_id)
-            .bind(&device_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        } else {
-            sqlx::query_as(
-                "SELECT job_type, title FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'",
-            )
-            .bind(&job_id)
-            .bind(&project_id)
-            .bind(&device_id)
-            .fetch_optional(&state.agent_db)
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        };
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is required for Job result processing"))?
+            .agent;
+        let job_context: Option<(String, String)> = sqlx::query_as(
+            "SELECT job_type,title FROM agent.asset_jobs
+             WHERE id=$1 AND asset_project_id=$2 AND agent_id=$3 AND status='running'",
+        )
+        .bind(&job_id)
+        .bind(&project_id)
+        .bind(&device_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if let Some((job_type, title)) = job_context {
             if matches!(
                 job_type.as_str(),
@@ -5580,26 +5569,14 @@ pub async fn report_job_result(
         vision_failed,
         failure_feedback,
     };
-    let response: Value = if postgres_asset_enabled() {
-        let pool = &state.postgres.as_ref()
-            .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
-            .agent;
-        report_asset_job_result_postgres(pool, &command).await.map_err(|error| {
-            if error.starts_with("ASSET_JOB_RESULT_NOT_FOUND:") {
-                err(StatusCode::NOT_FOUND, error)
-            } else if error.starts_with("ASSET_JOB_RESULT_CONFLICT:") {
-                err(StatusCode::CONFLICT, error)
-            } else {
-                err(StatusCode::INTERNAL_SERVER_ERROR, error)
-            }
-        })?
-    } else {
-        let task = crate::workspace::workspace_writer_task("asset.job.result.report");
-        let ticket = state.agent_writer
-            .submit_report_asset_job_result_task(&task, command)
-            .await
-            .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-        let write_result = ticket.wait().await.map_err(|error| {
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is required for Job results"))?
+        .agent;
+    let response = report_asset_job_result_postgres(pool, &command)
+        .await
+        .map_err(|error| {
             if error.starts_with("ASSET_JOB_RESULT_NOT_FOUND:") {
                 err(StatusCode::NOT_FOUND, error)
             } else if error.starts_with("ASSET_JOB_RESULT_CONFLICT:") {
@@ -5608,9 +5585,6 @@ pub async fn report_job_result(
                 err(StatusCode::INTERNAL_SERVER_ERROR, error)
             }
         })?;
-        serde_json::from_str(write_result.returned_text.as_deref().unwrap_or("{}"))
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    };
     Ok(Json(response))
 }
 
