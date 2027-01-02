@@ -9878,6 +9878,7 @@ async fn chat(
             }
             let span_id = engineering_intelligence::start_agent_execution_span_queued(
                 state.agent_writer.clone(),
+                state.postgres.as_ref().map(|p|&p.agent),
                 engineering_intelligence::AgentExecutionSpanStart {
                     project_id: project_id.to_owned(),
                     task_id: task_id.clone(),
@@ -12699,6 +12700,7 @@ async fn chat(
         {
             let _ = engineering_intelligence::finish_agent_execution_span_queued(
                 state.agent_writer.clone(),
+                state.postgres.as_ref().map(|p|&p.agent),
                 span_id.clone(),
                 dispatch_id.clone(),
                 lease_owner.clone(),
@@ -12970,6 +12972,7 @@ async fn chat(
     {
         let finalized = engineering_intelligence::finish_agent_execution_span_queued(
             state.agent_writer.clone(),
+            state.postgres.as_ref().map(|p|&p.agent),
             span_id.clone(),
             dispatch_id.clone(),
             lease_owner.clone(),
