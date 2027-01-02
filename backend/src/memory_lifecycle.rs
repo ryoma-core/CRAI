@@ -557,10 +557,18 @@ pub fn spawn_cleanup_worker_queued(
     tokio::spawn(async move {
         let mut ticker = interval(Duration::from_secs(60));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        if let Some(postgres_pool) = postgres {
-            // PostgreSQL owns Working Memory in this mode. Do not touch the
-            // legacy SQLite writer or issue SQLite-only WAL maintenance.
-            loop {
+        let postgres_user_writes_enabled = std::env::var("CRAI_POSTGRES_USER_WRITES")
+            .is_ok_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            });
+        if postgres_user_writes_enabled {
+            if let Some(postgres_pool) = postgres {
+                // PostgreSQL owns Working Memory only after the User write cutover.
+                // Merely configuring a PostgreSQL pool must not disable SQLite cleanup.
+                loop {
                 ticker.tick().await;
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -586,6 +594,10 @@ pub fn spawn_cleanup_worker_queued(
                     Ok(_) => {}
                     Err(error) => eprintln!("Working Memory PostgreSQL cleanup deferred: {error}"),
                 }
+                }
+            } else {
+                eprintln!("Working Memory PostgreSQL cleanup unavailable while User writes are enabled.");
+                return;
             }
         }
         loop {
