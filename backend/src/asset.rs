@@ -4048,40 +4048,43 @@ pub async fn report_asset_job_result_postgres(
         )
         .await
         .map_err(|e| format!("ASSET_JOB_RESULT_AUDIT_ERROR: {e}"))?;
-        sqlx::query(
-            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
-             VALUES($1,'project',$2,$3,$4::jsonb,to_timestamp($5),to_timestamp($5))
-             ON CONFLICT(event_id) DO NOTHING",
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &cross_event_id,
+            "asset",
+            "asset_project",
+            &target_project_id,
+            &cross_event_type,
+            &cross_payload,
+            &cross_event_id,
+            now(),
         )
-        .bind(cross_event_id)
-        .bind(&target_project_id)
-        .bind(&cross_event_type)
-        .bind(cross_payload.to_string())
-        .bind(now())
-        .execute(&mut *tx)
         .await
-        .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+        .map_err(|e| format!("ASSET_JOB_RESULT_OUTBOX_ERROR: {e}"))?;
         let control_event_id = format!("asset-job-control:{}:{}:{}", command.job_id, target_project_id, lifecycle_event);
-        sqlx::query(
-            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
-             VALUES($1,'project',$2,$3,$4::jsonb,to_timestamp($5),to_timestamp($5))
-             ON CONFLICT(event_id) DO NOTHING",
-        )
-        .bind(control_event_id)
-        .bind(&target_project_id)
-        .bind(&lifecycle_event)
-        .bind(json!({
+        let control_payload = json!({
+            "project_id": target_project_id,
             "asset_project_id": project_id,
+            "job_id": command.job_id,
             "job_type": job_type,
             "status": status,
             "output_files": command.result.output_files.iter().take(16).collect::<Vec<_>>(),
             "verification_report": command.result.verification_report,
             "error": command.result.error.as_deref().map(|v| v.chars().take(2000).collect::<String>())
-        }).to_string())
-        .bind(now())
-        .execute(&mut *tx)
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &control_event_id,
+            "asset",
+            "asset_job",
+            &command.job_id,
+            &lifecycle_event,
+            &control_payload,
+            &control_event_id,
+            now(),
+        )
         .await
-        .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+        .map_err(|e| format!("ASSET_JOB_RESULT_OUTBOX_ERROR: {e}"))?;
         if let Some(followup) = followup_job.as_ref() {
             let followup_type = if followup.get("status").and_then(Value::as_str) == Some("blocked_by_global_policy") {
                 "asset.job.rework_blocked"
@@ -4089,19 +4092,27 @@ pub async fn report_asset_job_result_postgres(
                 "asset.job.rework_requested"
             };
             let followup_control_id = format!("asset-job-control-rework:{}:{}:{}", command.job_id, target_project_id, followup_type);
-            sqlx::query(
-                "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
-                 VALUES($1,'project',$2,$3,$4::jsonb,to_timestamp($5),to_timestamp($5))
-                 ON CONFLICT(event_id) DO NOTHING",
+            let followup_payload = json!({
+                "project_id": target_project_id,
+                "asset_project_id": project_id,
+                "source_job_id": command.job_id,
+                "job_type": job_type,
+                "status": followup.get("status"),
+                "followup_job": followup
+            });
+            crate::postgres::pg_enqueue_domain_outbox(
+                &mut tx,
+                &followup_control_id,
+                "asset",
+                "asset_job",
+                &command.job_id,
+                followup_type,
+                &followup_payload,
+                &followup_control_id,
+                now(),
             )
-            .bind(followup_control_id)
-            .bind(&target_project_id)
-            .bind(followup_type)
-            .bind(json!({"source_job_id":command.job_id,"followup_job":followup}).to_string())
-            .bind(now())
-            .execute(&mut *tx)
             .await
-            .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+            .map_err(|e| format!("ASSET_JOB_RESULT_OUTBOX_ERROR: {e}"))?;
         }
     }
     tx.commit().await.map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
