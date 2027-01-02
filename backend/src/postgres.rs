@@ -4749,6 +4749,15 @@ pub async fn pg_list_agent_checkpoints(
 }
 
 /// Finalize a running Agent Run and publish its terminal event atomically.
+pub async fn pg_link_agent_run_span(pool:&PgPool,project_id:&str,run_id:&str,dispatch_id:&str,lease_owner:&str,lease_epoch:i64)->Result<bool,String>{
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let changed=sqlx::query("UPDATE agent.agent_execution_spans SET agent_run_id=$1 WHERE span_id=(SELECT span_id FROM agent.agent_execution_spans WHERE project_id=$2 AND dispatch_id=$3 AND lease_owner=$4 AND lease_epoch=$5 AND span_kind='agent_llm_invocation' AND agent_run_id IS NULL ORDER BY started_at_unix_ms DESC LIMIT 1 FOR UPDATE) AND agent_run_id IS NULL")
+        .bind(run_id).bind(project_id).bind(dispatch_id).bind(lease_owner).bind(lease_epoch)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(changed.rows_affected()==1)
+}
+
 pub async fn pg_finalize_agent_run(
     pool: &PgPool,
     run_id: &str,
