@@ -110,3 +110,27 @@ Use a new, strictly increasing `CRAI_POSTGRES_PARITY_SOURCE_REVISION` for each l
 
 A matching mapped checksum is necessary but not sufficient for domain cutover. Domain required-table inventories must still be configured and checked, domain-level parity must be verified, cross-domain recovery/outbox behavior must be rehearsed, and rollback must be validated before any freeze or cutover operation.
 
+## Configure required cutover inventories from reviewed mappings
+
+After inventory refresh and successful completion of every reviewed import, the operator can explicitly derive each domain's `required_tables` list from the registered target mappings. This avoids hand-maintained target table lists and never guesses ownership or names. The operation refuses to configure inventories if any reviewed `copy`/`rebuild` source table lacks a completed run for its current SQLite schema fingerprint, if target mappings collide, or if a domain is already frozen or cut over.
+
+PowerShell example:
+
+```powershell
+$env:CRAI_POSTGRES_CONFIGURE_CUTOVER_REQUIREMENTS = "1"
+$env:CRAI_POSTGRES_CUTOVER_REQUIREMENTS_CONFIRM = "CONFIGURE_REVIEWED_DOMAIN_CUTOVER_REQUIREMENTS"
+$env:CRAI_POSTGRES_MINIMUM_ROLLBACK_SECONDS = "86400"
+
+# Ensure all CRAI_POSTGRES_*_WRITES flags are disabled and stop
+# processes that can write to either SQLite source database.
+& "C:\\PATH\\TO\\crai-backend.exe"
+
+$LASTEXITCODE
+Remove-Item Env:CRAI_POSTGRES_CONFIGURE_CUTOVER_REQUIREMENTS
+Remove-Item Env:CRAI_POSTGRES_CUTOVER_REQUIREMENTS_CONFIRM
+Remove-Item Env:CRAI_POSTGRES_MINIMUM_ROLLBACK_SECONDS
+```
+
+The configured inventory contains target table names grouped by their approved target schema/domain. A successful configuration only records cutover prerequisites and the minimum rollback window. It does not establish content parity, freeze writes, enable PostgreSQL routing, or approve cutover.
+
+
