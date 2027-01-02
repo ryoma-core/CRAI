@@ -9285,24 +9285,69 @@ async fn acknowledge_cognitive_workspace_delivery(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(execution_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let binding = if let Some(pools) = state.postgres.as_ref() {
+        crate::postgres::pg_get_agent_execution_workspace_binding(&pools.agent, &execution_id)
+            .await
+            .map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Workspace binding lookup failed","details":error})),
+            ))?
+    } else {
+        None
+    };
+    if let (Some(pools), Some(binding)) = (state.postgres.as_ref(), binding.as_ref()) {
+        crate::postgres::pg_set_agent_workspace_lifecycle(
+            &pools.agent,
+            &binding.root_execution_id,
+            "closing",
+        )
+        .await
+        .map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Workspace cleanup fence could not be persisted","details":error})),
+        ))?;
+    }
     match state
         .workspace_manager
         .cleanup_execution_after_delivery(&execution_id)
         .await
     {
-        Ok(deleted) => Ok(Json(json!({
-            "execution_id": execution_id,
-            "cleanup": if deleted > 0 { "completed" } else { "deferred_or_already_cleaned" },
-            "deleted_records": deleted
-        }))),
-        Err(error) if error.contains("still active") => Err((
-            StatusCode::CONFLICT,
-            Json(json!({ "error": error, "cleanup": "deferred" })),
-        )),
-        Err(error) => Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": error, "cleanup": "deferred" })),
-        )),
+        Ok(deleted) => {
+            if let (Some(pools), Some(binding)) = (state.postgres.as_ref(), binding.as_ref()) {
+                let lifecycle = if deleted > 0 { "cleaned" } else { "cleanup_pending" };
+                crate::postgres::pg_set_agent_workspace_lifecycle(
+                    &pools.agent,
+                    &binding.root_execution_id,
+                    lifecycle,
+                )
+                .await
+                .map_err(|error| (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"Workspace cleanup outcome could not be persisted","details":error})),
+                ))?;
+            }
+            Ok(Json(json!({
+                "execution_id": execution_id,
+                "cleanup": if deleted > 0 { "completed" } else { "deferred_or_already_cleaned" },
+                "deleted_records": deleted
+            })))
+        }
+        Err(error) => {
+            if let (Some(pools), Some(binding)) = (state.postgres.as_ref(), binding.as_ref()) {
+                let _ = crate::postgres::pg_set_agent_workspace_lifecycle(
+                    &pools.agent,
+                    &binding.root_execution_id,
+                    "cleanup_pending",
+                )
+                .await;
+            }
+            let status = if error.contains("still active") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            Err((status, Json(json!({ "error": error, "cleanup": "deferred" }))))
+        }
     }
 }
 

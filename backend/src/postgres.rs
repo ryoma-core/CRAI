@@ -13497,3 +13497,37 @@ pub async fn pg_get_agent_execution_workspace_binding(
     })
     .transpose()
 }
+
+/// Update the durable lifecycle state for every execution bound to a root
+/// Elasticsearch workspace. Workspace records themselves remain ES-owned.
+pub async fn pg_set_agent_workspace_lifecycle(
+    pool: &PgPool,
+    root_execution_id: &str,
+    lifecycle_state: &str,
+) -> Result<u64, String> {
+    if !matches!(
+        lifecycle_state,
+        "active" | "closing" | "cleanup_pending" | "cleaned" | "failed"
+    ) {
+        return Err("Invalid Agent workspace lifecycle state".into());
+    }
+    let result = sqlx::query(
+        r#"UPDATE agent.execution_workspace_bindings
+           SET lifecycle_state=$2, updated_at=now()
+           WHERE root_execution_id=$1
+             AND (
+               ($2='closing' AND lifecycle_state='active')
+               OR ($2='cleanup_pending' AND lifecycle_state IN ('active','closing','cleanup_pending'))
+               OR ($2='cleaned' AND lifecycle_state IN ('closing','cleanup_pending','cleaned'))
+               OR ($2='failed' AND lifecycle_state IN ('active','closing','cleanup_pending','failed'))
+               OR ($2='active' AND lifecycle_state='active')
+             )"#,
+    )
+    .bind(root_execution_id)
+    .bind(lifecycle_state)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("Update Agent workspace lifecycle state: {error}"))?;
+    Ok(result.rows_affected())
+}
+
