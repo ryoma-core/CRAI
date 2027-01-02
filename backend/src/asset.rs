@@ -3487,42 +3487,81 @@ pub async fn update_job_priority(
     Json(request): Json<UpdateAssetJobPriority>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let target_project_id = require_asset_project_write(&state, &project_id).await?;
+    let target_project_id = require_asset_project_write_postgres(&state, &project_id).await?;
     if !(0..=100).contains(&request.priority) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "priority must be between 0 and 100",
-        ));
+        return Err(err(StatusCode::BAD_REQUEST, "priority must be between 0 and 100"));
     }
     let timestamp = now();
-    let command = UpdateAssetJobPriorityCommand {
-        asset_project_id: project_id.clone(),
-        job_id: job_id.clone(),
-        target_project_id,
-        priority: request.priority,
-        timestamp_unix: timestamp,
-        event_id: format!("{job_id}:priority:{timestamp}:{}", Uuid::new_v4()),
-    };
-    if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let updated=sqlx::query("UPDATE agent.asset_jobs SET priority=$1,updated_at_unix=$2 WHERE id=$3 AND asset_project_id=$4 AND status IN ('awaiting_approval','queued')")
-            .bind(command.priority).bind(command.timestamp_unix).bind(&command.job_id).bind(&command.asset_project_id)
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if updated.rows_affected()!=1 { return Err(err(StatusCode::CONFLICT,"ASSET_JOB_PRIORITY_CONFLICT: Job not found or is no longer editable")); }
-        let payload=json!({"asset_project_id":command.asset_project_id,"job_id":command.job_id,"priority":command.priority,"target_project_id":command.target_project_id});
-        crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&command.event_id,"asset","asset_job",&command.job_id,
-            "asset.job.priority.updated",&payload,&command.event_id,command.timestamp_unix
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"id":command.job_id,"priority":command.priority,"outbox_event":"asset.job.priority.updated"})));
+    let event_id = format!("{job_id}:priority:{timestamp}:{}", Uuid::new_v4());
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is required for Job priority updates"))?
+        .agent;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let updated = sqlx::query(
+        "UPDATE agent.asset_jobs
+         SET priority=$1,updated_at_unix=$2
+         WHERE id=$3 AND asset_project_id=$4
+           AND status IN ('awaiting_approval','queued')",
+    )
+    .bind(request.priority)
+    .bind(timestamp)
+    .bind(&job_id)
+    .bind(&project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if updated.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "ASSET_JOB_PRIORITY_CONFLICT: Job not found or is no longer editable",
+        ));
     }
-    let task=crate::workspace::workspace_writer_task("asset.job.priority.update");
-    let ticket=state.agent_writer.submit_update_asset_job_priority_task(&task,command).await.map_err(|e|err(StatusCode::SERVICE_UNAVAILABLE,e))?;
-    let result=ticket.wait().await.map_err(|e|if e.contains("ASSET_JOB_PRIORITY_CONFLICT"){err(StatusCode::CONFLICT,e)}else{err(StatusCode::INTERNAL_SERVER_ERROR,e)})?;
-    let response:Value=serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}")).map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(response))
+    let payload = json!({
+        "asset_project_id": project_id,
+        "job_id": job_id,
+        "priority": request.priority,
+        "target_project_id": target_project_id
+    });
+    if let Some(target_id) = target_project_id.as_deref() {
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,
+            target_id,
+            "asset.job.priority.updated",
+            Some(&job_id),
+            "asset-workspace",
+            payload.clone(),
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_job",
+        &job_id,
+        "asset.job.priority.updated",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "id": job_id,
+        "priority": request.priority,
+        "outbox_event": "asset.job.priority.updated",
+        "storage": "postgresql"
+    })))
 }
 
 pub async fn list_conversation(
@@ -3732,36 +3771,96 @@ pub async fn approve_job(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let target_project_id = require_asset_project_write(&state, &project_id).await?;
-    let command = ApproveAssetJobCommand {
-        asset_project_id: project_id.clone(),
-        job_id: job_id.clone(),
-        target_project_id,
-        timestamp_unix: now(),
-    };
-    if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let updated=sqlx::query("UPDATE agent.asset_jobs SET status='queued',updated_at_unix=$1 WHERE id=$2 AND asset_project_id=$3 AND status='awaiting_approval'")
-            .bind(command.timestamp_unix).bind(&command.job_id).bind(&command.asset_project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if updated.rows_affected()!=1 { return Err(err(StatusCode::CONFLICT,"ASSET_JOB_APPROVAL_CONFLICT: Job not found or is not awaiting approval")); }
-        let event_id=format!("{}:approved",command.job_id);
-        let payload=json!({"asset_project_id":command.asset_project_id,"job_id":command.job_id,"status":"queued","target_project_id":command.target_project_id,"approval":"explicit_user_action"});
-        crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"asset","asset_job",&command.job_id,
-            "asset.job.approved",&payload,&event_id,command.timestamp_unix
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"id":command.job_id,"status":"queued","audit_recorded":false,"outbox_event":"asset.job.approved"})));
+    let target_project_id = require_asset_project_write_postgres(&state, &project_id).await?;
+    let timestamp = now();
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is required for Job approval"))?
+        .agent;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let updated = sqlx::query(
+        "UPDATE agent.asset_jobs
+         SET status='queued',updated_at_unix=$1
+         WHERE id=$2 AND asset_project_id=$3 AND status='awaiting_approval'",
+    )
+    .bind(timestamp)
+    .bind(&job_id)
+    .bind(&project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if updated.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "ASSET_JOB_APPROVAL_CONFLICT: Job not found or is not awaiting approval",
+        ));
     }
-    let task=crate::workspace::workspace_writer_task("asset.job.approve");
-    let ticket=state.agent_writer.submit_approve_asset_job_task(&task,command).await.map_err(|e|err(StatusCode::SERVICE_UNAVAILABLE,e))?;
-    let result=ticket.wait().await.map_err(|error|{
-        let status=if error.contains("ASSET_JOB_APPROVAL_CONFLICT"){StatusCode::CONFLICT}else{StatusCode::INTERNAL_SERVER_ERROR};
-        err(status,error)
-    })?;
-    let response:Value=serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}")).map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(response))
+    let event_id = format!("{job_id}:approved");
+    let payload = json!({
+        "asset_project_id": project_id,
+        "job_id": job_id,
+        "status": "queued",
+        "target_project_id": target_project_id,
+        "approval": "explicit_user_action",
+        "approved_at_unix": timestamp
+    });
+    if let Some(target_id) = target_project_id.as_deref() {
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,
+            target_id,
+            "asset.job.approved",
+            Some(&job_id),
+            "asset-workspace",
+            payload.clone(),
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::postgres_integrity::append_cross_system_event(
+            &mut *tx,
+            target_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source: "asset".into(),
+                event_type: "asset.job.approved".into(),
+                external_event_id: event_id.clone(),
+                correlation_id: Some(job_id.clone()),
+                actor: Some("asset-workspace".into()),
+                occurred_at_unix: Some(timestamp),
+                payload: payload.clone(),
+                evidence_refs: vec![format!("asset-job:{job_id}")],
+            },
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_job",
+        &job_id,
+        "asset.job.approved",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "id": job_id,
+        "status": "queued",
+        "audit_recorded": target_project_id.is_some(),
+        "outbox_event": "asset.job.approved",
+        "storage": "postgresql"
+    })))
 }
 
 const MAX_GLOBAL_ACTIVE_ASSET_JOBS: i64 = 1;
