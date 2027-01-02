@@ -1257,6 +1257,7 @@ pub async fn restore_snapshot(
 /// crash window where a blob was written successfully but the Snapshot DB
 /// transaction never committed. Call only during startup or while holding the
 /// AppState Snapshot storage lock.
+#[cfg(test)]
 pub async fn collect_unregistered_blob_files(pool: &sqlx::SqlitePool) -> Result<u64, String> {
     let root = storage_root().join("Blobs");
     if !root.exists() {
@@ -1301,6 +1302,7 @@ pub async fn collect_unregistered_blob_files(pool: &sqlx::SqlitePool) -> Result<
     Ok(removed)
 }
 
+#[cfg(test)]
 pub async fn collect_orphaned_blobs(
     pool: &sqlx::SqlitePool,
     writer: &crate::sqlite_writer::SqliteWriteQueue,
@@ -1349,3 +1351,66 @@ pub async fn collect_orphaned_blobs(
     }
     Ok(reclaimed)
 }
+/// Reclaim PostgreSQL-orphaned Snapshot blobs while holding the shared
+/// publication/cleanup lock. Metadata deletion rechecks references after the
+/// file operation, making interrupted cleanup safely retryable.
+pub async fn collect_orphaned_blobs_postgres(
+    pool:&sqlx::PgPool,
+    storage_lock:&crate::lock_order::TrackedMutex<()>,
+)->Result<u64,String>{
+    let _guard=storage_lock.lock().await;
+    let rows=sqlx::query(
+        "SELECT sha256 FROM agent.snapshot_blobs
+         WHERE NOT EXISTS(
+             SELECT 1 FROM agent.snapshot_files
+             WHERE agent.snapshot_files.blob_sha256=agent.snapshot_blobs.sha256
+         ) ORDER BY sha256"
+    ).fetch_all(pool).await.map_err(|e|format!("List PostgreSQL orphaned Snapshot blobs: {e}"))?;
+    let storage=storage_root();
+    let mut reclaimed=0u64;
+    for row in rows{
+        let hash:String=row.get("sha256");
+        let path=blob_path(&storage,&hash)?;
+        match fs::remove_file(&path){
+            Ok(())=>{},
+            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(error)=>return Err(format!("Failed to remove orphaned Snapshot blob {hash}: {error}")),
+        }
+        let result=sqlx::query(
+            "DELETE FROM agent.snapshot_blobs b
+             WHERE b.sha256=$1 AND NOT EXISTS(
+                 SELECT 1 FROM agent.snapshot_files f WHERE f.blob_sha256=b.sha256
+             )"
+        ).bind(&hash).execute(pool).await
+            .map_err(|e|format!("Delete PostgreSQL orphaned Snapshot metadata {hash}: {e}"))?;
+        reclaimed=reclaimed.saturating_add(result.rows_affected());
+    }
+    Ok(reclaimed)
+}
+
+/// Remove finalized content-addressed files that have no PostgreSQL metadata row.
+pub async fn collect_unregistered_blob_files_postgres(pool:&sqlx::PgPool)->Result<u64,String>{
+    let root=storage_root().join("Blobs");
+    if !root.exists(){return Ok(0);}
+    let mut pending=vec![root];
+    let mut removed=0u64;
+    while let Some(directory)=pending.pop(){
+        for entry in fs::read_dir(&directory).map_err(|e|format!("Blob directory read failed: {e}"))?{
+            let entry=entry.map_err(|e|e.to_string())?;
+            let file_type=entry.file_type().map_err(|e|e.to_string())?;
+            if file_type.is_dir(){pending.push(entry.path());continue;}
+            if !file_type.is_file(){continue;}
+            let Some(hash)=entry.file_name().to_str().map(str::to_owned) else {continue;};
+            if hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_hexdigit()){continue;}
+            let registered:bool=sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM agent.snapshot_blobs WHERE sha256=$1)"
+            ).bind(&hash).fetch_one(pool).await.map_err(|e|e.to_string())?;
+            if !registered{
+                fs::remove_file(entry.path()).map_err(|e|format!("Unregistered blob removal failed: {e}"))?;
+                removed=removed.saturating_add(1);
+            }
+        }
+    }
+    Ok(removed)
+}
+
