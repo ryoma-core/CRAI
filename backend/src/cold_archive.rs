@@ -2035,14 +2035,6 @@ async fn restore_conversation(
     Ok(messages.len())
 }
 
-fn postgres_cold_archive_enabled() -> bool {
-    let enabled = |name: &str| std::env::var(name).is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    });
-    // Cold Archive is one consistency boundary: never read PostgreSQL while
-    // compaction/restore writes are still routed to SQLite.
-    enabled("CRAI_POSTGRES_USER_READS") && enabled("CRAI_POSTGRES_USER_WRITES")
-}
 
 pub(crate) async fn search_archives_postgres(
     pool: &sqlx::PgPool,
@@ -2250,16 +2242,17 @@ pub async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Vec<ArchiveSummary>>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    if postgres_cold_archive_enabled() {
-        let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
-        })?;
-        return list_archives_postgres(pool).await.map(Json)
-            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e));
-    }
-    list_archives(&state.user_db).await.map(Json)
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))
+    let pool = state
+        .postgres
+        .as_ref()
+        .map(|pools| &pools.user)
+        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable"))?;
+    list_archives_postgres(pool)
+        .await
+        .map(Json)
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ArchiveConversationSummary {
     pub conversation_id: String,
@@ -2277,48 +2270,39 @@ pub async fn list_conversations(
     headers: HeaderMap,
 ) -> Result<Json<Vec<ArchiveConversationSummary>>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let rows = if postgres_cold_archive_enabled() {
-        let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
-        })?;
-        sqlx::query(
-            "SELECT conversation_id,title,created_at,updated_at,message_count,is_archived,restored_at::text AS restored_at \
-             FROM user_domain.cold_archive_conversations WHERE archive_id=$1 ORDER BY updated_at DESC",
-        ).bind(&archive_id).fetch_all(pool).await
-            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    } else {
-        sqlx::query(
-            "SELECT conversation_id,title,created_at,updated_at,message_count,is_archived,restored_at \
-             FROM cold_archive_conversations WHERE archive_id=? ORDER BY updated_at DESC",
-        ).bind(&archive_id).fetch_all(&state.user_db).await
-            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    };
+    let pool = state
+        .postgres
+        .as_ref()
+        .map(|pools| &pools.user)
+        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable"))?;
+    let rows = sqlx::query(
+        "SELECT conversation_id,title,created_at,updated_at,message_count,is_archived,
+                restored_at::text AS restored_at
+         FROM user_domain.cold_archive_conversations
+         WHERE archive_id=$1 ORDER BY updated_at DESC",
+    )
+    .bind(&archive_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     let items = rows
         .into_iter()
         .map(|row| {
             Ok(ArchiveConversationSummary {
-                conversation_id: row
-                    .try_get("conversation_id")
-                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
-                title: row
-                    .try_get("title")
-                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
-                created_at: row
-                    .try_get("created_at")
-                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
-                updated_at: row
-                    .try_get("updated_at")
-                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
-                message_count: row
-                    .try_get("message_count")
-                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
-                is_archived: row
-                    .try_get::<bool, _>("is_archived")
-                    .or_else(|_| row.try_get::<i64, _>("is_archived").map(|value| value != 0))
-                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
-                restored_at: row
-                    .try_get("restored_at")
-                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+                conversation_id: row.try_get("conversation_id")
+                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
+                title: row.try_get("title")
+                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
+                created_at: row.try_get("created_at")
+                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
+                updated_at: row.try_get("updated_at")
+                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
+                message_count: row.try_get("message_count")
+                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
+                is_archived: row.try_get::<bool, _>("is_archived")
+                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
+                restored_at: row.try_get("restored_at")
+                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -2331,22 +2315,26 @@ pub async fn verify(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let (payload, archive_hash) = if postgres_cold_archive_enabled() {
-        let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
-        })?;
-        load_archive_bytes_postgres(pool, state.archive_root.clone(), archive_id.clone()).await
-    } else {
-        load_archive_bytes(state.user_db.clone(), state.archive_root.clone(), archive_id.clone(), Some(&state.user_writer)).await
-    }.map_err(|e| api_error(StatusCode::CONFLICT, e))?;
-    let records = parse_records(&payload).map_err(|e| api_error(StatusCode::CONFLICT, e))?;
+    let pool = state
+        .postgres
+        .as_ref()
+        .map(|pools| &pools.user)
+        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable"))?;
+    let (payload, archive_hash) = load_archive_bytes_postgres(
+        pool,
+        state.archive_root.clone(),
+        archive_id.clone(),
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    let records = parse_records(&payload).map_err(|error| api_error(StatusCode::CONFLICT, error))?;
     Ok(Json(json!({
-        "archive_id":archive_id,
-        "verified":true,
-        "archive_sha256":archive_hash,
-        "payload_sha256":sha256(&payload),
-        "record_count":records.len(),
-        "uncompressed_size_bytes":payload.len()
+        "archive_id": archive_id,
+        "verified": true,
+        "archive_sha256": archive_hash,
+        "payload_sha256": sha256(&payload),
+        "record_count": records.len(),
+        "uncompressed_size_bytes": payload.len()
     })))
 }
 
@@ -2362,86 +2350,76 @@ pub async fn search(
             "Cold Archive search query exceeds 2048 bytes",
         ));
     }
-    if postgres_cold_archive_enabled() {
-        let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
-        })?;
-        return search_archives_postgres(pool, state.archive_root.clone(), query.q, 8).await
-            .map(Json).map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e));
-    }
-    search_archives(state.user_db.clone(), state.archive_root.clone(), query.q, 8, Some(&state.user_writer))
-        .await.map(Json).map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))
+    let pool = state
+        .postgres
+        .as_ref()
+        .map(|pools| &pools.user)
+        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable"))?;
+    search_archives_postgres(pool, state.archive_root.clone(), query.q, 8)
+        .await
+        .map(Json)
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
+
 pub async fn compact(
     State(state): State<std::sync::Arc<crate::AppState>>,
     headers: HeaderMap,
     Json(request): Json<CompactRequest>,
 ) -> Result<Json<CompactStats>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    }) {
-        let pools = state.postgres.as_ref().ok_or_else(|| {
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL pools are unavailable")
-        })?;
-        return compact_eligible_postgres(
-            &pools.user,
-            &pools.evidence,
-            state.archive_root.clone(),
-            request.older_than_days.unwrap_or(RETENTION_DAYS),
-            request.limit.unwrap_or(100),
-        ).await.map(Json)
-            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e));
-    }
-    compact_eligible_with_writer(
-        state.user_db.clone(),
+    let pools = state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL pools are unavailable"))?;
+    compact_eligible_postgres(
+        &pools.user,
+        &pools.evidence,
         state.archive_root.clone(),
         request.older_than_days.unwrap_or(RETENTION_DAYS),
         request.limit.unwrap_or(100),
-        Some(state.user_writer.clone()),
     )
     .await
     .map(Json)
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
+
 pub async fn restore(
     State(state): State<std::sync::Arc<crate::AppState>>,
     Path((archive_id, conversation_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    }) {
-        let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
-        })?;
-        return restore_conversation_postgres(
-            pool,
-            state.archive_root.clone(),
-            archive_id.clone(),
-            conversation_id.clone(),
-        ).await
-        .map(|count| Json(json!({"restored":true,"archive_id":archive_id,"conversation_id":conversation_id,"message_count":count})))
-        .map_err(|error| {
-            let status = if error.contains("already exists") || error.contains("already restored") || error.contains("could not be safely relinked") {
-                StatusCode::CONFLICT
-            } else if error.contains("not found") || error.contains("not part") || error.contains("not cataloged") {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            api_error(status,error)
-        });
-    }
-    restore_conversation(state.user_db.clone(),state.archive_root.clone(),archive_id.clone(),conversation_id.clone(),Some(state.user_writer.clone())).await
-        .map(|count|Json(json!({"restored":true,"archive_id":archive_id,"conversation_id":conversation_id,"message_count":count})))
-        .map_err(|e|{
-            let status=if e.contains("already exists")||e.contains("already restored")||e.contains("restore conflict")||e.contains("UNIQUE constraint"){StatusCode::CONFLICT}
-                else if e.contains("not found")||e.contains("not part"){StatusCode::NOT_FOUND}
-                else{StatusCode::INTERNAL_SERVER_ERROR};
-            api_error(status,e)
-        })
+    let pool = state
+        .postgres
+        .as_ref()
+        .map(|pools| &pools.user)
+        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable"))?;
+    restore_conversation_postgres(
+        pool,
+        state.archive_root.clone(),
+        archive_id.clone(),
+        conversation_id.clone(),
+    )
+    .await
+    .map(|count| Json(json!({
+        "restored": true,
+        "archive_id": archive_id,
+        "conversation_id": conversation_id,
+        "message_count": count
+    })))
+    .map_err(|error| {
+        let status = if error.contains("already exists")
+            || error.contains("already restored")
+            || error.contains("could not be safely relinked")
+        {
+            StatusCode::CONFLICT
+        } else if error.contains("not found") || error.contains("not part") || error.contains("not cataloged") {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        api_error(status, error)
+    })
 }
 
 pub fn spawn_auto_worker_postgres(
