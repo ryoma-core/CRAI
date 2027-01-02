@@ -2571,25 +2571,21 @@ pub async fn list_jobs(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
     let _target_project_id = require_asset_project_read(&state, &id).await?;
-    let rows=sqlx::query("SELECT j.id,j.title,j.brief,j.status,j.job_type,j.priority,j.parent_job_id,j.revision_number,j.created_at_unix,j.updated_at_unix,j.result_json,(SELECT COUNT(*) FROM asset_jobs child WHERE child.parent_job_id=j.id) AS revision_child_count FROM asset_jobs j WHERE j.asset_project_id=? ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100")
-        .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let rows=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("SELECT j.id,j.title,j.brief,j.status,j.job_type,j.priority,j.parent_job_id,j.revision_number,j.created_at_unix,j.updated_at_unix,j.result_json::text AS result_json,(SELECT COUNT(*) FROM agent.asset_jobs child WHERE child.parent_job_id=j.id) AS revision_child_count FROM agent.asset_jobs j WHERE j.asset_project_id=$1 ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100").bind(&id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query("SELECT j.id,j.title,j.brief,j.status,j.job_type,j.priority,j.parent_job_id,j.revision_number,j.created_at_unix,j.updated_at_unix,j.result_json,(SELECT COUNT(*) FROM asset_jobs child WHERE child.parent_job_id=j.id) AS revision_child_count FROM asset_jobs j WHERE j.asset_project_id=? ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100").bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
 
     // Fetch child collections in two bounded queries instead of issuing two
     // additional queries for every job (up to 201 round trips for one page).
-    let artifact_rows = sqlx::query(
-        "SELECT artifact.job_id,artifact.filename,artifact.size_bytes,artifact.sha256
-         FROM asset_artifacts artifact
-         INNER JOIN (
-             SELECT id FROM asset_jobs
-             WHERE asset_project_id=?
-             ORDER BY created_at_unix DESC,id DESC LIMIT 100
-         ) page_jobs ON page_jobs.id=artifact.job_id
-         ORDER BY artifact.job_id,artifact.filename",
-    )
-    .bind(&id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let artifact_rows=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("SELECT artifact.job_id,artifact.filename,artifact.size_bytes,artifact.sha256 FROM agent.asset_artifacts artifact INNER JOIN (SELECT id FROM agent.asset_jobs WHERE asset_project_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 100) page_jobs ON page_jobs.id=artifact.job_id ORDER BY artifact.job_id,artifact.filename").bind(&id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query("SELECT artifact.job_id,artifact.filename,artifact.size_bytes,artifact.sha256 FROM asset_artifacts artifact INNER JOIN (SELECT id FROM asset_jobs WHERE asset_project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 100) page_jobs ON page_jobs.id=artifact.job_id ORDER BY artifact.job_id,artifact.filename").bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     let mut artifacts_by_job = std::collections::HashMap::<String, Vec<Value>>::new();
     for artifact in artifact_rows {
         let job_id: String = artifact.get("job_id");
@@ -2605,23 +2601,12 @@ pub async fn list_jobs(
             }));
     }
 
-    let promotion_rows = sqlx::query(
-        "SELECT promotion.job_id,promotion.id,promotion.status,
-                promotion.destination_relative_path,promotion.sha256,promotion.error_text
-         FROM asset_promotions promotion
-         INNER JOIN (
-             SELECT id FROM asset_jobs
-             WHERE asset_project_id=?
-             ORDER BY created_at_unix DESC,id DESC LIMIT 100
-         ) page_jobs ON page_jobs.id=promotion.job_id
-         WHERE promotion.asset_project_id=?
-         ORDER BY promotion.created_at_unix DESC,promotion.id DESC",
-    )
-    .bind(&id)
-    .bind(&id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let promotion_rows=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("SELECT promotion.job_id,promotion.id,promotion.status,promotion.destination_relative_path,promotion.sha256,promotion.error_text FROM agent.asset_promotions promotion INNER JOIN (SELECT id FROM agent.asset_jobs WHERE asset_project_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 100) page_jobs ON page_jobs.id=promotion.job_id WHERE promotion.asset_project_id=$1 ORDER BY promotion.created_at_unix DESC,promotion.id DESC").bind(&id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query("SELECT promotion.job_id,promotion.id,promotion.status,promotion.destination_relative_path,promotion.sha256,promotion.error_text FROM asset_promotions promotion INNER JOIN (SELECT id FROM asset_jobs WHERE asset_project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 100) page_jobs ON page_jobs.id=promotion.job_id WHERE promotion.asset_project_id=? ORDER BY promotion.created_at_unix DESC,promotion.id DESC").bind(&id).bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     let mut promotion_by_job = std::collections::HashMap::<String, Value>::new();
     for row in promotion_rows {
         let job_id: String = row.get("job_id");

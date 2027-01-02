@@ -913,3 +913,8 @@ Asset Agent enrollment now consumes a valid, unconsumed pairing code and inserts
 ## PostgreSQL Asset Agent command claim and completion
 
 Migration 0046 adds the Asset Directory table and guards. Agent command polling now performs stale-claim recovery and atomic `FOR UPDATE SKIP LOCKED` claiming in PostgreSQL, incrementing claim_epoch. Command completion validates agent/project/claim epoch and writes directory or game-project directory results plus command status in one PostgreSQL transaction. Promotion completion remains fail-closed because its audit/event/conversation side effects span domains and have not yet been moved into one PostgreSQL transaction. Job dispatch and artifact storage remain outstanding.
+
+
+## PostgreSQL Asset Job read model
+
+Migration 0047 adds PostgreSQL Asset Jobs, Artifact metadata, and Promotions tables with relational constraints, queue indexes, and write-freeze/TRUNCATE guards. The Asset Job list endpoint reads its job page, artifact metadata, and promotion summary from PostgreSQL in PostgreSQL mode. Job creation, approval, dispatch, worker result, and artifact byte publication remain separate migration work and are not implied by this read-path conversion.
