@@ -4080,7 +4080,7 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                             match state.postgres.as_ref() {
                                 None => Err("PostgreSQL Knowledge pool is unavailable".to_owned()),
                                 Some(pools) => {
-                                    let persisted: bool = sqlx::query_scalar(
+                                    match sqlx::query_scalar::<_, bool>(
                                         "SELECT EXISTS(
                                             SELECT 1 FROM knowledge.source_versions v
                                             JOIN knowledge.sources s ON s.id=v.source_id
@@ -4088,12 +4088,14 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                                               AND v.acquisition_status IN ('complete','partial')
                                         )"
                                     ).bind(version_id).bind(source_id)
-                                     .fetch_one(&pools.knowledge).await
-                                     .map_err(|error| format!("Knowledge PostgreSQL persistence check failed: {error}"))?;
-                                    if persisted {
-                                        Ok(format!("knowledge.source_versions/{version_id}"))
-                                    } else {
-                                        Err(format!("Knowledge source version is not durably present in PostgreSQL: {source_id}/{version_id}"))
+                                     .fetch_one(&pools.knowledge).await {
+                                        Ok(true) => Ok(format!("knowledge.source_versions/{version_id}")),
+                                        Ok(false) => Err(format!(
+                                            "Knowledge source version is not durably present in PostgreSQL: {source_id}/{version_id}"
+                                        )),
+                                        Err(error) => Err(format!(
+                                            "Knowledge PostgreSQL persistence check failed: {error}"
+                                        )),
                                     }
                                 }
                             }
@@ -4114,7 +4116,7 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                                     Ok(digest) => match crate::postgres::pg_ack_domain_outbox(
                                         &pool, &event_id, &worker, generation, consumer, Some(&digest)
                                     ).await {
-                                        Ok(true) => println!("Knowledge Outbox event projected and acknowledged: {event_id}"),
+                                        Ok(true) => println!("Knowledge Outbox PostgreSQL persistence confirmed and acknowledged: {event_id}"),
                                         Ok(false) => eprintln!("Knowledge Outbox ACK rejected by lease fence: {event_id}"),
                                         Err(error) => eprintln!("Knowledge Outbox ACK failed for {event_id}: {error}"),
                                     },
@@ -4283,7 +4285,7 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                                     Ok(digest) => match crate::postgres::pg_ack_domain_outbox(
                                         &pool, &event_id, &worker, generation, consumer, Some(&digest)
                                     ).await {
-                                        Ok(true) => println!("Agent Outbox event projected and acknowledged: {event_id}"),
+                                        Ok(true) => println!("Agent Outbox PostgreSQL event confirmed and acknowledged: {event_id}"),
                                         Ok(false) => eprintln!("Agent Outbox ACK rejected by lease fence: {event_id}"),
                                         Err(error) => eprintln!("Agent Outbox ACK failed for {event_id}: {error}"),
                                     },
@@ -4391,7 +4393,7 @@ fn spawn_asset_outbox_consumer(state: Arc<AppState>) {
                                     Ok(digest) => match crate::postgres::pg_ack_domain_outbox(
                                         &pool,&event_id,&worker,generation,consumer,Some(&digest)
                                     ).await {
-                                        Ok(true) => println!("Asset Outbox event projected and acknowledged: {event_id}"),
+                                        Ok(true) => println!("Asset Outbox PostgreSQL event confirmed and acknowledged: {event_id}"),
                                         Ok(false) => eprintln!("Asset Outbox ACK rejected by lease fence: {event_id}"),
                                         Err(error) => eprintln!("Asset Outbox ACK failed for {event_id}: {error}"),
                                     },
