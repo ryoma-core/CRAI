@@ -3808,7 +3808,14 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                                                      ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,is_archived=TRUE,updated_at=now()
                                                      WHERE user_domain.conversations.project_id=EXCLUDED.project_id"
                                                 ).bind(conversation_id).bind(project_id).bind(title).execute(user_pool).await
-                                                 .map(|_| conversation_id.to_owned()).map_err(|error| error.to_string())
+                                                 .map_err(|error| error.to_string())
+                                                 .and_then(|result| {
+                                                     if result.rows_affected() == 1 {
+                                                         Ok(conversation_id.to_owned())
+                                                     } else {
+                                                         Err("Project archive conversation ID is already owned by another project".to_owned())
+                                                     }
+                                                 })
                                             } else {
                                                 match sqlx::query_scalar::<_, Option<String>>(
                                                     "SELECT (SELECT id FROM user_domain.conversations WHERE project_id=$1
