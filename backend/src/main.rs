@@ -10154,6 +10154,50 @@ async fn chat(
             }
         };
 
+        // Persist the durable root identity-to-workspace binding in PostgreSQL.
+        // Workspace bodies remain exclusively in Elasticsearch.
+        if let Some(project_id) = project_id {
+            let workspace = cognitive_workspace_lease.as_ref().ok_or_else(|| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "error": "Project reasoning requires an active Elasticsearch workspace"
+                    })),
+                )
+            })?;
+            let agent_pool = &state
+                .postgres
+                .as_ref()
+                .ok_or_else(|| {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"error":"PostgreSQL Agent pool is unavailable"})),
+                    )
+                })?
+                .agent;
+            crate::postgres::pg_bind_agent_execution_workspace(
+                agent_pool,
+                execution_id,
+                execution_id,
+                workspace.id(),
+                project_id,
+                None,
+                None,
+                parent_execution_id.as_deref(),
+                "root",
+            )
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "Root execution workspace binding failed",
+                        "details": error
+                    })),
+                )
+            })?;
+        }
+
         // Plans and intent live in the execution-scoped Elasticsearch workspace.
         // PostgreSQL stores durable Working Memory metadata only; prompt, plan, and retrieved document bodies remain in the execution-scoped Elasticsearch workspace.
         if let Some(workspace) = cognitive_workspace_lease.as_ref() {
