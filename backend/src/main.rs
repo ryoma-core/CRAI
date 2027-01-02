@@ -10891,11 +10891,15 @@ async fn chat(
     }
 
     if user_query.is_some() {
-        let cognitive_context = cognitive_memory::build_context(
-            agent_db.clone(),
-            user_query.clone().unwrap_or_default(),
-        )
-        .await;
+        let cognitive_context=match state.postgres.as_ref() {
+            Some(postgres)=>cognitive_memory::build_context(
+                &postgres.agent,user_query.clone().unwrap_or_default()
+            ).await,
+            None=>{
+                eprintln!("PostgreSQL Cognitive Memory repository unavailable; SQLite chat-context fallback is disabled");
+                String::new()
+            }
+        };
         if !cognitive_context.is_empty() {
             if let Some(system_message) = payload
                 .get_mut("messages")
