@@ -128,7 +128,8 @@ fn validate(input: &NativeTelemetryInput) -> bool {
         })
 }
 
-pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+#[cfg(test)]
+async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"CREATE TABLE IF NOT EXISTS native_runtime_telemetry (
             id TEXT PRIMARY KEY,
