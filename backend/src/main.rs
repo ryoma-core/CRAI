@@ -3998,7 +3998,7 @@ fn valid_agent_outbox_payload(event_type: &str, payload: &Value) -> bool {
 fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
     tokio::spawn(async move {
         let worker = format!("crai-knowledge-outbox-{}", Uuid::new_v4());
-        let consumer = "crai-elasticsearch-knowledge-v1";
+        let consumer = "crai-postgres-knowledge-confirm-v1";
         let Some(pools) = state.postgres.as_ref() else {
             eprintln!("Knowledge Outbox consumer disabled: PostgreSQL is not configured");
             return;
@@ -4043,7 +4043,29 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                         {
                             Err(format!("Unsupported or malformed Knowledge outbox event: {event_type}"))
                         } else {
-                            state.workspace_manager.project_knowledge_source(source_id, version_id, &payload).await
+                            // Knowledge source/version/artifact records are durable PostgreSQL data.
+                            // Do not create a permanent Elasticsearch copy: ES is reserved for
+                            // execution-scoped retrieval context and is cleaned after delivery.
+                            match state.postgres.as_ref() {
+                                None => Err("PostgreSQL Knowledge pool is unavailable".to_owned()),
+                                Some(pools) => {
+                                    let persisted: bool = sqlx::query_scalar(
+                                        "SELECT EXISTS(
+                                            SELECT 1 FROM knowledge.source_versions v
+                                            JOIN knowledge.sources s ON s.id=v.source_id
+                                            WHERE v.id=$1 AND v.source_id=$2
+                                              AND v.acquisition_status IN ('complete','partial')
+                                        )"
+                                    ).bind(version_id).bind(source_id)
+                                     .fetch_one(&pools.knowledge).await
+                                     .map_err(|error| format!("Knowledge PostgreSQL persistence check failed: {error}"))?;
+                                    if persisted {
+                                        Ok(format!("knowledge.source_versions/{version_id}"))
+                                    } else {
+                                        Err(format!("Knowledge source version is not durably present in PostgreSQL: {source_id}/{version_id}"))
+                                    }
+                                }
+                            }
                         };
                         lease_heartbeat.abort();
                         if lease_lost.load(Ordering::Acquire) {
