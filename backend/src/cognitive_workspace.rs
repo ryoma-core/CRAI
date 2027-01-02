@@ -1645,7 +1645,7 @@ impl WorkspaceManager {
             return Err("Elasticsearch is disabled; Asset projection cannot be acknowledged".into());
         }
         if event_id.trim().is_empty()
-            || !event_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || !event_id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
             || !(event_type.starts_with("asset.job.") || event_type.starts_with("blender.job.") || event_type.starts_with("game.e2e."))
         {
             return Err("Asset projection event identity is invalid".into());
