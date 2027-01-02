@@ -249,7 +249,7 @@ fn navigation_artifact_document_terms(
     Ok(document_terms)
 }
 
-fn navigation_document_category(source_path: &str) -> String {
+pub(crate) fn navigation_document_category(source_path: &str) -> String {
     std::path::Path::new(source_path)
         .components()
         .next()
