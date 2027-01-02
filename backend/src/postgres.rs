@@ -68,8 +68,10 @@ pub async fn connect_and_migrate_from_env(
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
     else {
-        println!("CRAI PostgreSQL migration store: not configured; SQLite remains active.");
-        return Ok(None);
+        return Err(
+            "CRAI_POSTGRES_URL is required: SQLite is not a production domain-store fallback."
+                .into(),
+        );
     };
 
     let migration_pool = open_pool(&url, "CRAI_POSTGRES_MIGRATION_POOL_MAX", 2).await?;
