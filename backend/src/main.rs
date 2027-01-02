@@ -1751,6 +1751,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
+    spawn_workspace_outbox_consumer(state.clone());
     spawn_agent_outbox_consumer(state.clone());
     spawn_knowledge_outbox_consumer(state.clone());
     spawn_asset_outbox_consumer(state.clone());
@@ -3713,6 +3714,105 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                 }
                 Err(error) => {
                     eprintln!("Knowledge Outbox claim failed: {error}");
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+        }
+    });
+}
+
+fn spawn_workspace_outbox_consumer(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let worker = format!("crai-workspace-outbox-{}", Uuid::new_v4());
+        let consumer = "crai-postgres-user-project-lifecycle-v1";
+        let Some(pools) = state.postgres.as_ref() else {
+            eprintln!("Workspace Outbox consumer disabled: PostgreSQL is not configured");
+            return;
+        };
+        let pool = pools.runtime.clone();
+        let user_pool = pools.user.clone();
+        loop {
+            let writes_enabled = std::env::var("CRAI_POSTGRES_USER_WRITES")
+                .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+            if !writes_enabled {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
+            if let Err(error) = crate::postgres::pg_dead_letter_exhausted_domain_outbox(&pool, 100).await {
+                eprintln!("Workspace Outbox dead-letter sweep failed: {error}");
+            }
+            match crate::postgres::pg_claim_domain_outbox(&pool, "workspace", &worker, 8, 120).await {
+                Ok(events) if events.is_empty() => tokio::time::sleep(Duration::from_secs(2)).await,
+                Ok(events) => {
+                    for event in events {
+                        let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or(0);
+                        let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+                        let project_id = payload.get("project_id").and_then(Value::as_str).unwrap_or_default();
+                        let result: Result<(), String> = if event_id.is_empty() || generation < 1 || project_id.trim().is_empty() {
+                            Err("Malformed Workspace lifecycle outbox event".into())
+                        } else {
+                            match event_type.as_str() {
+                                "workspace.project.archive_upsert" => {
+                                    let title = payload.get("title").and_then(Value::as_str).unwrap_or("프로젝트");
+                                    let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
+                                    let operation = if let Some(conversation_id) = conversation_id {
+                                        sqlx::query(
+                                            "INSERT INTO user_domain.conversations(id,project_id,title,is_archived)
+                                             VALUES($1,$2,$3,TRUE)
+                                             ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,is_archived=TRUE,updated_at=now()
+                                             WHERE user_domain.conversations.project_id=EXCLUDED.project_id"
+                                        ).bind(conversation_id).bind(project_id).bind(title)
+                                         .execute(&user_pool).await.map(|_| ()).map_err(|error| error.to_string())
+                                    } else {
+                                        let existing: Option<String> = sqlx::query_scalar(
+                                            "SELECT id FROM user_domain.conversations WHERE project_id=$1
+                                             ORDER BY created_at ASC,id ASC LIMIT 1"
+                                        ).bind(project_id).fetch_optional(&user_pool).await.map_err(|error| error.to_string())?;
+                                        if let Some(existing) = existing {
+                                            sqlx::query("UPDATE user_domain.conversations SET is_archived=TRUE,title=$2,updated_at=now() WHERE id=$1 AND project_id=$3")
+                                                .bind(existing).bind(title).bind(project_id).execute(&user_pool).await
+                                                .map(|_| ()).map_err(|error| error.to_string())
+                                        } else {
+                                            sqlx::query("INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)")
+                                                .bind(Uuid::new_v4().to_string()).bind(project_id).bind(title).execute(&user_pool).await
+                                                .map(|_| ()).map_err(|error| error.to_string())
+                                        }
+                                    };
+                                    operation
+                                }
+                                "workspace.project.archive_delete" => {
+                                    sqlx::query("DELETE FROM user_domain.conversations WHERE project_id=$1")
+                                        .bind(project_id).execute(&user_pool).await
+                                        .map(|_| ()).map_err(|error| error.to_string())
+                                }
+                                _ => Err(format!("Unsupported Workspace lifecycle event: {event_type}")),
+                            }
+                        };
+                        match result {
+                            Ok(()) => {
+                                let digest = format!("{:x}", sha2::Sha256::digest(
+                                    serde_json::to_vec(&json!({"event_id":event_id,"event_type":event_type,"payload":payload})).unwrap_or_default()
+                                ));
+                                if let Err(error) = crate::postgres::pg_ack_domain_outbox(
+                                    &pool, &event_id, &worker, generation, consumer, Some(&digest)
+                                ).await {
+                                    eprintln!("Workspace Outbox acknowledgement failed for {event_id}: {error}");
+                                }
+                            }
+                            Err(error) => {
+                                if let Err(retry_error) = crate::postgres::pg_nack_domain_outbox(
+                                    &pool, &event_id, &worker, generation, &error
+                                ).await {
+                                    eprintln!("Workspace Outbox retry scheduling failed for {event_id}: {retry_error}");
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Workspace Outbox claim failed: {error}");
                     tokio::time::sleep(Duration::from_secs(5)).await;
                 }
             }
