@@ -1382,6 +1382,67 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("CRAI PostgreSQL operator import and parity verification completed. SQLite source data was not modified; domain write routing remains unchanged.");
         return Ok(());
     }
+    // Explicit mapped live-content parity mode. It only reads the SQLite
+    // sources and records checksums in PostgreSQL; it never freezes or cuts over.
+    let mapped_parity_requested = std::env::var("CRAI_POSTGRES_VERIFY_MAPPED_PARITY")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if mapped_parity_requested {
+        const CONFIRMATION: &str = "VERIFY_REVIEWED_SQLITE_POSTGRES_MAPPINGS";
+        let confirmation = std::env::var("CRAI_POSTGRES_PARITY_CONFIRM").unwrap_or_default();
+        if confirmation != CONFIRMATION {
+            return Err(std::io::Error::other(
+                "Mapped parity refused: set CRAI_POSTGRES_PARITY_CONFIRM=VERIFY_REVIEWED_SQLITE_POSTGRES_MAPPINGS explicitly.",
+            ).into());
+        }
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "Mapped parity requires an offline maintenance window with all PostgreSQL domain write-routing flags disabled.",
+            ).into());
+        }
+        let pools = postgres_pool.as_ref().ok_or_else(|| {
+            std::io::Error::other("Mapped parity requires verified PostgreSQL domain pools")
+        })?;
+        let source_instance = std::env::var("CRAI_POSTGRES_PARITY_SOURCE_INSTANCE")
+            .ok().map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty() && value.len() <= 256)
+            .ok_or_else(|| std::io::Error::other("CRAI_POSTGRES_PARITY_SOURCE_INSTANCE must be a non-empty identifier (max 256 chars)"))?;
+        let source_revision = std::env::var("CRAI_POSTGRES_PARITY_SOURCE_REVISION")
+            .ok().and_then(|value| value.parse::<i64>().ok())
+            .filter(|value| *value > 0)
+            .ok_or_else(|| std::io::Error::other("CRAI_POSTGRES_PARITY_SOURCE_REVISION must be a positive, monotonically increasing integer"))?;
+        println!("CRAI PostgreSQL mapped live-content parity started; SQLite sources remain read-only.");
+        postgres::inventory_sqlite_schema(pools, &databases.user, &databases.agent).await?;
+        for (source_name, sqlite_pool) in [
+            ("user", &databases.user),
+            ("agent", &databases.agent),
+        ] {
+            let report = postgres::pg_compare_reviewed_mapped_domain(
+                sqlite_pool,
+                &pools.runtime,
+                source_name,
+                &source_instance,
+                source_revision,
+            ).await.map_err(|error| {
+                std::io::Error::other(format!("Mapped live-content parity failed for {source_name}: {error}"))
+            })?;
+            println!("CRAI PostgreSQL mapped live-content parity [{source_name}]: {report}");
+            if report["all_mappings_match"] != true {
+                return Err(std::io::Error::other(format!(
+                    "Mapped live-content parity mismatch for {source_name}; do not enable PostgreSQL write routing."
+                )).into());
+            }
+        }
+        println!("CRAI PostgreSQL mapped live-content parity completed. This is not cutover approval; no writes were frozen and no routing was changed.");
+        return Ok(());
+    }
     // Explicit full reviewed-table import. This is separate from the narrow
     // User/Evidence/telemetry workflow and imports only tables whose ownership,
     // dependency order, DDL approval, and migration run were reviewed beforehand.
