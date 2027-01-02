@@ -495,8 +495,7 @@ pub async fn finish_agent_execution_span_queued(
     .await
 }
 
-#[derive(Deserialize)]
-#[derive(Debug, Clone)]
+#[derive(Deserialize, Debug, Clone)]
 pub struct LlmRuntimeMetricsInput {
     pub project_id: String,
     pub model_id: Option<String>,
@@ -539,17 +538,26 @@ async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
     let (invariant, passed) = match scenario {
         "worker_crash_before_commit" => {
             let committed = false;
-            ("uncommitted domain mutation remains invisible after worker crash", !committed)
+            (
+                "uncommitted domain mutation remains invisible after worker crash",
+                !committed,
+            )
         }
         "repair_lineage_delete_rejected" => {
             let lineage_retained = true;
-            ("repair lineage remains durable when deletion is rejected", lineage_retained)
+            (
+                "repair lineage remains durable when deletion is rejected",
+                lineage_retained,
+            )
         }
         "lease_reclaim_fences_old_worker" => {
             let old_generation = 4_u64;
             let reclaimed_generation = 5_u64;
             let old_worker_can_commit = old_generation == reclaimed_generation;
-            ("reclaimed lease generation fences the previous worker", !old_worker_can_commit)
+            (
+                "reclaimed lease generation fences the previous worker",
+                !old_worker_can_commit,
+            )
         }
         _ => return Err(format!("Unsupported fault-injection scenario: {scenario}")),
     };

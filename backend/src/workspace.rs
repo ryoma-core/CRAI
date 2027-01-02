@@ -1029,7 +1029,6 @@ pub struct PatchBatchCreateCommand {
     pub proposals: Vec<PatchBatchProposalRecord>,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatchBatchApproveCommand {
     pub project_id: String,
@@ -3845,21 +3844,18 @@ pub async fn create_patch_batch_in_transaction(
     }))
 }
 
-
 fn patch_batch_idempotency_hash(
     title: &str,
     task_id: Option<&str>,
     files: &[CreatePatchBatchFile],
 ) -> Result<String, String> {
-    let canonical = serde_json::to_vec(&(title.trim(), task_id, files))
-        .map_err(|error| format!("Patch Batch idempotency payload serialization failed: {error}"))?;
+    let canonical = serde_json::to_vec(&(title.trim(), task_id, files)).map_err(|error| {
+        format!("Patch Batch idempotency payload serialization failed: {error}")
+    })?;
     Ok(hex::encode(sha2::Sha256::digest(canonical)))
 }
 
-fn apply_exact_text_edits(
-    source: &str,
-    edits: &[CreatePatchBatchEdit],
-) -> Result<String, String> {
+fn apply_exact_text_edits(source: &str, edits: &[CreatePatchBatchEdit]) -> Result<String, String> {
     let mut ranges = Vec::with_capacity(edits.len());
     for edit in edits {
         let mut matches = source.match_indices(&edit.expected_text);
@@ -3867,9 +3863,15 @@ fn apply_exact_text_edits(
             return Err("Exact text edit target was not found".into());
         };
         if matches.next().is_some() {
-            return Err("Exact text edit target is ambiguous; expected text must occur once".into());
+            return Err(
+                "Exact text edit target is ambiguous; expected text must occur once".into(),
+            );
         }
-        ranges.push((start, start + edit.expected_text.len(), edit.replacement.as_str()));
+        ranges.push((
+            start,
+            start + edit.expected_text.len(),
+            edit.replacement.as_str(),
+        ));
     }
     ranges.sort_by_key(|(start, _, _)| *start);
     if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
@@ -3891,7 +3893,12 @@ async fn existing_agent_patch_batch_response(
     let pool = &state
         .postgres
         .as_ref()
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Patch Batch repository is unavailable"))?
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Patch Batch repository is unavailable",
+            )
+        })?
         .agent;
     let batch = sqlx::query(
         "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_hash,impact_analysis_json
@@ -3927,13 +3934,15 @@ async fn existing_agent_patch_batch_response(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let files: Vec<Value> = rows
         .into_iter()
-        .map(|row| json!({
-            "patch_id":row.get::<String,_>("patch_id"),
-            "path":row.get::<String,_>("path"),
-            "expected_sha256":row.get::<String,_>("expected_sha256"),
-            "proposed_sha256":row.get::<String,_>("proposed_sha256"),
-            "unified_diff":row.get::<String,_>("unified_diff")
-        }))
+        .map(|row| {
+            json!({
+                "patch_id":row.get::<String,_>("patch_id"),
+                "path":row.get::<String,_>("path"),
+                "expected_sha256":row.get::<String,_>("expected_sha256"),
+                "proposed_sha256":row.get::<String,_>("proposed_sha256"),
+                "unified_diff":row.get::<String,_>("unified_diff")
+            })
+        })
         .collect();
     Ok(Some(json!({
         "batch_id":batch_id,
