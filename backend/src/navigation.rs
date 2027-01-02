@@ -3480,30 +3480,24 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     static GENERATION_SUMMARY: std::sync::OnceLock<tokio::sync::Mutex<GenerationSummary>> =
         std::sync::OnceLock::new();
 
-    let (traces,catalog,knowledge_items):(i64,i64,i64)=if postgres_navigation_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "PostgreSQL Navigation storage is enabled but unavailable"
-        ))?.agent;
-        let row=sqlx::query(
-            "SELECT
-                (SELECT COUNT(*)::BIGINT FROM agent.navigation_traces) AS traces,
-                COUNT(*)::BIGINT AS catalog,
-                COALESCE(SUM(CASE WHEN source_kind='knowledge_item' THEN 1 ELSE 0 END),0)::BIGINT AS knowledge_items
-             FROM agent.navigation_source_catalog"
-        ).fetch_one(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        (row.try_get("traces").map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?,
-         row.try_get("catalog").map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?,
-         row.try_get("knowledge_items").map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?)
-    }else{
-        let traces:i64=sqlx::query_scalar("SELECT COUNT(*) FROM navigation_traces")
-            .fetch_one(&state.agent_db).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let (catalog,knowledge_items):(i64,i64)=sqlx::query_as(
-            "SELECT COUNT(*),COALESCE(SUM(CASE WHEN source_kind='knowledge_item' THEN 1 ELSE 0 END),0)
-             FROM navigation_source_catalog"
-        ).fetch_one(&state.agent_db).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        (traces,catalog,knowledge_items)
-    };
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Navigation storage is required"))?
+        .agent;
+    let row = sqlx::query(
+        "SELECT
+            (SELECT COUNT(*)::BIGINT FROM agent.navigation_traces) AS traces,
+            COUNT(*)::BIGINT AS catalog,
+            COALESCE(SUM(CASE WHEN source_kind='knowledge_item' THEN 1 ELSE 0 END),0)::BIGINT AS knowledge_items
+         FROM agent.navigation_source_catalog",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let traces: i64 = row.try_get("traces").map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let catalog: i64 = row.try_get("catalog").map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let knowledge_items: i64 = row.try_get("knowledge_items").map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let pointer_path = state
         .knowledge_root
@@ -3617,50 +3611,29 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
         };
 
     let active_generation_key = generation_id.as_deref().unwrap_or("");
-    let (indexed_term_documents, indexed_category_documents, indexed_document_count, indexed_chunk_count):
-        (i64, i64, Option<i64>, Option<i64>) = if postgres_navigation_enabled() {
-        let pool = &state.postgres.as_ref().ok_or_else(|| error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "PostgreSQL Navigation storage is enabled but unavailable",
-        ))?.agent;
-        let (items, chunks) = crate::postgres::pg_knowledge_navigation_index_status(pool)
-            .await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        let term_documents: i64 = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT document_id)::BIGINT
-             FROM agent.navigation_knowledge_chunk_terms WHERE generation_id=$1",
-        )
-        .bind(active_generation_key)
-        .fetch_one(pool)
+    let (indexed_items, indexed_chunks) = crate::postgres::pg_knowledge_navigation_index_status(pool)
         .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        let category_documents: i64 = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT native_id)::BIGINT
-             FROM agent.navigation_source_catalog
-             WHERE source_kind='knowledge_item' AND namespace=$1
-               AND metadata_json ? 'category'",
-        )
-        .bind(active_generation_key)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        (term_documents, category_documents, Some(items), Some(chunks))
-    } else {
-        sqlx::query_as(
-            "SELECT
-                (SELECT COUNT(DISTINCT document_id) FROM navigation_knowledge_terms WHERE generation_id=?),
-                (SELECT COUNT(DISTINCT document_id) FROM navigation_knowledge_categories WHERE generation_id=?),
-                (SELECT document_count FROM navigation_generation_index_state WHERE generation_id=?),
-                (SELECT chunk_count FROM navigation_generation_chunk_index_state WHERE generation_id=?)",
-        )
-        .bind(active_generation_key)
-        .bind(active_generation_key)
-        .bind(active_generation_key)
-        .bind(active_generation_key)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
-    };
+        .map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let indexed_term_documents: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT document_id)::BIGINT
+         FROM agent.navigation_knowledge_chunk_terms WHERE generation_id=$1",
+    )
+    .bind(active_generation_key)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let indexed_category_documents: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT native_id)::BIGINT
+         FROM agent.navigation_source_catalog
+         WHERE source_kind='knowledge_item' AND namespace=$1
+           AND metadata_json ? 'category'",
+    )
+    .bind(active_generation_key)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let indexed_document_count = Some(indexed_items);
+    let indexed_chunk_count = Some(indexed_chunks);
 
     let knowledge_catalog_status = if !generation_manifest {
         "unavailable"
@@ -3677,8 +3650,8 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
 
     Ok(Json(json!({
         "status": status,
-        "catalog_database":if postgres_navigation_enabled() {"postgresql:agent"} else {"agent_db"},
-        "source_databases":if postgres_navigation_enabled() {vec!["postgresql:user","postgresql:agent"]} else {vec!["user_db","agent_db"]},
+        "catalog_database":"postgresql:agent",
+        "source_databases":vec!["postgresql:user","postgresql:agent"],
         "trace_count":traces,
         "catalog_reference_count":catalog,
         "knowledge_item_count":knowledge_items,
