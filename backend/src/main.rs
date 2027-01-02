@@ -4017,8 +4017,7 @@ fn valid_agent_outbox_payload(event_type: &str, payload: &Value) -> bool {
         "agent.round_planned" =>
             outbox_non_empty_string(payload, "run_id")
                 && payload.get("action_round").and_then(Value::as_i64).is_some_and(|round| round > 0),
-        "workspace.project.archive_upsert" | "workspace.project.archive_delete"
-        | "agent.dag_scheduler.stopped" =>
+        "workspace.project.archive_upsert" | "workspace.project.archive_delete" =>
             outbox_non_empty_string(payload, "project_id"),
         _ => false,
     }
