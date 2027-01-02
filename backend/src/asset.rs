@@ -2161,14 +2161,14 @@ pub async fn create_job(
     // Freeze a bounded Project conversation + recent successful Asset snapshot into
     // this Job. The snapshot is immutable for this Job and is passed to the local
     // Agent inside parameters_json / Blender manifest, avoiding cross-project reads.
-    let history_rows = sqlx::query(
-        "SELECT job_id,role,content,created_at_unix FROM asset_conversation_messages
-         WHERE asset_project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 12",
-    )
-    .bind(&id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let history_rows=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("SELECT job_id,role,content,created_at_unix FROM agent.asset_conversation_messages WHERE asset_project_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 12")
+            .bind(&id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query("SELECT job_id,role,content,created_at_unix FROM asset_conversation_messages WHERE asset_project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 12")
+            .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     let history: Vec<Value> = history_rows
         .into_iter()
         .rev()
@@ -2182,17 +2182,14 @@ pub async fn create_job(
         })
         .collect();
 
-    let recent_rows = sqlx::query(
-        "SELECT j.id,j.title,j.job_type,j.result_json,a.sha256,a.size_bytes
-         FROM asset_jobs j
-         LEFT JOIN asset_artifacts a ON a.job_id=j.id AND a.filename='asset.glb'
-         WHERE j.asset_project_id=? AND j.status='succeeded'
-         ORDER BY j.updated_at_unix DESC,j.id DESC LIMIT 5",
-    )
-    .bind(&id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let recent_rows=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("SELECT j.id,j.title,j.job_type,j.result_json::text AS result_json,a.sha256,a.size_bytes FROM agent.asset_jobs j LEFT JOIN agent.asset_artifacts a ON a.job_id=j.id AND a.filename='asset.glb' WHERE j.asset_project_id=$1 AND j.status='succeeded' ORDER BY j.updated_at_unix DESC,j.id DESC LIMIT 5")
+            .bind(&id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query("SELECT j.id,j.title,j.job_type,j.result_json,a.sha256,a.size_bytes FROM asset_jobs j LEFT JOIN asset_artifacts a ON a.job_id=j.id AND a.filename='asset.glb' WHERE j.asset_project_id=? AND j.status='succeeded' ORDER BY j.updated_at_unix DESC,j.id DESC LIMIT 5")
+            .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     let recent_assets: Vec<Value> = recent_rows
         .into_iter()
         .map(|row| {
