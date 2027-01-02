@@ -1075,6 +1075,32 @@ pub async fn list_audit(
 ) -> ApiResult {
     require_control_auth(&headers)?;
     require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if let Some(pools) = state.postgres.as_ref() {
+        let rows = sqlx::query(
+            "SELECT id,event_type,resource_id,actor,details_json::text AS details_json,
+                    previous_hash,event_hash,created_at_unix
+             FROM runtime.project_execution_audit
+             WHERE project_id=$1 ORDER BY ledger_sequence DESC LIMIT 500"
+        ).bind(&project_id).fetch_all(&pools.runtime).await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let events: Vec<Value> = rows.into_iter().map(|row| {
+            let details: String = row.get("details_json");
+            json!({
+                "id":row.get::<String,_>("id"),
+                "event_type":row.get::<String,_>("event_type"),
+                "resource_id":row.get::<Option<String>,_>("resource_id"),
+                "actor":row.get::<String,_>("actor"),
+                "details":serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
+                "previous_hash":row.get::<Option<String>,_>("previous_hash"),
+                "event_hash":row.get::<String,_>("event_hash"),
+                "created_at_unix":row.get::<i64,_>("created_at_unix")
+            })
+        }).collect();
+        return Ok(Json(json!({
+            "project_id":project_id,"events":events,"append_only":true,
+            "hash_chain":"per-project SHA-256","storage":"postgresql"
+        })));
+    }
     let rows=sqlx::query("SELECT id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 500")
         .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let events:Vec<Value>=rows.into_iter().map(|r|{let details:String=r.get("details_json");json!({
