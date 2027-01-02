@@ -2257,6 +2257,67 @@ pub async fn sqlite_live_table_content_checksum(
     Ok((rows.len() as i64,hex::encode(hasher.finalize())))
 }
 
+/// Compute a SQLite source checksum using the PostgreSQL target identity.
+/// This allows reviewed imports to rename a source table without weakening the
+/// checksum domain separator or pretending the source table has the target name.
+pub async fn sqlite_live_mapped_table_content_checksum(
+    pool: &SqlitePool,
+    target_schema: &str,
+    source_table: &str,
+    target_table: &str,
+    primary_key_columns: &[String],
+) -> Result<(i64, String), String> {
+    if !matches!(target_schema,"user_domain"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry")
+        || source_table.trim().is_empty() || source_table.len()>256
+        || target_table.trim().is_empty() || target_table.len()>256
+        || primary_key_columns.is_empty() || primary_key_columns.len()>16
+        || primary_key_columns.iter().any(|key|key.trim().is_empty()||key.len()>256) {
+        return Err("Invalid SQLite mapped live table checksum identity".into());
+    }
+    let columns:Vec<String>=sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info(?) ORDER BY cid"
+    ).bind(source_table).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    if columns.is_empty(){return Err(format!("CHECKSUM_SOURCE_TABLE_MISSING: {source_table}"));}
+    for key in primary_key_columns {
+        if !columns.iter().any(|column|column==key) {
+            return Err(format!("CHECKSUM_PRIMARY_KEY_COLUMN_MISSING: {source_table}.{key}"));
+        }
+    }
+    let actual_primary_key:Vec<String>=sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk"
+    ).bind(source_table).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    if actual_primary_key!=primary_key_columns {
+        return Err(format!("CHECKSUM_PRIMARY_KEY_ORDER_MISMATCH: {source_table} requested={primary_key_columns:?} actual={actual_primary_key:?}"));
+    }
+    let mut query=sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT json_object(");
+    for (index,column) in columns.iter().enumerate(){
+        if index>0{query.push(",");}
+        query.push_bind(column).push(",CASE WHEN typeof(").push_identifier(column)
+            .push(")='blob' THEN char(92)||'x'||hex(").push_identifier(column)
+            .push(") ELSE ").push_identifier(column).push(" END");
+    }
+    query.push(") FROM ").push_identifier(source_table).push(" ORDER BY ");
+    for (index,key) in primary_key_columns.iter().enumerate(){
+        if index>0{query.push(",");}
+        query.push_identifier(key);
+    }
+    let rows:Vec<String>=query.build_query_scalar().fetch_all(pool).await.map_err(|e|e.to_string())?;
+    let mut hasher=sha2::Sha256::new();
+    hasher.update(b"CRAI-POSTGRES-LIVE-TABLE-CHECKSUM-V1");
+    hasher.update(target_schema.as_bytes());
+    hasher.update([0]);
+    hasher.update(target_table.as_bytes());
+    hasher.update([0]);
+    for key in primary_key_columns{hasher.update(key.as_bytes());hasher.update([0]);}
+    for row in &rows {
+        let value:serde_json::Value=serde_json::from_str(row).map_err(|e|format!("CHECKSUM_JSON_PARSE_FAILED: {e}"))?;
+        let canonical=serde_json::to_vec(&value).map_err(|e|e.to_string())?;
+        hasher.update((canonical.len() as u64).to_be_bytes());
+        hasher.update(canonical);
+    }
+    Ok((rows.len() as i64,hex::encode(hasher.finalize())))
+}
+
 pub struct DatabasePools {
     pub user: SqlitePool,
     pub agent: SqlitePool,
