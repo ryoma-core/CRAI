@@ -342,12 +342,14 @@ async fn reject_with_audit(
     message: &str,
     details: Value,
 ) -> ApiError {
-    let audit_details = json!({
-        "reason": reason,
-        "message": message,
-        "details": details,
-        "command": COMMAND_DISPLAY
-    });
+    let audit_details=json!({"reason":reason,"message":message,"details":details,"command":COMMAND_DISPLAY});
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
+        let Some(pool)=state.postgres.as_ref().map(|p|&p.agent) else{return api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Compiler Check repository is unavailable")};
+        return match crate::postgres_integrity::append_project_audit(&mut *pool.acquire().await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not acquire PostgreSQL audit connection"))?,project_id,"compiler_check.rejected",None,"system:compiler-check",audit_details,now_unix()).await{
+            Ok(())=>api_error(status,message),
+            Err(_)=>api_error(StatusCode::INTERNAL_SERVER_ERROR,"Compiler check was rejected, but its audit record could not be persisted")
+        };
+    }
     match append_compiler_check_audit_queued(
         &state.agent_writer,
         project_id.to_owned(),
@@ -624,7 +626,7 @@ async fn persist_compiler_check_result_postgres(pool:&PgPool,command:PersistComp
     let mut attached=0usize;
     for link in links{
         let link_id:String=link.get("id");let task_id:String=link.get("task_id");let test_kind:String=link.get("test_kind");
-        let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM created_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'")
+        let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM updated_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'")
             .bind(&command.project_id).bind(&task_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
         let fresh=latest_patch_at.is_none_or(|patched|command.started_at_unix>patched);
         let succeeded=command.status=="succeeded"&&command.exit_code==Some(0)&&!command.timed_out&&!command.output_limited;
