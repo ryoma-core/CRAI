@@ -4319,6 +4319,12 @@ pub async fn pg_save_agent_checkpoint(
 
 /// Persist an immutable Agent action-round plan and publish it atomically.
 /// Fence Agent DAG mutations against the authoritative PostgreSQL dispatch lease.
+pub async fn pg_assert_agent_dispatch_lease(pool:&PgPool,project_id:&str,run_id:&str,request_payload:&serde_json::Value,now:i64)->Result<(),String>{
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    pg_guard_agent_dispatch_lease_tx(&mut tx,project_id,run_id,request_payload,now).await?;
+    tx.commit().await.map_err(|e|e.to_string())
+}
+
 async fn pg_guard_agent_dispatch_lease_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project_id: &str,
