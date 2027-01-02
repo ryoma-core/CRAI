@@ -15085,21 +15085,24 @@ pub async fn cancel_run(
             json!({"run_id":run_id,"status":"running","cancel_requested":true}),
         ));
     }
-    let row = sqlx::query(
-        "SELECT status,cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?",
-    )
-    .bind(run_id.clone())
-    .bind(project_id.clone())
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
-    let status: String = row.get("status");
-    let requested: Option<i64> = row.get("cancel_requested_at_unix");
-    if requested.is_some() {
-        return Ok(Json(
-            json!({"run_id":run_id,"status":status,"cancel_requested":true,"duplicate":true}),
-        ));
+    let (status,requested)=if std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+        let run=crate::postgres::pg_get_agent_run(pool,&run_id,&project_id).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Agent Run not found"))?;
+        let requested=crate::postgres::pg_agent_run_cancel_requested(pool,&project_id,&run_id).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        (run.status,requested)
+    }else{
+        let row=sqlx::query("SELECT status,cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?")
+            .bind(run_id.clone()).bind(project_id.clone()).fetch_optional(&state.agent_db).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Agent Run not found"))?;
+        (row.get::<String,_>("status"),row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some())
+    };
+    if requested {
+        return Ok(Json(json!({"run_id":run_id,"status":status,"cancel_requested":true,"duplicate":true})));
     }
     Err(api_error(
         StatusCode::CONFLICT,
