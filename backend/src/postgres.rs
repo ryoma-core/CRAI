@@ -298,8 +298,8 @@ pub async fn pg_enqueue_domain_outbox(
     let required_consumer_count = if consumer.is_some() { 1_i32 } else { 0_i32 };
     let result = sqlx::query(
         "INSERT INTO runtime.domain_outbox
-         (event_id,domain,aggregate_type,aggregate_id,event_type,payload,idempotency_key,source_revision,required_consumer_count)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(idempotency_key) DO NOTHING"
+         (event_id,domain,aggregate_type,aggregate_id,event_type,schema_version,payload,idempotency_key,source_revision,required_consumer_count)
+         VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,$9) ON CONFLICT(idempotency_key) DO NOTHING"
     ).bind(event_id).bind(domain).bind(aggregate_type).bind(aggregate_id)
      .bind(event_type).bind(payload).bind(idempotency_key).bind(source_revision)
      .bind(required_consumer_count)
