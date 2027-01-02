@@ -3652,6 +3652,23 @@ async fn list_knowledge_acquisition_artifacts(
     Ok(Json(json!({"artifacts":artifacts,"storage":"postgresql"})))
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct KnowledgeAcquisitionDatasetCreateRequest {
+    name: String,
+    version: String,
+    cases: Vec<knowledge_acquisition_eval::EvidenceCase>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct KnowledgeAcquisitionDatasetRunRequest {
+    artifact_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct KnowledgeAcquisitionEvaluationRequest {
+    cases: Vec<knowledge_acquisition_eval::EvidenceCase>,
+}
+
 #[derive(Deserialize)]
 struct KnowledgeListQuery {
     limit: Option<i64>,
