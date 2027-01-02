@@ -390,14 +390,66 @@ pub async fn pg_ack_domain_outbox(
     let updated=sqlx::query(
         "UPDATE runtime.domain_outbox SET
            processed_at=CASE WHEN $4 THEN now() ELSE NULL END,
-           lease_owner=NULL,lease_expires_at=NULL
+           lease_owner=CASE WHEN $4 THEN NULL ELSE lease_owner END,
+           lease_expires_at=CASE WHEN $4 THEN NULL ELSE lease_expires_at END
          WHERE event_id=$1 AND lease_owner=$2 AND lease_generation=$3
-           AND processed_at IS NULL"
+           AND lease_expires_at > now()
+           AND processed_at IS NULL AND dead_lettered_at IS NULL"
     ).bind(event_id).bind(worker).bind(lease_generation).bind(complete)
       .execute(&mut *tx).await?;
     if updated.rows_affected()!=1 { return Ok(false); }
     tx.commit().await?;
     Ok(true)
+}
+
+/// Return operational counts for one domain's transactional outbox.
+/// This is read-only and intentionally exposes dead letters and expired leases
+/// rather than silently repairing or requeueing them.
+pub async fn pg_domain_outbox_health_report(
+    pool: &PgPool,
+    domain: &str,
+) -> Result<serde_json::Value, String> {
+    if !matches!(domain, "user" | "agent" | "runtime" | "evidence" | "knowledge" | "telemetry") {
+        return Err("Invalid domain outbox health-report domain".into());
+    }
+    let row = sqlx::query(
+        "SELECT
+           COUNT(*) FILTER (WHERE processed_at IS NULL AND dead_lettered_at IS NULL)::bigint AS pending,
+           COUNT(*) FILTER (WHERE processed_at IS NULL AND dead_lettered_at IS NULL AND available_at <= now() AND (lease_expires_at IS NULL OR lease_expires_at <= now()))::bigint AS ready,
+           COUNT(*) FILTER (WHERE processed_at IS NULL AND dead_lettered_at IS NULL AND lease_expires_at > now())::bigint AS leased,
+           COUNT(*) FILTER (WHERE processed_at IS NULL AND dead_lettered_at IS NULL AND lease_expires_at <= now() AND lease_owner IS NOT NULL)::bigint AS expired_leases,
+           COUNT(*) FILTER (WHERE processed_at IS NULL AND dead_lettered_at IS NULL AND attempt_count >= max_attempts AND (lease_expires_at IS NULL OR lease_expires_at <= now()))::bigint AS exhausted_not_dead_lettered,
+           COUNT(*) FILTER (WHERE dead_lettered_at IS NOT NULL)::bigint AS dead_lettered,
+           COUNT(*) FILTER (WHERE processed_at IS NOT NULL)::bigint AS processed,
+           COUNT(*) FILTER (WHERE processed_at IS NULL AND dead_lettered_at IS NULL AND required_consumer_count > 0)::bigint AS requiring_consumers
+         FROM runtime.domain_outbox WHERE domain=$1"
+    ).bind(domain).fetch_one(pool).await.map_err(|e|e.to_string())?;
+    use sqlx::Row;
+    let pending: i64 = row.try_get("pending").map_err(|e|e.to_string())?;
+    let ready: i64 = row.try_get("ready").map_err(|e|e.to_string())?;
+    let leased: i64 = row.try_get("leased").map_err(|e|e.to_string())?;
+    let expired_leases: i64 = row.try_get("expired_leases").map_err(|e|e.to_string())?;
+    let exhausted: i64 = row.try_get("exhausted_not_dead_lettered").map_err(|e|e.to_string())?;
+    let dead_lettered: i64 = row.try_get("dead_lettered").map_err(|e|e.to_string())?;
+    let processed: i64 = row.try_get("processed").map_err(|e|e.to_string())?;
+    let requiring_consumers: i64 = row.try_get("requiring_consumers").map_err(|e|e.to_string())?;
+    let incomplete_deliveries: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM runtime.domain_outbox event
+         WHERE event.domain=$1 AND event.processed_at IS NULL AND event.dead_lettered_at IS NULL
+           AND event.required_consumer_count > 0
+           AND (SELECT COUNT(*) FROM runtime.domain_outbox_deliveries delivery
+                WHERE delivery.event_id=event.event_id) < event.required_consumer_count"
+    ).bind(domain).fetch_one(pool).await.map_err(|e|e.to_string())?;
+    Ok(serde_json::json!({
+        "domain":domain,
+        "pending":pending,"ready":ready,"leased":leased,
+        "expired_leases":expired_leases,
+        "exhausted_not_dead_lettered":exhausted,
+        "dead_lettered":dead_lettered,"processed":processed,
+        "requiring_consumers":requiring_consumers,
+        "incomplete_consumer_delivery":incomplete_deliveries,
+        "requires_operator_attention":expired_leases>0 || exhausted>0 || dead_lettered>0
+    }))
 }
 
 /// Release a failed delivery only when the caller still owns the exact lease generation.
