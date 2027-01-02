@@ -358,6 +358,62 @@ pub async fn pg_renew_domain_outbox_lease(
     Ok(updated.rows_affected()==1)
 }
 
+/// Register the exact consumer set required to complete an outbox event.
+/// Registration is immutable: replaying the same set is idempotent, while
+/// attempting to replace it is rejected. Call before the event is claimed.
+pub async fn pg_register_domain_outbox_consumers(
+    pool: &PgPool,
+    event_id: &str,
+    consumers: &[String],
+) -> Result<bool, String> {
+    if event_id.trim().is_empty() || consumers.is_empty() || consumers.len() > 64 {
+        return Err("Outbox consumer contract requires an event ID and 1..=64 consumers".into());
+    }
+    let mut normalized = consumers.iter().map(|v| v.trim().to_owned()).collect::<Vec<_>>();
+    if normalized.iter().any(|v| v.is_empty() || v.len() > 128) {
+        return Err("Outbox consumer identities must be non-empty and at most 128 bytes".into());
+    }
+    normalized.sort();
+    normalized.dedup();
+    if normalized.len() != consumers.len() {
+        return Err("Outbox consumer contract contains duplicate identities".into());
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let required: Option<i32> = sqlx::query_scalar(
+        "SELECT required_consumer_count FROM runtime.domain_outbox
+         WHERE event_id=$1 AND processed_at IS NULL AND dead_lettered_at IS NULL
+         FOR UPDATE"
+    ).bind(event_id).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
+    let Some(required) = required else {
+        return Err("Outbox event is missing, processed, or dead-lettered".into());
+    };
+    if required < 1 || required as usize != normalized.len() {
+        return Err(format!(
+            "Outbox consumer contract count mismatch: event requires {required}, supplied {}",
+            normalized.len()
+        ));
+    }
+    let existing: Vec<String> = sqlx::query_scalar(
+        "SELECT consumer FROM runtime.domain_outbox_required_consumers
+         WHERE event_id=$1 ORDER BY consumer"
+    ).bind(event_id).fetch_all(&mut *tx).await.map_err(|e| e.to_string())?;
+    if !existing.is_empty() {
+        if existing == normalized {
+            tx.commit().await.map_err(|e| e.to_string())?;
+            return Ok(false);
+        }
+        return Err("Outbox consumer contract is immutable and already differs".into());
+    }
+    for consumer in &normalized {
+        sqlx::query(
+            "INSERT INTO runtime.domain_outbox_required_consumers(event_id,consumer)
+             VALUES($1,$2)"
+        ).bind(event_id).bind(consumer).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// Acknowledge delivery only for the exact lease generation returned by claim.
 pub async fn pg_ack_domain_outbox(
     pool: &PgPool,
@@ -378,14 +434,38 @@ pub async fn pg_ack_domain_outbox(
     ).bind(event_id).bind(worker).bind(lease_generation)
       .fetch_optional(&mut *tx).await?;
     let Some(required) = required else { return Ok(false); };
+    if required > 0 {
+        let registered: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runtime.domain_outbox_required_consumers WHERE event_id=$1"
+        ).bind(event_id).fetch_one(&mut *tx).await?;
+        if registered != i64::from(required) {
+            return Ok(false);
+        }
+        let is_required: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM runtime.domain_outbox_required_consumers
+             WHERE event_id=$1 AND consumer=$2)"
+        ).bind(event_id).bind(consumer).fetch_one(&mut *tx).await?;
+        if !is_required {
+            return Ok(false);
+        }
+    }
     sqlx::query(
         "INSERT INTO runtime.domain_outbox_deliveries(event_id,consumer,result_digest)
          VALUES($1,$2,$3) ON CONFLICT(event_id,consumer) DO NOTHING"
     ).bind(event_id).bind(consumer).bind(result_digest)
       .execute(&mut *tx).await?;
-    let delivered: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM runtime.domain_outbox_deliveries WHERE event_id=$1"
-    ).bind(event_id).fetch_one(&mut *tx).await?;
+    let delivered: i64 = if required > 0 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runtime.domain_outbox_deliveries delivery
+             JOIN runtime.domain_outbox_required_consumers required
+               ON required.event_id=delivery.event_id AND required.consumer=delivery.consumer
+             WHERE delivery.event_id=$1"
+        ).bind(event_id).fetch_one(&mut *tx).await?
+    } else {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runtime.domain_outbox_deliveries WHERE event_id=$1"
+        ).bind(event_id).fetch_one(&mut *tx).await?
+    };
     let complete=delivered >= i64::from(required);
     let updated=sqlx::query(
         "UPDATE runtime.domain_outbox SET
