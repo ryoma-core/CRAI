@@ -1728,6 +1728,23 @@ impl WorkspaceManager {
         Ok(json!({"before":inventory,"cleanup":results,"deletion_performed":true}))
     }
 
+    /// Resolve an existing execution's workspace identity for trusted backend
+    /// child-execution binding. This never accepts a client-supplied workspace ID.
+    pub async fn require_workspace_id_for_execution(
+        &self,
+        execution_id: &str,
+    ) -> Result<String, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is required for Agent execution workspace binding".into());
+        }
+        if execution_id.trim().is_empty() {
+            return Err("Agent execution workspace binding requires an execution identity".into());
+        }
+        self.find_workspace_id(execution_id)
+            .await?
+            .ok_or_else(|| format!("Active Elasticsearch workspace is missing for execution {execution_id}"))
+    }
+
     /// Index records only when the execution has an active Elasticsearch workspace.
     /// Unlike the legacy best-effort API, a missing workspace is a hard lifecycle error.
     pub async fn index_for_execution_required(
