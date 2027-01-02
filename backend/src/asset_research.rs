@@ -30,6 +30,7 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
 pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(
         r#"
@@ -243,12 +244,10 @@ pub async fn recover_interrupted_jobs_postgres(pool:&PgPool)->Result<(),sqlx::Er
     Ok(())
 }
 
+#[cfg(test)]
 pub async fn recover_interrupted_jobs(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
 ) -> Result<(), sqlx::Error> {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Ok(());
-    }
     let timestamp = now();
     writer.execute(
         "asset_research.recover_interrupted_jobs",
@@ -757,6 +756,7 @@ pub async fn production_handoff(
     .await
 }
 
+#[cfg(test)]
 async fn run_research_job(
     pool: &sqlx::SqlitePool,
     writer: &crate::sqlite_writer::SqliteWriteQueue,
@@ -1076,6 +1076,7 @@ async fn run_research_job_postgres(pool:&PgPool,job_id:&str,query:&str)->Result<
     Ok(())
 }
 
+#[cfg(test)]
 async fn finish_failed_job(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     job_id: &str,
@@ -1092,6 +1093,7 @@ async fn finish_failed_job(
             vec![V::Text(error.chars().take(1200).collect()),V::Integer(timestamp),V::Integer(timestamp),V::Text(job_id.to_owned())]),
     ]).await.map(|_|())
 }
+#[cfg(test)]
 async fn wait_for_cancel(pool: &sqlx::SqlitePool, job_id: &str) -> Result<(), String> {
     loop {
         let status: String =
@@ -1274,6 +1276,7 @@ fn extract_subject_predicate_object(
     (None, None, None, "unparsed")
 }
 
+#[cfg(test)]
 async fn evaluate_semantic_claim_relations(
     client: &reqwest::Client,
     runtime_url: &str,
