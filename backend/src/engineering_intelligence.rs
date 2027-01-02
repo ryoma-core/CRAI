@@ -3523,134 +3523,69 @@ async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
     }
 }
 pub async fn run_fault_injection_plan(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, plan_id)): Path<(String, String)>,
-) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let enabled = std::env::var("CRAI_FAULT_INJECTION_ENABLED")
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"));
+    State(state):State<Arc<AppState>>,
+    Path((project_id,plan_id)):Path<(String,String)>,
+)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let enabled=std::env::var("CRAI_FAULT_INJECTION_ENABLED").ok()
+        .is_some_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"on"));
     if !enabled {
-        return Err(err(StatusCode::FORBIDDEN,"Fault-injection execution is disabled. Set CRAI_FAULT_INJECTION_ENABLED=1 only in a local test environment."));
+        return Err(err(StatusCode::FORBIDDEN,
+            "Fault-injection execution is disabled. Set CRAI_FAULT_INJECTION_ENABLED=1 only in a local test environment."));
     }
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Fault Injection repository is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let row=sqlx::query("UPDATE agent.engineering_fault_injection_runs SET status='running',updated_at_unix=$1 WHERE id=$2 AND project_id=$3 AND status='planned' RETURNING scenario")
-            .bind(now_unix()).bind(&plan_id).bind(&project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||err(StatusCode::CONFLICT,"Only a planned fault-injection scenario can be executed"))?;
-        let scenario:String=row.get("scenario");
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let result=execute_fault_scenario(&scenario).await;
-        let (final_status,result_json)=match result{Ok(value)=>{let passed=value.get("passed").and_then(Value::as_bool)==Some(true);(if passed{"passed"}else{"failed"},value)},Err(error)=>("failed",json!({"error":error,"passed":false}))};
-        let updated=sqlx::query("UPDATE agent.engineering_fault_injection_runs SET status=$1,result_json=$2,updated_at_unix=$3 WHERE id=$4 AND project_id=$5 AND status='running'")
-            .bind(final_status).bind(&result_json).bind(now_unix()).bind(&plan_id).bind(&project_id).execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Fault-injection result could not be committed"));}
-        return Ok(Json(json!({"id":plan_id,"scenario":scenario,"status":final_status,"result":result_json,"storage":"postgresql","execution_scope":"isolated_in_memory_fixture; production workers, leases and project data were not modified"})));
-    }
-    let row = sqlx::query(
-        "SELECT scenario,status FROM engineering_fault_injection_runs WHERE id=? AND project_id=?",
-    )
-    .bind(&plan_id)
-    .bind(&project_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Fault-injection plan not found"))?;
-    let scenario: String = row.get("scenario");
-    let status: String = row.get("status");
-    if status != "planned" {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Only a planned fault-injection scenario can be executed",
-        ));
-    }
-    let now = now_unix();
-    let claimed=state.agent_writer.execute(
-        "engineering_intelligence.claim_fault_injection",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE engineering_fault_injection_runs SET status='running',updated_at_unix=? WHERE id=? AND project_id=? AND status='planned'",
-            vec![
-                crate::sqlite_writer::SqliteValue::Integer(now),
-                crate::sqlite_writer::SqliteValue::Text(plan_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-            ],
-        )],
-    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if claimed.rows_affected != 1 {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Fault-injection plan was concurrently claimed",
-        ));
-    }
-    let result = execute_fault_scenario(&scenario).await;
-    let (final_status, result_json) = match result {
-        Ok(value) => {
-            let passed = value.get("passed").and_then(Value::as_bool) == Some(true);
-            (if passed { "passed" } else { "failed" }, value)
-        }
-        Err(error) => ("failed", json!({"error":error,"passed":false})),
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Fault Injection repository is unavailable"))?.agent;
+    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let row=sqlx::query(
+        "UPDATE agent.engineering_fault_injection_runs
+         SET status='running',updated_at_unix=$1
+         WHERE id=$2 AND project_id=$3 AND status='planned' RETURNING scenario"
+    ).bind(now_unix()).bind(&plan_id).bind(&project_id).fetch_optional(&mut *tx).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+      .ok_or_else(||err(StatusCode::CONFLICT,"Only a planned fault-injection scenario can be executed"))?;
+    let scenario:String=row.get("scenario");
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let result=execute_fault_scenario(&scenario).await;
+    let (final_status,result_json)=match result{
+        Ok(value)=>{let passed=value.get("passed").and_then(Value::as_bool)==Some(true);
+            (if passed{"passed"}else{"failed"},value)},
+        Err(error)=>("failed",json!({"error":error,"passed":false}))
     };
-    state.agent_writer.execute(
-        "engineering_intelligence.complete_fault_injection",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE engineering_fault_injection_runs SET status=?,result_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND status='running'",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(final_status.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(result_json.to_string()),
-                crate::sqlite_writer::SqliteValue::Integer(now_unix()),
-                crate::sqlite_writer::SqliteValue::Text(plan_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-            ],
-        )],
-    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(
-        json!({"id":plan_id,"scenario":scenario,"status":final_status,"result":result_json,
-        "execution_scope":"isolated_in_memory_fixture; production workers, leases and project data were not modified"}),
-    ))
+    let updated=sqlx::query(
+        "UPDATE agent.engineering_fault_injection_runs
+         SET status=$1,result_json=$2,updated_at_unix=$3
+         WHERE id=$4 AND project_id=$5 AND status='running'"
+    ).bind(final_status).bind(&result_json).bind(now_unix()).bind(&plan_id).bind(&project_id)
+      .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Fault-injection result could not be committed"));}
+    Ok(Json(json!({"id":plan_id,"scenario":scenario,"status":final_status,"result":result_json,
+        "storage":"postgresql",
+        "execution_scope":"isolated_in_memory_fixture; production workers, leases and project data were not modified"})))
 }
 
 pub async fn plan_fault_injection(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
-    Json(p): Json<FaultPlanInput>,
-) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    if !FAULT_SCENARIOS.contains(&p.scenario.as_str()) || p.parameters.to_string().len() > 8192 {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Unsupported fault scenario or oversized parameters",
-        ));
+    State(state):State<Arc<AppState>>,
+    Path(project_id):Path<String>,
+    Json(p):Json<FaultPlanInput>,
+)->ApiResult{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    if !FAULT_SCENARIOS.contains(&p.scenario.as_str())||p.parameters.to_string().len()>8192 {
+        return Err(err(StatusCode::BAD_REQUEST,"Unsupported fault scenario or oversized parameters"));
     }
-    let id = Uuid::new_v4().to_string();
-    let now = now_unix();
-    let plan=json!({"scenario":p.scenario,"parameters":p.parameters,"execution_mode":"plan_only","requires_explicit_local_harness_enablement":true});
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Fault Injection repository is unavailable"))?.agent;
-        sqlx::query("INSERT INTO agent.engineering_fault_injection_runs(id,project_id,scenario,status,plan_json,result_json,created_at_unix,updated_at_unix) VALUES($1,$2,$3,'planned',$4,'{}'::jsonb,$5,$5)")
-            .bind(&id).bind(&project_id).bind(&p.scenario).bind(&plan).bind(now)
-            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"id":id,"status":"planned","plan":plan,"storage":"postgresql","warning":"Plan only. Execution requires explicit local harness enablement and does not mutate production workers or leases."})));
-    }
-    state.agent_writer.execute(
-        "engineering_intelligence.plan_fault_injection",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO engineering_fault_injection_runs(id,project_id,scenario,status,plan_json,result_json,created_at_unix,updated_at_unix) VALUES(?,?,?,'planned',?,'{}',?,?)",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(p.scenario.clone()),
-                crate::sqlite_writer::SqliteValue::Text(plan.to_string()),
-                crate::sqlite_writer::SqliteValue::Integer(now),
-                crate::sqlite_writer::SqliteValue::Integer(now),
-            ],
-        )],
-    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(
-        json!({"id":id,"status":"planned","plan":plan,"warning":"This endpoint records a test plan only. It does not kill workers, alter leases, or mutate production execution."}),
-    ))
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Fault Injection repository is unavailable"))?.agent;
+    let id=Uuid::new_v4().to_string();
+    let now=now_unix();
+    let plan=json!({"scenario":p.scenario,"parameters":p.parameters,
+        "execution_mode":"plan_only","requires_explicit_local_harness_enablement":true});
+    sqlx::query(
+        "INSERT INTO agent.engineering_fault_injection_runs
+         (id,project_id,scenario,status,plan_json,result_json,created_at_unix,updated_at_unix)
+         VALUES($1,$2,$3,'planned',$4,'{}'::jsonb,$5,$5)"
+    ).bind(&id).bind(&project_id).bind(&p.scenario).bind(&plan).bind(now)
+      .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"id":id,"status":"planned","plan":plan,"storage":"postgresql",
+        "warning":"Plan only. Execution requires explicit local harness enablement and does not mutate production workers or leases."})))
 }
 
 #[cfg(test)]
