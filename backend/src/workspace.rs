@@ -1280,15 +1280,11 @@ pub async fn read_project_file(
         ));
     }
 
-    let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-        .bind(&project_id)
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    let Some(row) = row else {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
-    };
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project repository is unavailable"))?;
+    let row=sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1")
+        .bind(&project_id).fetch_optional(&pools.agent).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
 
     let root_path: Option<String> = row.get("root_path");
     let Some(root_path) = root_path else {
@@ -2373,30 +2369,17 @@ pub async fn list_ready_project_tasks(
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let mut states = std::collections::BTreeMap::<String, String>::new();
-    let mut tasks = Vec::new();
-    if let Some(pools)=state.postgres.as_ref() {
-        let rows=sqlx::query(
-            "SELECT id,title,status,details_json FROM agent.project_tasks WHERE project_id=$1"
-        ).bind(&project_id).fetch_all(&pools.agent).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        for row in rows {
-            let id:String=row.get("id"); let title:String=row.get("title"); let status:String=row.get("status");
-            let details=row.get::<Option<Value>,_>("details_json").filter(Value::is_object).unwrap_or_else(||json!({}));
-            states.insert(id.clone(),status.clone()); tasks.push((id,title,status,details));
-        }
-    } else {
-        let rows=sqlx::query(
-            "SELECT id,title,status,details_json FROM project_tasks WHERE project_id=?"
-        ).bind(&project_id).fetch_all(&state.agent_db).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        for row in rows {
-            let id:String=row.get("id"); let title:String=row.get("title"); let status:String=row.get("status");
-            let details=row.get::<Option<String>,_>("details_json")
-                .and_then(|raw|serde_json::from_str::<Value>(&raw).ok())
-                .filter(Value::is_object).unwrap_or_else(||json!({}));
-            states.insert(id.clone(),status.clone()); tasks.push((id,title,status,details));
-        }
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project Task repository is unavailable"))?;
+    let mut states=std::collections::BTreeMap::<String,String>::new();
+    let mut tasks=Vec::new();
+    let rows=sqlx::query(
+        "SELECT id,title,status,details_json FROM agent.project_tasks WHERE project_id=$1 ORDER BY id"
+    ).bind(&project_id).fetch_all(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    for row in rows{
+        let id:String=row.get("id");let title:String=row.get("title");let status:String=row.get("status");
+        let details=row.get::<Option<Value>,_>("details_json").filter(Value::is_object).unwrap_or_else(||json!({}));
+        states.insert(id.clone(),status.clone());tasks.push((id,title,status,details));
     }
 
     let mut ready = Vec::new();
@@ -2460,14 +2443,17 @@ pub async fn list_ready_project_tasks(
 
     let cycle_detected = dependency_graph_has_cycle(&dependency_graph);
     let missing_dependency_count = dependency_graph_missing_reference_count(&dependency_graph);
-    let active_dispatch_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=? AND status IN ('claimed','running')",
-    ).bind(&project_id).fetch_one(&state.agent_db).await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let expired_lease_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < CAST(strftime('%s','now') AS INTEGER)",
-    ).bind(&project_id).fetch_one(&state.agent_db).await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let active_dispatch_count:i64=sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM agent.agent_task_dispatches
+         WHERE project_id=$1 AND status IN ('claimed','running')"
+    ).bind(&project_id).fetch_one(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let expired_lease_count:i64=sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM agent.agent_task_dispatches
+         WHERE project_id=$1 AND status IN ('claimed','running')
+           AND lease_expires_at_unix<EXTRACT(EPOCH FROM now())::BIGINT"
+    ).bind(&project_id).fetch_one(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
 
     let stalled = pending_count > 0 && ready.is_empty() && active_dispatch_count == 0;
     let health = if cycle_detected {
