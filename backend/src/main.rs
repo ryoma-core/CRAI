@@ -8507,20 +8507,14 @@ async fn enforce_answer_gate(
                 .to_string();
                 match unix_timestamp() {
                     Ok(now) => {
-                        let saved = state.agent_writer.execute(
-                            "knowledge.queue_answer_gate_research",
-                            vec![sqlite_writer::WriteStatement::new(
-                                "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)",
-                                vec![
-                                    sqlite_writer::SqliteValue::Text(request_id.clone()),
-                                    sqlite_writer::SqliteValue::Text(search_query.clone()),
-                                    sqlite_writer::SqliteValue::Text(scope.clone()),
-                                    sqlite_writer::SqliteValue::Integer(now),
-                                    sqlite_writer::SqliteValue::Integer(now),
-                                ],
-                            )],
-                        ).await;
-                        if saved.is_ok() {
+                        let scope_value = serde_json::from_str::<Value>(&scope).unwrap_or(Value::Null);
+                        let saved = match state.postgres.as_ref() {
+                            Some(pools) => crate::postgres::pg_create_knowledge_research_request(
+                                &pools.knowledge,&request_id,&search_query,&scope_value,now
+                            ).await,
+                            None => Err("PostgreSQL Knowledge repository is unavailable".to_owned()),
+                        };
+                        if matches!(saved, Ok(true)) {
                             gap["request_id"] = json!(request_id);
                             gap["research_query"] = json!(search_query);
                             let auto_search = env::var("CRAI_AUTONOMOUS_KNOWLEDGE_SEARCH")
@@ -11425,20 +11419,14 @@ async fn chat(
             let request_id = Uuid::new_v4().to_string();
             match unix_timestamp() {
                 Ok(now) => {
-                    let saved = state.agent_writer.execute(
-                        "knowledge.queue_chat_research",
-                        vec![sqlite_writer::WriteStatement::new(
-                            "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)",
-                            vec![
-                                sqlite_writer::SqliteValue::Text(request_id.clone()),
-                                sqlite_writer::SqliteValue::Text(query.to_owned()),
-                                sqlite_writer::SqliteValue::Text("{\"trigger\":\"chat_knowledge_gap\"}".to_owned()),
-                                sqlite_writer::SqliteValue::Integer(now),
-                                sqlite_writer::SqliteValue::Integer(now),
-                            ],
-                        )],
-                    ).await;
-                    if saved.is_ok() {
+                    let scope = json!({"trigger":"chat_knowledge_gap"});
+                    let saved = match state.postgres.as_ref() {
+                        Some(pools) => crate::postgres::pg_create_knowledge_research_request(
+                            &pools.knowledge,&request_id,query,&scope,now
+                        ).await,
+                        None => Err("PostgreSQL Knowledge repository is unavailable".to_owned()),
+                    };
+                    if matches!(saved, Ok(true)) {
                         let request = KnowledgeWebSearchRequest {
                             request_id: Some(request_id.clone()),
                             query: query.to_string(),
