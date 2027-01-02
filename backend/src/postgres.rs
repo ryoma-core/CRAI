@@ -8068,6 +8068,53 @@ pub async fn pg_claim_recovery_agent_dispatch(
     Ok(result.map(|(epoch,run_id)|(epoch,run_id)))
 }
 
+/// Fenced terminal failure for a newly dispatched Studio DAG task.
+pub async fn pg_fail_agent_task_dispatch(
+    pool: &PgPool,
+    dispatch_id: &str,
+    project_id: &str,
+    task_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    now_unix: i64,
+    http_status: u16,
+    error_message: &str,
+) -> Result<bool,String> {
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let updated=sqlx::query(
+        "UPDATE agent.agent_task_dispatches SET status='failed',updated_at_unix=$1,
+             retry_after_unix=$1 + LEAST(900,30 * (1::bigint << LEAST(GREATEST(attempt-1,0),5)))
+         WHERE id=$2 AND project_id=$3 AND task_id=$4 AND lease_owner=$5 AND lease_epoch=$6
+           AND status IN ('claimed','running') AND lease_expires_at_unix >= $1",
+    ).bind(now_unix).bind(dispatch_id).bind(project_id).bind(task_id)
+     .bind(lease_owner).bind(lease_epoch).execute(&mut *tx).await
+     .map_err(|e|format!("DAG dispatch failure update failed: {e}"))?;
+    if updated.rows_affected()!=1 {
+        tx.commit().await.map_err(|e|e.to_string())?;
+        return Ok(false);
+    }
+    let task_update=sqlx::query(
+        "UPDATE agent.project_tasks SET status='failed',updated_at=now()
+         WHERE id=$1 AND project_id=$2 AND status='in_progress'",
+    ).bind(task_id).bind(project_id).execute(&mut *tx).await
+     .map_err(|e|format!("DAG task failure update failed: {e}"))?;
+    if task_update.rows_affected()!=1 {
+        return Err("TASK_TRANSITION_CONFLICT: Project task was not in the expected in_progress state".to_owned());
+    }
+    let event_id=uuid::Uuid::new_v4().to_string();
+    let payload=serde_json::json!({
+        "dispatch_id":dispatch_id,"http_status":http_status,"error":error_message,
+        "lease_epoch":lease_epoch
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,&event_id,"agent","agent_task_dispatch",dispatch_id,
+        "agent_task.dispatch_failed",&payload,
+        &format!("agent_task.dispatch_failed:{dispatch_id}:{lease_epoch}"),lease_epoch
+    ).await.map_err(|e|format!("DAG dispatch failure Outbox insert failed: {e}"))?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(true)
+}
+
 /// Fenced terminal failure for a Studio DAG recovery attempt.
 pub async fn pg_fail_recovery_agent_dispatch(
     pool: &PgPool,
