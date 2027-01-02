@@ -4021,8 +4021,6 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                         let version_id = payload.get("source_version_id").and_then(Value::as_str).unwrap_or_default();
                         let lease_lost = Arc::new(AtomicBool::new(false));
                         let lease_lost_signal = lease_lost.clone();
-                        let lease_lost = Arc::new(AtomicBool::new(false));
-                        let lease_lost_signal = lease_lost.clone();
                         let lease_pool=pool.clone();
                         let lease_event_id=event_id.clone();
                         let lease_worker=worker.clone();
@@ -4116,6 +4114,8 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                         let schema_version = event.get("schema_version").and_then(Value::as_i64).unwrap_or(0);
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
                         let message_id = payload.get("message_id").and_then(Value::as_str).unwrap_or_default();
+                        let lease_lost = Arc::new(AtomicBool::new(false));
+                        let lease_lost_signal = lease_lost.clone();
                         let lease_pool=pool.clone();
                         let lease_event_id=event_id.clone();
                         let lease_worker=worker.clone();
