@@ -1,6 +1,6 @@
 //! Ephemeral, execution-scoped cognitive workspaces backed by Elasticsearch.
 //!
-//! SQLite remains the source of truth for durable CRAI state. This module stores
+//! PostgreSQL remains the source of truth for durable CRAI state. This module stores
 //! only temporary retrieval/reasoning material. The frontend explicitly ACKs a
 //! delivered response for eager cleanup; TTL reclamation handles disconnects and
 //! crashes. Shared indices are partitioned by workspace_id; we never create an
