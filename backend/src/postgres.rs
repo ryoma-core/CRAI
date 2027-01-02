@@ -7971,6 +7971,50 @@ pub async fn pg_fail_query_execution(
     Ok(true)
 }
 
+pub async fn pg_update_retrieval_run_metadata(
+    pool: &PgPool,
+    retrieval_run_id: &str,
+    query_execution_id: &str,
+    metadata: &serde_json::Value,
+) -> Result<bool, String> {
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let updated = sqlx::query(
+        "UPDATE evidence.retrieval_runs
+         SET metadata_json=$1
+         WHERE id=$2 AND query_execution_id=$3",
+    )
+    .bind(metadata)
+    .bind(retrieval_run_id)
+    .bind(query_execution_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Ok(false);
+    }
+    let event_id = format!("retrieval-run:{retrieval_run_id}:metadata-updated");
+    let payload = serde_json::json!({
+        "retrieval_run_id": retrieval_run_id,
+        "query_execution_id": query_execution_id,
+        "metadata_revision": "follow_up_v1"
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "evidence",
+        "retrieval_run",
+        retrieval_run_id,
+        "evidence.retrieval_run.metadata_updated",
+        &payload,
+        &event_id,
+        1,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 pub async fn pg_link_execution_records_to_message(
     pool: &PgPool,
     message_id: &str,
@@ -10804,6 +10848,25 @@ pub async fn pg_link_execution_records_to_message(
          WHERE id=$2 AND query_execution_id=$3 AND (message_id IS NULL OR message_id=$1)"
     ).bind(message_id).bind(retrieval_run_id).bind(query_execution_id).execute(&mut *tx).await?;
     if r.rows_affected()!=1 {tx.rollback().await?;return Ok(false);}
+    let event_id = format!("query-execution:{query_execution_id}:message-linked:{message_id}");
+    let payload = serde_json::json!({
+        "query_execution_id": query_execution_id,
+        "retrieval_run_id": retrieval_run_id,
+        "message_id": message_id,
+        "status": "linked"
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "evidence",
+        "query_execution",
+        query_execution_id,
+        "evidence.query_execution.message_linked",
+        &payload,
+        &event_id,
+        1,
+    )
+    .await?;
     tx.commit().await?;
     Ok(true)
 }
