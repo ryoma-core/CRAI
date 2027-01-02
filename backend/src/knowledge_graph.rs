@@ -1387,9 +1387,6 @@ pub async fn analyze_counterfactual_impact(
     State(state): State<Arc<AppState>>,
     Json(request): Json<CounterfactualImpactRequest>,
 ) -> ApiResult {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Knowledge Graph operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
-    }
     const MAX_EDGE_SCAN: i64 = 5_000;
     const MAX_NODES: usize = 200;
     const MAX_PATHS: usize = 500;
@@ -1408,24 +1405,15 @@ pub async fn analyze_counterfactual_impact(
         ));
     }
     let as_of = request.as_of_unix.unwrap_or_else(now_unix);
-    let removed_rows = sqlx::query(
-        "SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,
-                r.predicate,r.object_entity_id,object.canonical_name AS object_name,
-                r.source_claim_id
-         FROM knowledge_graph_relations r
-         JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
-         JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
-         WHERE r.source_claim_id=? AND r.valid_from_unix<=?
-           AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
-         ORDER BY r.id LIMIT ?",
-    )
-    .bind(source_claim_id)
-    .bind(as_of)
-    .bind(as_of)
-    .bind(MAX_EDGE_SCAN + 1)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_pool=if postgres_enabled{Some(&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent)}else{None};
+    let removed_rows=if let Some(pool)=postgres_pool {
+        sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id FROM agent.knowledge_graph_relations r JOIN agent.knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN agent.knowledge_graph_entities object ON object.id=r.object_entity_id WHERE r.source_claim_id=$1 AND r.valid_from_unix<=$2 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2) ORDER BY r.id LIMIT $3")
+            .bind(source_claim_id).bind(as_of).bind(MAX_EDGE_SCAN+1).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    }else{
+        sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id FROM knowledge_graph_relations r JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN knowledge_graph_entities object ON object.id=r.object_entity_id WHERE r.source_claim_id=? AND r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?) ORDER BY r.id LIMIT ?")
+            .bind(source_claim_id).bind(as_of).bind(as_of).bind(MAX_EDGE_SCAN+1).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     if removed_rows.is_empty() {
         return Err(err(
             StatusCode::NOT_FOUND,
@@ -1447,26 +1435,13 @@ pub async fn analyze_counterfactual_impact(
         })
         .collect::<Vec<_>>();
 
-    let remaining_rows = sqlx::query(
-        "SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,
-                r.predicate,r.object_entity_id,object.canonical_name AS object_name,
-                r.source_claim_id
-         FROM knowledge_graph_relations r
-         JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
-         JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
-         JOIN knowledge_claims c ON c.id=r.source_claim_id
-         WHERE r.source_claim_id<>? AND r.valid_from_unix<=?
-           AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
-           AND c.validation_status IN ('verified','unverified','conflicted')
-         ORDER BY r.id LIMIT ?",
-    )
-    .bind(source_claim_id)
-    .bind(as_of)
-    .bind(as_of)
-    .bind(MAX_EDGE_SCAN + 1)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let remaining_rows=if let Some(pool)=postgres_pool {
+        sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id FROM agent.knowledge_graph_relations r JOIN agent.knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN agent.knowledge_graph_entities object ON object.id=r.object_entity_id JOIN knowledge.claims c ON c.id=r.source_claim_id WHERE r.source_claim_id<>$1 AND r.valid_from_unix<=$2 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2) AND c.validation_status IN ('verified','unverified','conflicted') ORDER BY r.id LIMIT $3")
+            .bind(source_claim_id).bind(as_of).bind(MAX_EDGE_SCAN+1).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    }else{
+        sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id FROM knowledge_graph_relations r JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN knowledge_graph_entities object ON object.id=r.object_entity_id JOIN knowledge_claims c ON c.id=r.source_claim_id WHERE r.source_claim_id<>? AND r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?) AND c.validation_status IN ('verified','unverified','conflicted') ORDER BY r.id LIMIT ?")
+            .bind(source_claim_id).bind(as_of).bind(as_of).bind(MAX_EDGE_SCAN+1).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     let remaining_truncated = remaining_rows.len() as i64 > MAX_EDGE_SCAN;
     let remaining_edges = remaining_rows
         .into_iter()
