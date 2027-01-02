@@ -2149,10 +2149,17 @@ pub async fn compact(
     if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
         matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
     }) {
-        return Err(api_error(
-            StatusCode::NOT_IMPLEMENTED,
-            "PostgreSQL Cold Archive compaction is not yet enabled; SQLite writes are blocked after User cutover",
-        ));
+        let pools = state.postgres.as_ref().ok_or_else(|| {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL pools are unavailable")
+        })?;
+        return compact_eligible_postgres(
+            &pools.user,
+            &pools.evidence,
+            state.archive_root.clone(),
+            request.older_than_days.unwrap_or(RETENTION_DAYS),
+            request.limit.unwrap_or(100),
+        ).await.map(Json)
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e));
     }
     compact_eligible_with_writer(
         state.user_db.clone(),
