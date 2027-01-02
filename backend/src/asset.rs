@@ -3809,7 +3809,7 @@ pub async fn report_asset_job_result_postgres(
          WHERE id=$4 AND agent_id=$5 AND status IN ('running','cancelled')",
     )
     .bind(status)
-    .bind(result)
+    .bind(result.clone())
     .bind(now())
     .bind(&command.job_id)
     .bind(&command.agent_id)
