@@ -1097,8 +1097,25 @@ fn execution_scope_matches(
     execution_project == requested_project && execution_parent == requested_parent
 }
 
+fn postgres_flag_enabled(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    })
+}
+
 fn postgres_navigation_enabled() -> bool {
-    std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"))
+    postgres_flag_enabled("CRAI_POSTGRES_KNOWLEDGE_WRITES")
+}
+
+fn postgres_user_reads_enabled() -> bool {
+    // Once User writes are routed to PostgreSQL, reads must follow the same
+    // authority even if the older explicit read switch was not set.
+    postgres_flag_enabled("CRAI_POSTGRES_USER_READS")
+        || postgres_flag_enabled("CRAI_POSTGRES_USER_WRITES")
+}
+
+fn postgres_evidence_reads_enabled() -> bool {
+    postgres_flag_enabled("CRAI_POSTGRES_EVIDENCE_WRITES")
 }
 
 fn source_enabled(request: &SearchRequest, source: &str) -> bool {
@@ -1828,8 +1845,7 @@ pub async fn search(
             .await?;
     }
     if let Some(query_execution_id) = request.query_execution_id.as_deref() {
-        let postgres_evidence_enabled=std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES")
-            .is_ok_and(|value|matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+        let postgres_evidence_enabled = postgres_evidence_reads_enabled();
         let (execution_project,execution_parent):(Option<String>,Option<String>)=if postgres_evidence_enabled {
             let pool=&state.postgres.as_ref().ok_or_else(||error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1869,9 +1885,7 @@ pub async fn search(
 
     // User history remains owned by User DB. Project scoping is enforced in SQL.
     if source_enabled(&request, "conversation") {
-        let postgres_user_reads = std::env::var("CRAI_POSTGRES_USER_READS").is_ok_and(|value| {
-            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-        });
+        let postgres_user_reads = postgres_user_reads_enabled();
         if postgres_user_reads {
             let pool = &state.postgres.as_ref().ok_or_else(|| error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -3349,9 +3363,7 @@ pub async fn search_workspace(
         })?;
 
     if let Some(query_execution_id) = query_execution_id.as_deref() {
-        let postgres_evidence_reads = std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES").is_ok_and(|value| {
-            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-        });
+        let postgres_evidence_reads = postgres_evidence_reads_enabled();
         let (execution_project, execution_parent): (Option<String>, Option<String>) = if postgres_evidence_reads {
             let pool = &state.postgres.as_ref().ok_or_else(|| "PostgreSQL Evidence storage is enabled but unavailable".to_string())?.evidence;
             let row = sqlx::query("SELECT project_id,parent_execution_id FROM evidence.query_executions WHERE id=$1")
