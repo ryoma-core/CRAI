@@ -1825,7 +1825,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => eprintln!("Unregistered Snapshot blob cleanup deferred: {error}"),
     }
 
-    if postgres_user_writes_enabled {
+    {
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("PostgreSQL User cutover requires verified PostgreSQL pools")
         })?;
@@ -1872,12 +1872,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Cold Archive PostgreSQL parity: {item}");
         }
         println!("Cold Archive: PostgreSQL catalog content parity verified; SQLite initialization is skipped.");
-    } else {
-        cold_archive::initialize_queued(&databases.user, &user_writer, &cold_archive_root)
-            .await
-            .map_err(|error| {
-                std::io::Error::other(format!("Cold Archive initialization failed: {error}"))
-            })?;
     }
     if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
         let pools=postgres_pool.as_ref().ok_or_else(||std::io::Error::other("PostgreSQL Agent writes are enabled but PostgreSQL pools are unavailable"))?;
@@ -1885,12 +1879,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         asset_research::recover_interrupted_jobs(&agent_writer).await?;
     }
-    match memory_lifecycle::reconcile_terminal_runs_queued(&user_writer,postgres_pool.as_ref().map(|p|&p.user)).await {
-        Ok(reclaimed) if reclaimed > 0 => {
-            println!("Working Memory recovery: {reclaimed} terminal run(s) reclaimed.");
-        }
-        Ok(_) => {}
-        Err(error) => eprintln!("Working Memory recovery deferred: {error}"),
+    let user_postgres_pool = postgres_pool
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("PostgreSQL User pool is required for Working Memory recovery"))?;
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs().min(i64::MAX as u64) as i64)
+        .unwrap_or_default();
+    let reclaimed = sqlx::query(
+        "DELETE FROM user_domain.working_memory_entries entry
+         WHERE entry.expires_at_unix <= $1
+            OR EXISTS (
+                SELECT 1 FROM evidence.query_executions execution
+                WHERE execution.id = entry.run_id
+                  AND execution.status IN ('answered','interrupted','failed')
+            )",
+    )
+    .bind(now_unix)
+    .execute(&user_postgres_pool.user)
+    .await
+    .map_err(|error| std::io::Error::other(format!("Working Memory PostgreSQL recovery failed: {error}")))?;
+    if reclaimed.rows_affected() > 0 {
+        println!("Working Memory PostgreSQL recovery reclaimed {} terminal/expired run(s).", reclaimed.rows_affected());
     }
 
     database::spawn_writer_telemetry(user_writer.clone(), agent_writer.clone());
