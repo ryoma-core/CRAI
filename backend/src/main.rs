@@ -3757,7 +3757,7 @@ fn spawn_workspace_outbox_consumer(state: Arc<AppState>) {
                                 "workspace.project.archive_upsert" => {
                                     let title = payload.get("title").and_then(Value::as_str).unwrap_or("프로젝트");
                                     let conversation_id = payload.get("conversation_id").and_then(Value::as_str);
-                                    let operation = if let Some(conversation_id) = conversation_id {
+                                    let operation: Result<(), String> = if let Some(conversation_id) = conversation_id {
                                         sqlx::query(
                                             "INSERT INTO user_domain.conversations(id,project_id,title,is_archived)
                                              VALUES($1,$2,$3,TRUE)
@@ -3766,19 +3766,21 @@ fn spawn_workspace_outbox_consumer(state: Arc<AppState>) {
                                         ).bind(conversation_id).bind(project_id).bind(title)
                                          .execute(&user_pool).await.map(|_| ()).map_err(|error| error.to_string())
                                     } else {
-                                        let existing: Option<String> = sqlx::query_scalar(
-                                            "SELECT id FROM user_domain.conversations WHERE project_id=$1
-                                             ORDER BY created_at ASC,id ASC LIMIT 1"
-                                        ).bind(project_id).fetch_optional(&user_pool).await.map_err(|error| error.to_string())?;
-                                        if let Some(existing) = existing {
-                                            sqlx::query("UPDATE user_domain.conversations SET is_archived=TRUE,title=$2,updated_at=now() WHERE id=$1 AND project_id=$3")
-                                                .bind(existing).bind(title).bind(project_id).execute(&user_pool).await
-                                                .map(|_| ()).map_err(|error| error.to_string())
-                                        } else {
-                                            sqlx::query("INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)")
-                                                .bind(Uuid::new_v4().to_string()).bind(project_id).bind(title).execute(&user_pool).await
-                                                .map(|_| ()).map_err(|error| error.to_string())
-                                        }
+                                        async {
+                                            let existing: Option<String> = sqlx::query_scalar(
+                                                "SELECT id FROM user_domain.conversations WHERE project_id=$1
+                                                 ORDER BY created_at ASC,id ASC LIMIT 1"
+                                            ).bind(project_id).fetch_optional(&user_pool).await.map_err(|error| error.to_string())?;
+                                            if let Some(existing) = existing {
+                                                sqlx::query("UPDATE user_domain.conversations SET is_archived=TRUE,title=$2,updated_at=now() WHERE id=$1 AND project_id=$3")
+                                                    .bind(existing).bind(title).bind(project_id).execute(&user_pool).await
+                                                    .map(|_| ()).map_err(|error| error.to_string())
+                                            } else {
+                                                sqlx::query("INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)")
+                                                    .bind(Uuid::new_v4().to_string()).bind(project_id).bind(title).execute(&user_pool).await
+                                                    .map(|_| ()).map_err(|error| error.to_string())
+                                            }
+                                        }.await
                                     };
                                     operation
                                 }
