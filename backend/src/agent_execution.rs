@@ -6169,9 +6169,8 @@ async fn await_agent_run_request<F, T>(
 where
     F: std::future::Future<Output = Result<T, String>> + Send,
 {
-    let cancellation_requested = || async {
-        crate::postgres::pg_agent_run_cancel_requested(pool, project_id, run_id).await
-    };
+    let cancellation_requested =
+        || async { crate::postgres::pg_agent_run_cancel_requested(pool, project_id, run_id).await };
     if cancellation_requested().await? {
         return Err(
             "Agent Run cancellation was already requested; model follow-up was not started".into(),
@@ -7844,7 +7843,10 @@ async fn run_tool_followup_inner(
     let agent_pool = &state
         .postgres
         .as_ref()
-        .ok_or_else(|| "PostgreSQL Agent pool is unavailable for model follow-up cancellation checks".to_owned())?
+        .ok_or_else(|| {
+            "PostgreSQL Agent pool is unavailable for model follow-up cancellation checks"
+                .to_owned()
+        })?
         .agent;
     let request_future = await_agent_run_request(
         agent_pool,
