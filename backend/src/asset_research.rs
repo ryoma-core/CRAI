@@ -310,33 +310,28 @@ async fn authorize_project(
     write: bool,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(headers)?;
-
-    let postgres_enabled = true;
-    let target_project_id:Option<String>=if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Project repository is unavailable"))?.agent;
-        sqlx::query_scalar("SELECT target_project_id FROM agent.asset_projects WHERE id=$1")
-            .bind(asset_project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||err(StatusCode::NOT_FOUND,"Asset Project was not found"))?
-    }else{
-        sqlx::query_scalar("SELECT target_project_id FROM asset_projects WHERE id=?")
-            .bind(asset_project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||err(StatusCode::NOT_FOUND,"Asset Project was not found"))?
-    };
-
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset Project repository is unavailable"))?
+        .agent;
+    let target_project_id: Option<String> = sqlx::query_scalar(
+        "SELECT target_project_id FROM agent.asset_projects WHERE id=$1",
+    )
+    .bind(asset_project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
     if let Some(project_id) = target_project_id {
         crate::agent_control::require_permission(
             state,
             &project_id,
-            if write {
-                "workspace.write"
-            } else {
-                "workspace.read"
-            },
+            if write { "workspace.write" } else { "workspace.read" },
             "project",
         )
         .await?;
     }
-
     Ok(())
 }
 
@@ -347,7 +342,6 @@ pub async fn create_job(
     Json(input): Json<CreateResearchRequest>,
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, true).await?;
-
     let query = input.query.trim();
     if query.is_empty() || query.chars().count() > 500 || query.chars().any(char::is_control) {
         return Err(err(
@@ -355,82 +349,84 @@ pub async fn create_job(
             "Research query must contain 1 to 500 printable characters",
         ));
     }
-
-    let postgres_enabled = true;
-    if postgres_enabled {
-        let pool=state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent.clone();
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))").bind(&asset_project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_research_jobs WHERE asset_project_id=$1 AND status IN ('queued','running','cancel_requested')")
-            .bind(&asset_project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if active>=2{return Err(err(StatusCode::TOO_MANY_REQUESTS,"At most two active Asset Research Jobs are allowed per Asset Project"));}
-        let id=Uuid::new_v4().to_string(); let timestamp=now();
-        sqlx::query("INSERT INTO agent.asset_research_jobs(id,asset_project_id,query,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,'queued',$4,$4)")
-            .bind(&id).bind(&asset_project_id).bind(query).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let event_id = format!("{id}:research-created");
-        let event_payload = json!({
-            "asset_project_id": asset_project_id,
-            "research_job_id": id,
-            "status": "queued",
-            "query_sha256": hex::encode(Sha256::digest(query.as_bytes()))
-        });
-        crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx, &event_id, "asset", "asset_research_job", &id,
-            "asset.research.created", &event_payload, &event_id, timestamp,
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let worker_pool=pool.clone();let worker_id=id.clone();let worker_query=query.to_owned();
-        tokio::spawn(async move{if let Err(error)=run_research_job_postgres(&worker_pool,&worker_id,&worker_query).await{
-            if let Err(write_error)=finish_failed_job_postgres(&worker_pool,&worker_id,&error).await{eprintln!("PostgreSQL Research Job failure state could not be persisted for {worker_id}: {write_error}");}
-        }});
-        return Ok(Json(json!({"id":id,"asset_project_id":asset_project_id,"status":"queued","storage":"postgresql"})));
-    }
-    let id = Uuid::new_v4().to_string();
-    let timestamp = now();
-    let admitted = state.agent_writer.execute(
-        "asset_research.create_job",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO asset_research_jobs(id,asset_project_id,query,status,created_at_unix,updated_at_unix) SELECT ?,?,?, 'queued',?,? WHERE (SELECT COUNT(*) FROM asset_research_jobs WHERE asset_project_id=? AND status IN ('queued','running','cancel_requested')) < 2 RETURNING id",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(query.to_owned()),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
-            ],
-        ).returning_text()],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    if admitted.rows_affected == 0 {
+    let pool = state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset Research repository is unavailable"))?
+        .agent
+        .clone();
+    let mut tx = pool.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(&asset_project_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent.asset_research_jobs
+         WHERE asset_project_id=$1 AND status IN ('queued','running','cancel_requested')",
+    )
+    .bind(&asset_project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if active >= 2 {
         return Err(err(
             StatusCode::TOO_MANY_REQUESTS,
             "At most two active Asset Research Jobs are allowed per Asset Project",
         ));
     }
-
-    let pool = state.agent_db.clone();
-    let writer = state.agent_writer.clone();
-    let client = state.client.clone();
-    let runtime_url = state.runtime_url.clone();
-    let job_id = id.clone();
-    let query = query.to_string();
+    let id = Uuid::new_v4().to_string();
+    let timestamp = now();
+    sqlx::query(
+        "INSERT INTO agent.asset_research_jobs(
+            id,asset_project_id,query,status,created_at_unix,updated_at_unix
+         ) VALUES($1,$2,$3,'queued',$4,$4)",
+    )
+    .bind(&id)
+    .bind(&asset_project_id)
+    .bind(query)
+    .bind(timestamp)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let event_id = format!("{id}:research-created");
+    let event_payload = json!({
+        "asset_project_id": asset_project_id,
+        "research_job_id": id,
+        "status": "queued",
+        "query_sha256": hex::encode(Sha256::digest(query.as_bytes()))
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_research_job",
+        &id,
+        "asset.research.created",
+        &event_payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let worker_pool = pool.clone();
+    let worker_id = id.clone();
+    let worker_query = query.to_owned();
     tokio::spawn(async move {
-        if let Err(error) =
-            run_research_job(&pool, &writer, &job_id, &query, &client, &runtime_url).await
-        {
-            if let Err(write_error) = finish_failed_job(&writer, &job_id, &error).await {
-                eprintln!(
-                    "Research Job failure state could not be persisted for {job_id}: {write_error}"
-                );
+        if let Err(error) = run_research_job_postgres(&worker_pool, &worker_id, &worker_query).await {
+            if let Err(write_error) = finish_failed_job_postgres(&worker_pool, &worker_id, &error).await {
+                eprintln!("PostgreSQL Research Job failure state could not be persisted for {worker_id}: {write_error}");
             }
         }
     });
-
     Ok(Json(json!({
-        "id":id,
-        "asset_project_id":asset_project_id,
-        "status":"queued"
+        "id": id,
+        "asset_project_id": asset_project_id,
+        "status": "queued",
+        "storage": "postgresql"
     })))
 }
 
@@ -440,19 +436,40 @@ pub async fn list_jobs(
     headers: HeaderMap,
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, false).await?;
-
-    let postgres_enabled = true;
-    let items:Vec<Value>=if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
-        let rows=sqlx::query("SELECT j.id,j.query,j.status,j.error,j.parent_job_id,j.created_at_unix,j.updated_at_unix,(SELECT COUNT(*)::BIGINT FROM agent.asset_research_sources s WHERE s.research_job_id=j.id) AS source_count,b.id AS brief_id,b.status AS brief_status FROM agent.asset_research_jobs j LEFT JOIN agent.asset_design_briefs b ON b.research_job_id=j.id WHERE j.asset_project_id=$1 ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100")
-            .bind(&asset_project_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        rows.into_iter().map(|row|json!({"id":row.get::<String,_>("id"),"query":row.get::<String,_>("query"),"status":row.get::<String,_>("status"),"error":row.get::<Option<String>,_>("error"),"parent_job_id":row.get::<Option<String>,_>("parent_job_id"),"created_at_unix":row.get::<i64,_>("created_at_unix"),"updated_at_unix":row.get::<i64,_>("updated_at_unix"),"source_count":row.get::<i64,_>("source_count"),"brief_id":row.get::<Option<String>,_>("brief_id"),"brief_status":row.get::<Option<String>,_>("brief_status")})).collect()
-    }else{
-        let rows=sqlx::query("SELECT j.id,j.query,j.status,j.error,j.parent_job_id,j.created_at_unix,j.updated_at_unix,(SELECT COUNT(*) FROM asset_research_sources s WHERE s.research_job_id=j.id) AS source_count,b.id AS brief_id,b.status AS brief_status FROM asset_research_jobs j LEFT JOIN asset_design_briefs b ON b.research_job_id=j.id WHERE j.asset_project_id=? ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100")
-            .bind(&asset_project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        rows.into_iter().map(|row|json!({"id":row.get::<String,_>("id"),"query":row.get::<String,_>("query"),"status":row.get::<String,_>("status"),"error":row.get::<Option<String>,_>("error"),"parent_job_id":row.get::<Option<String>,_>("parent_job_id"),"created_at_unix":row.get::<i64,_>("created_at_unix"),"updated_at_unix":row.get::<i64,_>("updated_at_unix"),"source_count":row.get::<i64,_>("source_count"),"brief_id":row.get::<Option<String>,_>("brief_id"),"brief_status":row.get::<Option<String>,_>("brief_status")})).collect()
-    };
-    Ok(Json(json!({"items":items})))
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset Research repository is unavailable"))?
+        .agent;
+    let rows = sqlx::query(
+        "SELECT j.id,j.query,j.status,j.error,j.parent_job_id,j.created_at_unix,j.updated_at_unix,
+                (SELECT COUNT(*)::BIGINT FROM agent.asset_research_sources s WHERE s.research_job_id=j.id) AS source_count,
+                b.id AS brief_id,b.status AS brief_status
+         FROM agent.asset_research_jobs j
+         LEFT JOIN agent.asset_design_briefs b ON b.research_job_id=j.id
+         WHERE j.asset_project_id=$1
+         ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100",
+    )
+    .bind(&asset_project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| json!({
+            "id": row.get::<String,_>("id"),
+            "query": row.get::<String,_>("query"),
+            "status": row.get::<String,_>("status"),
+            "error": row.get::<Option<String>,_>("error"),
+            "parent_job_id": row.get::<Option<String>,_>("parent_job_id"),
+            "created_at_unix": row.get::<i64,_>("created_at_unix"),
+            "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
+            "source_count": row.get::<i64,_>("source_count"),
+            "brief_id": row.get::<Option<String>,_>("brief_id"),
+            "brief_status": row.get::<Option<String>,_>("brief_status")
+        }))
+        .collect();
+    Ok(Json(json!({"items": items, "storage": "postgresql"})))
 }
 
 pub async fn get_job(
