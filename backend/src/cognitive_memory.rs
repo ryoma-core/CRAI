@@ -1477,13 +1477,12 @@ pub async fn list_experiences(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ExperienceQuery>,
 ) -> ApiResult {
-    crate::engineering_intelligence::evaluate_pending_experiences_queued(
-        &state.agent_db,
-        &state.agent_writer,
-        128,
-    )
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if !postgres_enabled {
+        crate::engineering_intelligence::evaluate_pending_experiences_queued(
+            &state.agent_db,&state.agent_writer,128,
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    }
     let limit = q.limit.unwrap_or(50).clamp(1, 100);
     let needle = q.q.as_deref().unwrap_or("").trim();
     if needle.len() > 512 {
@@ -1501,25 +1500,31 @@ pub async fn list_experiences(
         .filter(|term| term.chars().count() >= 2)
         .take(16)
         .collect();
-    let rows = sqlx::query(
-        "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,created_at,
-                source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
-                verified_at_unix,verification_status,
-                MAX(0.0,julianday('now')-julianday(created_at)) AS age_days
-         FROM cognitive_experiences
-         WHERE (? IS NULL OR category=?)
-           AND COALESCE((
-             SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
-             WHERE lifecycle.experience_id=cognitive_experiences.id
-             ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
-           ),'quarantined')='active'
-         ORDER BY created_at DESC,id LIMIT 500",
-    )
-    .bind(q.category.as_deref())
-    .bind(q.category.as_deref())
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let rows=if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
+        sqlx::query(
+            "SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,e.tags_json::text AS tags_json,e.confidence,
+             e.created_at::text AS created_at,e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,e.verifier_identity,
+             e.verified_at_unix,e.verification_status,
+             GREATEST(0,EXTRACT(EPOCH FROM (now()-e.created_at))/86400.0)::double precision AS age_days
+             FROM agent.cognitive_experiences e
+             WHERE ($1::text IS NULL OR e.category=$1)
+             AND COALESCE((SELECT lifecycle.state FROM agent.cognitive_experience_lifecycle_events lifecycle
+                 WHERE lifecycle.experience_id=e.id ORDER BY lifecycle.created_at_unix DESC,lifecycle.id DESC LIMIT 1),'active')='active'
+             ORDER BY e.created_at DESC,e.id LIMIT 500"
+        ).bind(q.category.as_deref()).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    }else{
+        sqlx::query(
+            "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,created_at,
+             source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status,
+             MAX(0.0,julianday('now')-julianday(created_at)) AS age_days
+             FROM cognitive_experiences WHERE (? IS NULL OR category=?)
+             AND COALESCE((SELECT lifecycle.state FROM cognitive_experience_lifecycle_events lifecycle
+                 WHERE lifecycle.experience_id=cognitive_experiences.id ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1),'quarantined')='active'
+             ORDER BY created_at DESC,id LIMIT 500"
+        ).bind(q.category.as_deref()).bind(q.category.as_deref()).fetch_all(&state.agent_db).await
+            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     let mut ranked = Vec::<(f64, String, Value)>::new();
     for row in rows {
         let id: String = row.get("id");
