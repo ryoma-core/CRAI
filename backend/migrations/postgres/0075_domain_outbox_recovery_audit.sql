@@ -18,5 +18,22 @@ CREATE INDEX IF NOT EXISTS idx_domain_outbox_recovery_audit_event
 CREATE INDEX IF NOT EXISTS idx_domain_outbox_recovery_audit_domain
     ON runtime.domain_outbox_recovery_audit (domain, requeued_at DESC);
 
+CREATE OR REPLACE FUNCTION runtime.reject_domain_outbox_recovery_audit_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $
+BEGIN
+    RAISE EXCEPTION 'domain_outbox_recovery_audit is append-only';
+END;
+$;
+
+DROP TRIGGER IF EXISTS trg_domain_outbox_recovery_audit_immutable
+    ON runtime.domain_outbox_recovery_audit;
+
+CREATE TRIGGER trg_domain_outbox_recovery_audit_immutable
+    BEFORE UPDATE OR DELETE ON runtime.domain_outbox_recovery_audit
+    FOR EACH ROW
+    EXECUTE FUNCTION runtime.reject_domain_outbox_recovery_audit_mutation();
+
 COMMENT ON TABLE runtime.domain_outbox_recovery_audit IS
     'Append-only operator audit of dead-letter Outbox event requeues; distinct from domain cutover rollback audit.';
