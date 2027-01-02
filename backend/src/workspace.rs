@@ -1599,40 +1599,42 @@ pub async fn list_project_tasks(
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-        .bind(&project_id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if exists == 0 {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
-    }
-
-    let rows = sqlx::query(
-        "SELECT id, title, status, details_json, created_at, updated_at
-         FROM project_tasks WHERE project_id = ? ORDER BY updated_at DESC, id",
-    )
-    .bind(&project_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    let items: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            let details: Option<String> = row.get("details_json");
-            let status: String = row.get("status");
-            json!({
-                "id": row.get::<String, _>("id"),
-                "title": row.get::<String, _>("title"),
-                "status": status,
-                "allowed_transitions": allowed_task_transitions(&status),
-                "details": details.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
-                "created_at": row.get::<String, _>("created_at"),
-                "updated_at": row.get::<String, _>("updated_at")
-            })
-        })
-        .collect();
+    let items: Vec<Value> = if let Some(pools) = state.postgres.as_ref() {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+            .bind(&project_id).fetch_one(&pools.agent).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if !exists { return Err(api_error(StatusCode::NOT_FOUND, "Project not found")); }
+        let rows = sqlx::query(
+            "SELECT id,title,status,details_json,created_at,updated_at
+             FROM agent.project_tasks WHERE project_id=$1 ORDER BY updated_at DESC,id"
+        ).bind(&project_id).fetch_all(&pools.agent).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        rows.into_iter().map(|row| {
+            let status:String=row.get("status");
+            json!({"id":row.get::<String,_>("id"),"title":row.get::<String,_>("title"),
+                "status":status,"allowed_transitions":allowed_task_transitions(&status),
+                "details":row.get::<Option<Value>,_>("details_json"),
+                "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
+                "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()})
+        }).collect()
+    } else {
+        let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+            .bind(&project_id).fetch_one(&state.agent_db).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if exists == 0 { return Err(api_error(StatusCode::NOT_FOUND, "Project not found")); }
+        let rows = sqlx::query(
+            "SELECT id,title,status,details_json,created_at,updated_at
+             FROM project_tasks WHERE project_id=? ORDER BY updated_at DESC,id"
+        ).bind(&project_id).fetch_all(&state.agent_db).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        rows.into_iter().map(|row| {
+            let details:Option<String>=row.get("details_json"); let status:String=row.get("status");
+            json!({"id":row.get::<String,_>("id"),"title":row.get::<String,_>("title"),
+                "status":status,"allowed_transitions":allowed_task_transitions(&status),
+                "details":details.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()),
+                "created_at":row.get::<String,_>("created_at"),"updated_at":row.get::<String,_>("updated_at")})
+        }).collect()
+    };
 
     Ok(Json(json!({ "project_id": project_id, "items": items })))
 }
@@ -1660,17 +1662,25 @@ pub async fn create_project_task(
             "Task details must be 64 KiB or smaller",
         ));
     }
-    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-        .bind(&project_id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if exists == 0 {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
-    }
-
     let id = Uuid::new_v4().to_string();
     let details_json = payload.details.as_ref().map(|value| value.to_string());
+    if let Some(pools) = state.postgres.as_ref() {
+        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+            .bind(&project_id).fetch_one(&pools.agent).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        if !exists { return Err(api_error(StatusCode::NOT_FOUND,"Project not found")); }
+        sqlx::query("INSERT INTO agent.project_tasks(id,project_id,title,status,details_json) VALUES($1,$2,$3,'planned',$4)")
+            .bind(&id).bind(&project_id).bind(title)
+            .bind(payload.details.clone())
+            .execute(&pools.agent).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        return Ok(Json(json!({"id":id,"project_id":project_id,"title":title,
+            "status":"planned","details":payload.details})));
+    }
+    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+        .bind(&project_id).fetch_one(&state.agent_db).await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists == 0 { return Err(api_error(StatusCode::NOT_FOUND, "Project not found")); }
     state
         .agent_writer
         .execute(
@@ -2086,29 +2096,26 @@ pub async fn update_project_task(
             "Unsupported project task status",
         ));
     }
-    let row =
-        sqlx::query("SELECT status,details_json FROM project_tasks WHERE id=? AND project_id=?")
-            .bind(&task_id)
-            .bind(&project_id)
-            .fetch_optional(&state.agent_db)
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project task not found"))?;
-    let current_status: String = row.get("status");
+    let (current_status, stored_details) = if let Some(pools)=state.postgres.as_ref() {
+        let row=sqlx::query("SELECT status,details_json FROM agent.project_tasks WHERE id=$1 AND project_id=$2")
+            .bind(&task_id).bind(&project_id).fetch_optional(&pools.agent).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+            .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project task not found"))?;
+        (row.get::<String,_>("status"),row.get::<Option<Value>,_>("details_json"))
+    } else {
+        let row=sqlx::query("SELECT status,details_json FROM project_tasks WHERE id=? AND project_id=?")
+            .bind(&task_id).bind(&project_id).fetch_optional(&state.agent_db).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+            .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project task not found"))?;
+        let details=row.get::<Option<String>,_>("details_json")
+            .and_then(|raw|serde_json::from_str::<Value>(&raw).ok());
+        (row.get::<String,_>("status"),details)
+    };
     if !valid_task_transition(&current_status, &payload.status) {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            format!(
-                "Invalid project task transition: {current_status} -> {}",
-                payload.status
-            ),
-        ));
+        return Err(api_error(StatusCode::CONFLICT,
+            format!("Invalid project task transition: {current_status} -> {}",payload.status)));
     }
-    let mut details = row
-        .get::<Option<String>, _>("details_json")
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+    let mut details=stored_details.filter(Value::is_object).unwrap_or_else(||json!({}));
     if let Some(evidence) = payload.verification_evidence.as_deref() {
         if !valid_verification_evidence(evidence) {
             return Err(api_error(
@@ -2130,6 +2137,16 @@ pub async fn update_project_task(
         ));
     }
     let details_json = details.to_string();
+    if let Some(pools)=state.postgres.as_ref() {
+        let updated=sqlx::query(
+            "UPDATE agent.project_tasks SET status=$1,details_json=$2,updated_at=now()
+             WHERE id=$3 AND project_id=$4 AND status=$5"
+        ).bind(&payload.status).bind(details).bind(&task_id).bind(&project_id).bind(&current_status)
+         .execute(&pools.agent).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        if updated.rows_affected()!=1 { return Err(api_error(StatusCode::CONFLICT,"Project task changed concurrently")); }
+        return Ok(Json(json!({"project_id":project_id,"task_id":task_id,"status":payload.status,"updated":true})));
+    }
     state
         .agent_writer
         .execute(
