@@ -1223,7 +1223,7 @@ pub async fn record_resource_sample(
             let severity=match current_severity{"critical"=>"critical","warning"=>"warning",_=>"info"};
             sqlx::query("INSERT INTO agent.engineering_observability_events(id,project_id,component,event_type,severity,details_json,created_at_unix) VALUES($1,$2,'resource_intelligence','bottleneck_state_changed',$3,$4,$5)")
                 .bind(Uuid::new_v4().to_string()).bind(&project_id).bind(severity)
-                .bind(json!({"previous_severity":previous_severity,"current_severity":current_severity,"previous_bottlenecks":previous_components,"current_bottlenecks":current_components,"diagnosis":diagnosis}))
+                .bind(json!({"previous_severity":previous_severity,"current_severity":current_severity,"previous_bottlenecks":previous_components,"current_bottlenecks":current_components,"diagnosis":diagnosis.clone()}))
                 .bind(now).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         }
         let mut metrics=serde_json::to_value(&sample).map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
