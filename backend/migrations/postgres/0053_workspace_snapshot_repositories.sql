@@ -73,3 +73,15 @@ CREATE TABLE IF NOT EXISTS agent.workspace_semantic_files (
  analysis_error TEXT,
  PRIMARY KEY(scan_id,path)
 );
+
+DO $$ DECLARE t TEXT; BEGIN
+ FOREACH t IN ARRAY ARRAY[
+  'projects','snapshots','snapshot_blobs','snapshot_files',
+  'workspace_scan_runs','workspace_files','workspace_semantic_files'
+ ] LOOP
+  EXECUTE format('DROP TRIGGER IF EXISTS crai_domain_write_state_guard ON agent.%I',t);
+  EXECUTE format('CREATE TRIGGER crai_domain_write_state_guard BEFORE INSERT OR UPDATE OR DELETE ON agent.%I FOR EACH ROW EXECUTE FUNCTION runtime.enforce_domain_write_state()',t);
+  EXECUTE format('DROP TRIGGER IF EXISTS crai_domain_truncate_guard ON agent.%I',t);
+  EXECUTE format('CREATE TRIGGER crai_domain_truncate_guard BEFORE TRUNCATE ON agent.%I FOR EACH STATEMENT EXECUTE FUNCTION runtime.enforce_domain_truncate_state()',t);
+ END LOOP;
+END $$;
