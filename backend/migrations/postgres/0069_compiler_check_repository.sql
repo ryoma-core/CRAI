@@ -18,11 +18,10 @@ CREATE TABLE IF NOT EXISTS agent.compiler_checks (
 CREATE INDEX IF NOT EXISTS idx_pg_compiler_checks_project_created
  ON agent.compiler_checks(project_id,started_at_unix DESC,id);
 CREATE TABLE IF NOT EXISTS agent.agent_run_verification_checks (
+ check_id TEXT PRIMARY KEY REFERENCES agent.compiler_checks(id) ON DELETE CASCADE,
  project_id TEXT NOT NULL REFERENCES agent.projects(id) ON DELETE CASCADE,
  run_id TEXT NOT NULL REFERENCES agent.agent_runs(id) ON DELETE CASCADE,
- check_id TEXT NOT NULL REFERENCES agent.compiler_checks(id) ON DELETE CASCADE,
- created_at_unix BIGINT NOT NULL,
- PRIMARY KEY(project_id,run_id,check_id)
+ attached_at_unix BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pg_run_verification_checks_check
  ON agent.agent_run_verification_checks(project_id,check_id,run_id);
