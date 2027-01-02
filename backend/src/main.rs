@@ -10147,7 +10147,7 @@ async fn chat(
         };
 
         // Plans and intent live in the execution-scoped Elasticsearch workspace.
-        // SQLite Working Memory stores no copied prompt, plan, or retrieved document bodies.
+        // PostgreSQL stores durable Working Memory metadata only; prompt, plan, and retrieved document bodies remain in the execution-scoped Elasticsearch workspace.
         if let Some(workspace) = cognitive_workspace_lease.as_ref() {
             let intent_record = json!({
                 "record_kind": "intent_analysis",
