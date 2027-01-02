@@ -4421,6 +4421,41 @@ pub async fn pg_append_agent_round_two_actions(
 }
 
 /// Read the persisted execution cursor and checkpoints for safe resume decisions.
+pub async fn pg_agent_run_rounds(pool:&PgPool,project_id:&str,run_id:&str)->Result<Vec<(i64,serde_json::Value,i64)>,String>{
+    use sqlx::Row;
+    let rows=sqlx::query("SELECT action_round,actions_json,action_count FROM agent.agent_run_rounds WHERE run_id=$1 AND project_id=$2 ORDER BY action_round")
+        .bind(run_id).bind(project_id).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    rows.into_iter().map(|r|Ok((r.try_get("action_round").map_err(|e|e.to_string())?,
+        r.try_get("actions_json").map_err(|e|e.to_string())?,r.try_get("action_count").map_err(|e|e.to_string())?))).collect()
+}
+
+pub async fn pg_reacquire_agent_dispatch_for_resume(pool:&PgPool,project_id:&str,run_id:&str,dispatch_id:&str,recovery_owner:Option<&str>,now:i64)->Result<Option<(String,i64)>,String>{
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let owner=if let Some(owner)=recovery_owner {
+        let epoch:Option<i64>=sqlx::query_scalar("SELECT lease_epoch FROM agent.agent_task_dispatches WHERE id=$1 AND project_id=$2 AND agent_run_id=$3 AND lease_owner=$4")
+            .bind(dispatch_id).bind(project_id).bind(run_id).bind(owner).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+        let Some(epoch)=epoch else{return Ok(None)};
+        let changed=sqlx::query("UPDATE agent.agent_task_dispatches SET status='running',lease_expires_at_unix=$7,updated_at_unix=$6 WHERE id=$1 AND project_id=$2 AND agent_run_id=$3 AND status='claimed' AND lease_owner=$4 AND lease_epoch=$5 AND lease_expires_at_unix>$6")
+            .bind(dispatch_id).bind(project_id).bind(run_id).bind(owner).bind(epoch).bind(now).bind(now.saturating_add(7200))
+            .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if changed.rows_affected()!=1{return Ok(None)}
+        owner.to_owned()
+    }else{
+        let owner=format!("resume:{run_id}:{}",uuid::Uuid::new_v4());
+        let changed=sqlx::query("UPDATE agent.agent_task_dispatches SET status='running',lease_owner=$4,lease_epoch=lease_epoch+1,lease_expires_at_unix=$5,updated_at_unix=$6 WHERE id=$1 AND project_id=$2 AND agent_run_id=$3 AND (status IN ('failed','awaiting_approval') OR (status='running' AND lease_expires_at_unix=9223372036854775807))")
+            .bind(dispatch_id).bind(project_id).bind(run_id).bind(&owner).bind(now.saturating_add(7200)).bind(now)
+            .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if changed.rows_affected()!=1{return Ok(None)}
+        owner
+    };
+    let epoch:i64=sqlx::query_scalar("SELECT lease_epoch FROM agent.agent_task_dispatches WHERE id=$1 AND project_id=$2 AND agent_run_id=$3 AND lease_owner=$4")
+        .bind(dispatch_id).bind(project_id).bind(run_id).bind(&owner).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("UPDATE agent.project_tasks SET status='in_progress',updated_at=to_timestamp($3) WHERE id=(SELECT task_id FROM agent.agent_task_dispatches WHERE id=$1 AND project_id=$2) AND project_id=$2 AND status IN ('failed','in_progress')")
+        .bind(dispatch_id).bind(project_id).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(Some((owner,epoch)))
+}
+
 /// PostgreSQL-backed resume metadata helpers.
 pub async fn pg_agent_repair_attempt_count(pool:&PgPool,project_id:&str,run_id:&str)->Result<i64,String>{
     sqlx::query_scalar("SELECT COUNT(*) FROM agent.agent_run_repair_attempts WHERE project_id=$1 AND run_id=$2")
