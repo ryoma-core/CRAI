@@ -9066,7 +9066,14 @@ pub async fn inspect_reviewed_sqlite_import_coverage(
         "SELECT c.table_name,c.schema_fingerprint,
                 r.ownership_status,r.import_mode,r.owner_schema,
                 d.creation_order,d.has_cycle,
-                run.status AS import_status,run.migration_key
+                run.status AS import_status,run.migration_key,run.target_table,
+                CASE WHEN run.migration_key IS NULL THEN false
+                     ELSE EXISTS(
+                       SELECT 1 FROM information_schema.tables target
+                       WHERE target.table_schema=r.owner_schema
+                         AND target.table_name=run.target_table
+                     )
+                END AS target_ddl_applied
          FROM runtime.sqlite_source_catalog c
          LEFT JOIN runtime.sqlite_table_contract_reviews r
            ON r.source_database=c.source_database AND r.table_name=c.table_name
@@ -9091,6 +9098,8 @@ pub async fn inspect_reviewed_sqlite_import_coverage(
         let order: Option<i64> = row.try_get("creation_order")?;
         let cycle: Option<bool> = row.try_get("has_cycle")?;
         let status: Option<String> = row.try_get("import_status")?;
+        let target_table: Option<String> = row.try_get("target_table")?;
+        let target_ddl_applied: bool = row.try_get("target_ddl_applied")?;
         let reason = if ownership.as_deref() != Some("reviewed") {
             Some("ownership_not_reviewed")
         } else if !matches!(mode.as_deref(), Some("copy" | "rebuild")) {
@@ -9106,13 +9115,21 @@ pub async fn inspect_reviewed_sqlite_import_coverage(
             Some("pending" | "running" | "validating" | "completed")
         ) {
             Some("migration_run_not_resumable")
+        } else if !target_ddl_applied {
+            Some("target_ddl_not_applied")
         } else {
             None
         };
         if let Some(reason) = reason {
-            blocked.push(serde_json::json!({"table":table,"reason":reason,"status":status}));
+            blocked.push(serde_json::json!({
+                "table":table,"reason":reason,"status":status,
+                "target_schema":schema,"target_table":target_table
+            }));
         } else {
-            ready.push(serde_json::json!({"table":table,"schema":schema,"creation_order":order,"status":status}));
+            ready.push(serde_json::json!({
+                "table":table,"schema":schema,"target_table":target_table,
+                "creation_order":order,"status":status
+            }));
         }
     }
     Ok(serde_json::json!({
