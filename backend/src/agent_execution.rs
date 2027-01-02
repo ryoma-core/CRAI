@@ -11980,49 +11980,20 @@ pub async fn recover_stale_runs(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    let recovered = if postgres_agent_writes {
-        let pools = state.postgres.as_ref().ok_or_else(|| api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "PostgreSQL Agent writes are enabled but PostgreSQL is not configured",
-        ))?;
-        const STALE_AFTER_SECONDS: i64 = MAX_AGENT_RUN_DURATION_SECONDS + 300;
-        let now = now_unix();
-        crate::postgres::pg_recover_stale_agent_runs(
-            &pools.agent,
-            &project_id,
-            now.saturating_sub(STALE_AFTER_SECONDS),
-            now,
-            500,
-        )
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    } else {
-        recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    };
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?
+        .agent;
+    const STALE_AFTER_SECONDS:i64=MAX_AGENT_RUN_DURATION_SECONDS+300;
+    let now=now_unix();
+    let recovered=crate::postgres::pg_recover_stale_agent_runs(
+        pool,&project_id,now.saturating_sub(STALE_AFTER_SECONDS),now,500
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     Ok(Json(json!({
-        "project_id": project_id,
-        "recovered_count": recovered,
-        "stale_after_seconds": MAX_AGENT_RUN_DURATION_SECONDS + 300,
-        "checkpoints_preserved": true,
-        "actions_replayed": false,
-        "storage_backend": if postgres_agent_writes { "postgresql" } else { "sqlite" }
-    })))
-}
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let recovered = recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({
-        "project_id": project_id,
-        "recovered_count": recovered,
-        "stale_after_seconds": MAX_AGENT_RUN_DURATION_SECONDS + 300,
-        "checkpoints_preserved": true,
-        "actions_replayed": false
+        "project_id":project_id,"recovered_count":recovered,
+        "stale_after_seconds":STALE_AFTER_SECONDS,
+        "checkpoints_preserved":true,"actions_replayed":false,
+        "storage_backend":"postgresql"
     })))
 }
 
@@ -14499,7 +14470,7 @@ pub(crate) async fn update_agent_round_progress_in_writer_transaction(
 }
 
 async fn update_agent_round_progress_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
@@ -14507,34 +14478,12 @@ async fn update_agent_round_progress_queued(
     current_action_index: usize,
     complete_round: bool,
     request_payload: Value,
-) -> Result<(), String> {
-    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    if postgres_agent_writes {
-        let pools = postgres.ok_or_else(|| "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
-        return crate::postgres::pg_update_agent_round_progress(
-            &pools.agent,&project_id,&run_id,action_round as i64,current_action_index as i64,
-            complete_round,&request_payload,now_unix()
-        ).await;
-    }
-    let command = UpdateAgentRoundProgressCommand {
-        project_id,
-        run_id,
-        action_round: action_round as i64,
-        current_action_index: current_action_index as i64,
-        complete_round,
-        request_payload,
-        updated_at_unix: now_unix(),
-    };
-    let task = crate::workspace::workspace_writer_task("agent.round.progress.persist");
-    let ticket = writer
-        .submit_update_agent_round_progress_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Persist Agent round progress: {error}"))?;
-    Ok(())
+) -> Result<(),String> {
+    let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for round progress".to_owned())?.agent;
+    crate::postgres::pg_update_agent_round_progress(
+        pool,&project_id,&run_id,action_round as i64,current_action_index as i64,
+        complete_round,&request_payload,now_unix()
+    ).await
 }
 
 struct ExecuteResumableRoundRequest<'a> {
