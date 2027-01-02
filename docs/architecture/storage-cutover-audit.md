@@ -55,6 +55,19 @@ Implementation commits:
 
 These changes improve PostgreSQL transaction/outbox consistency only when the existing PostgreSQL feature gate is enabled. They **do not** complete the Asset cutover: SQLite branches remain, the PostgreSQL feature gate remains, and the full Agent/Asset worker/lease/recovery surface has not been migrated. Build, tests, database integration tests, and CI are not yet verified for these commits.
 
+### 6. Agent permission and audit workflows are PostgreSQL-only
+
+The Agent Control permission-grant lifecycle now fails closed when PostgreSQL is not configured instead of falling back to SQLite:
+
+- Grant listing reads only `agent.project_permission_grants`.
+- Grant creation and revocation mutate PostgreSQL and append the project audit/cross-system ledger records in the same PostgreSQL transaction.
+- Permission checks and one-time grant consumption use PostgreSQL row locking and transaction-scoped audit/ledger writes.
+- Project execution audit listing reads only `runtime.project_execution_audit`.
+
+Implementation commit: `feacf8080b0aefd91083b0c6ebc3d1b89a9081e2`.
+
+This is a bounded workflow cutover, not a full Agent cutover. Other Agent Control routes/helpers and the broader application still retain SQLite paths; PostgreSQL startup is still optional. No Build, tests, or CI result is claimed for this change.
+
 ## Required migration sequence
 
 1. **Inventory and classify:** enumerate every production SQLite open/read/write, writer queue, schema initializer, background worker, and route. Mark each as domain persistence, immutable artifact/file access, legacy import-only, or test-only.
