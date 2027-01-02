@@ -4949,13 +4949,11 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
         } else {
             crate::cognitive_workspace::WorkspaceIndex::Problems
         };
-        if let Err(error) = state
+        state
             .workspace_manager
-            .index_for_execution(index, execution_id, vec![record])
+            .index_for_execution_required(index, execution_id, vec![record])
             .await
-        {
-            eprintln!("Agent result workspace staging skipped: {error}");
-        }
+            .map_err(|error| format!("Required Agent result workspace staging failed: {error}"))?;
     }
 
     action_result
