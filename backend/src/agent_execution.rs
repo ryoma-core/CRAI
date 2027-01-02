@@ -3675,41 +3675,26 @@ fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String
 async fn latest_semantic_scan_id(
     state: Arc<AppState>,
     project_id: String,
-) -> Result<String, String> {
-    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    });
-    let (scan_id, scan_root, project_root): (String, String, Option<String>) =
-        if postgres_agent {
-            let pool = &state.postgres.as_ref()
-                .ok_or_else(|| "PostgreSQL Agent storage is required but unavailable".to_owned())?
-                .agent;
-            sqlx::query_as(
-                "SELECT s.id,s.root_path,p.root_path
-                 FROM agent.workspace_scan_runs s
-                 JOIN agent.projects p ON p.id=s.project_id
-                 WHERE s.project_id=$1
-                 ORDER BY s.scanned_at_unix DESC,s.id DESC LIMIT 1"
-            ).bind(&project_id).fetch_optional(pool).await
-                .map_err(|error| format!("PostgreSQL semantic scan lookup failed: {error}"))?
-                .ok_or_else(|| "Project has no semantic workspace scan; run a project scan first".to_owned())?
-        } else {
-            let mut connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
-            sqlx::query_as(
-                "SELECT s.id,s.root_path,p.root_path
-                 FROM workspace_scan_runs s JOIN projects p ON p.id=s.project_id
-                 WHERE s.project_id=? ORDER BY s.scanned_at_unix DESC,s.rowid DESC LIMIT 1"
-            ).bind(&project_id).fetch_optional(&mut *connection).await
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "Project has no semantic workspace scan; run a project scan first".to_owned())?
-        };
-    let project_root = project_root.ok_or_else(|| "Project directory is not connected".to_owned())?;
-    let canonical_scan = tokio::fs::canonicalize(scan_root).await
-        .map_err(|error| format!("Indexed project root is unavailable: {error}"))?;
-    let canonical_project = tokio::fs::canonicalize(project_root).await
-        .map_err(|error| format!("Registered project root is unavailable: {error}"))?;
-    if canonical_scan != canonical_project {
-        return Err("Latest semantic scan belongs to a different project root; rescan the connected project".to_string());
+) -> Result<String,String> {
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||"PostgreSQL Agent pool is unavailable for semantic scan lookup".to_owned())?
+        .agent;
+    let (scan_id,scan_root,project_root):(String,String,Option<String>)=sqlx::query_as(
+        "SELECT scan.id,scan.root_path,project.root_path
+         FROM agent.workspace_scan_runs scan
+         JOIN agent.projects project ON project.id=scan.project_id
+         WHERE scan.project_id=$1 AND scan.persistence_status='complete'
+         ORDER BY scan.scanned_at_unix DESC,scan.id DESC LIMIT 1",
+    ).bind(&project_id).fetch_optional(pool).await
+      .map_err(|error|format!("PostgreSQL semantic scan lookup failed: {error}"))?
+      .ok_or_else(||"Project has no complete semantic workspace scan; run a project scan first".to_owned())?;
+    let project_root=project_root.ok_or_else(||"Project directory is not connected".to_owned())?;
+    let canonical_scan=tokio::fs::canonicalize(scan_root).await
+        .map_err(|error|format!("Indexed project root is unavailable: {error}"))?;
+    let canonical_project=tokio::fs::canonicalize(project_root).await
+        .map_err(|error|format!("Registered project root is unavailable: {error}"))?;
+    if canonical_scan!=canonical_project {
+        return Err("Latest semantic scan belongs to a different project root; rescan the connected project".to_owned());
     }
     Ok(scan_id)
 }
