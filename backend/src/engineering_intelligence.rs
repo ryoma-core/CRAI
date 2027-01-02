@@ -3952,10 +3952,11 @@ pub(crate) struct AgentRuntimeEventInput {
 }
 
 pub async fn record_agent_runtime_event(
-    pool: SqlitePool,
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
-    input: AgentRuntimeEventInput,
-) -> Result<(), String> {
+    pool:SqlitePool,
+    writer:&crate::sqlite_writer::SqliteWriteQueue,
+    postgres:Option<&crate::postgres::PostgresPools>,
+    input:AgentRuntimeEventInput,
+)->Result<(),String>{
     let AgentRuntimeEventInput {
         project_id,
         run_id,
@@ -3966,13 +3967,20 @@ pub async fn record_agent_runtime_event(
         duration_ms,
         details,
     } = input;
-    validate_observability_context(
-        pool,
-        project_id.clone(),
-        Some(run_id.clone()),
-        task_id.clone(),
-    )
-    .await?;
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled{
+        let pg=postgres.ok_or_else(||"PostgreSQL Engineering Intelligence repository is unavailable".to_owned())?;
+        let run_exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)")
+            .bind(&run_id).bind(&project_id).fetch_one(&pg.agent).await.map_err(|e|e.to_string())?;
+        if !run_exists{return Err("Agent runtime observability run does not belong to this project".into());}
+        if let Some(task_id)=task_id.as_deref(){
+            let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.agent_task_dispatches WHERE project_id=$1 AND agent_run_id=$2 AND task_id=$3)")
+                .bind(&project_id).bind(&run_id).bind(task_id).fetch_one(&pg.agent).await.map_err(|e|e.to_string())?;
+            if !linked{return Err("Agent runtime observability task is not dispatched by the supplied run".into());}
+        }
+    }else{
+        validate_observability_context(pool,project_id.clone(),Some(run_id.clone()),task_id.clone()).await?;
+    }
     if !matches!(
         role.as_str(),
         "Architect" | "Developer" | "Reviewer" | "Tester" | "AssetAgent"
@@ -3984,6 +3992,14 @@ pub async fn record_agent_runtime_event(
         || details.to_string().len() > 16 * 1024
     {
         return Err("Invalid internal Agent runtime observability event".into());
+    }
+    if postgres_enabled{
+        let pg=postgres.ok_or_else(||"PostgreSQL Engineering Intelligence repository is unavailable".to_owned())?;
+        sqlx::query("INSERT INTO agent.engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+            .bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&run_id).bind(&task_id)
+            .bind(format!("agent_runtime.{role}")).bind(&event_type).bind(&severity).bind(duration_ms).bind(&details).bind(now_unix())
+            .execute(&pg.agent).await.map_err(|e|format!("Agent runtime observability PostgreSQL insert failed: {e}"))?;
+        return Ok(());
     }
     writer
         .execute(
