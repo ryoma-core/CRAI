@@ -10595,46 +10595,35 @@ pub(crate) async fn record_repair_strategy_outcomes_in_writer_transaction(
 }
 
 async fn record_repair_strategy_outcomes_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
     results: Vec<Value>,
     run_status: String,
-) -> Result<(), String> {
-    let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_agent_writes {
-        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for repair outcome persistence".to_owned())?.agent;
-        let outcome=repair_outcome(&results,&run_status);
-        let summary=truncate_text(&results.iter().rev().take(8).map(Value::to_string).collect::<Vec<_>>().join(" | "),1200);
-        let evidence=if outcome=="verified_success"{repair_verification_evidence(&results)}else{Vec::new()};
-        if outcome=="verified_success"&&evidence.is_empty(){return Err("Verified repair outcome has no structured post-failure evidence".into());}
-        let evidence_json=Value::Array(evidence);
-        let digest=crate::patch_engine::sha256_hex(evidence_json.to_string().as_bytes());
-        let repair_status=match outcome{
-            "verified_success"=>"verified_success","unresolved"=>"unresolved",
-            "awaiting_user_verification"|"unverified"=>"awaiting_verification",
-            "pending" if run_status=="awaiting_approval"=>"awaiting_approval",_=>"active"
-        };
-        crate::postgres::pg_record_agent_repair_outcome(pool,&project_id,&run_id,outcome,&summary,&evidence_json,&digest,repair_status,now_unix()).await?;
-        return Ok(());
+) -> Result<(),String> {
+    let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for repair outcome persistence".to_owned())?.agent;
+    let outcome=repair_outcome(&results,&run_status);
+    let summary=truncate_text(
+        &results.iter().rev().take(8).map(Value::to_string).collect::<Vec<_>>().join(" | "),
+        1200
+    );
+    let evidence=if outcome=="verified_success" {repair_verification_evidence(&results)} else {Vec::new()};
+    if outcome=="verified_success"&&evidence.is_empty() {
+        return Err("Verified repair outcome has no structured post-failure evidence".into());
     }
-    let command = RecordRepairStrategyOutcomesCommand {
-        project_id,
-        run_id,
-        results,
-        run_status,
+    let evidence_json=Value::Array(evidence);
+    let digest=crate::patch_engine::sha256_hex(evidence_json.to_string().as_bytes());
+    let repair_status=match outcome {
+        "verified_success"=>"verified_success",
+        "unresolved"=>"unresolved",
+        "awaiting_user_verification"|"unverified"=>"awaiting_verification",
+        "pending" if run_status=="awaiting_approval"=>"awaiting_approval",
+        _=>"active"
     };
-    let task = crate::workspace::workspace_writer_task("agent.repair.outcomes.record");
-    let ticket = writer
-        .submit_record_repair_strategy_outcomes_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Record Agent repair outcomes: {error}"))?;
-    Ok(())
+    crate::postgres::pg_record_agent_repair_outcome(
+        pool,&project_id,&run_id,outcome,&summary,&evidence_json,&digest,repair_status,now_unix()
+    ).await
 }
 
 #[cfg(test)]
@@ -11578,39 +11567,21 @@ pub(crate) async fn persist_agent_run_feedback_in_writer_transaction(
 }
 
 async fn persist_run_feedback_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
     tool_feedback: String,
-) -> Result<(), String> {
-    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    if postgres_agent_writes {
-        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for feedback persistence".to_owned())?.agent;
-        let updated=sqlx::query(
-            "UPDATE agent.agent_runs SET tool_feedback_text=$3,updated_at_unix=$4
-             WHERE id=$1 AND project_id=$2 AND status='running'"
-        ).bind(&run_id).bind(&project_id).bind(&tool_feedback).bind(now_unix())
-         .execute(pool).await.map_err(|e|format!("Persist PostgreSQL Agent Run feedback: {e}"))?;
-        if updated.rows_affected()!=1 {
-            return Err("Agent Run stopped accepting PostgreSQL tool feedback".into());
-        }
-        return Ok(());
+) -> Result<(),String> {
+    let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for feedback persistence".to_owned())?.agent;
+    let updated=sqlx::query(
+        "UPDATE agent.agent_runs SET tool_feedback_text=$3,updated_at_unix=$4
+         WHERE id=$1 AND project_id=$2 AND status='running'"
+    ).bind(&run_id).bind(&project_id).bind(&tool_feedback).bind(now_unix())
+     .execute(pool).await.map_err(|e|format!("Persist PostgreSQL Agent Run feedback: {e}"))?;
+    if updated.rows_affected()!=1 {
+        return Err("Agent Run stopped accepting PostgreSQL tool feedback".into());
     }
-    let command = PersistAgentRunFeedbackCommand {
-        project_id,
-        run_id,
-        tool_feedback,
-    };
-    let task = crate::workspace::workspace_writer_task("agent.run.feedback.persist");
-    let ticket = writer
-        .submit_persist_agent_run_feedback_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Persist Agent Run feedback: {error}"))?;
     Ok(())
 }
 
@@ -11720,32 +11691,14 @@ pub(crate) async fn assert_agent_dispatch_lease_in_writer_transaction(
 }
 
 async fn assert_dispatch_lease_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
     request_payload: Value,
-) -> Result<(), String> {
-    let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_agent_writes {
-        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for dispatch lease assertion".to_owned())?.agent;
-        return crate::postgres::pg_assert_agent_dispatch_lease(pool,&project_id,&run_id,&request_payload,now_unix()).await;
-    }
-    let command = AssertAgentDispatchLeaseCommand {
-        project_id,
-        run_id,
-        request_payload,
-    };
-    let task = crate::workspace::workspace_writer_task("agent.dispatch_lease.assert");
-    let ticket = writer
-        .submit_assert_agent_dispatch_lease_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Assert Agent dispatch lease: {error}"))?;
-    Ok(())
+) -> Result<(),String> {
+    let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for dispatch lease assertion".to_owned())?.agent;
+    crate::postgres::pg_assert_agent_dispatch_lease(pool,&project_id,&run_id,&request_payload,now_unix()).await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -11860,65 +11813,35 @@ pub(crate) async fn persist_agent_action_checkpoint_in_writer_transaction(
 }
 
 async fn persist_action_checkpoint_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     command: PersistAgentActionCheckpointCommand,
-) -> Result<(), String> {
-    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    if postgres_agent_writes {
-        let pools = postgres.ok_or_else(|| {
-            "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned()
-        })?;
-        let action_value = serde_json::to_value(&command.action).map_err(|error| error.to_string())?;
-        let action_json = summarize_action_value(&action_value);
-        let mut checkpoint_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
-        let result_json = command.results.last()
-            .map(|result| compact_action_result(result, &mut checkpoint_budget))
-            .unwrap_or(Value::Null);
-        let actions_json = serde_json::to_value(&command.actions).map_err(|error| error.to_string())?;
-        let results_json = serde_json::to_value(compact_action_results(&command.results))
-            .map_err(|error| error.to_string())?;
-        let stage = if command.action_round == 1 { "action_round_1" } else { "action_round_2" };
-        let stage_now = now_unix();
-        let stage_budget = execution_stage_budget_seconds(stage);
-        let checkpoint = crate::postgres::PgAgentCheckpoint {
-            id: Uuid::new_v4().to_string(),
-            run_id: command.run_id.clone(),
-            project_id: command.project_id.clone(),
-            action_round: command.action_round as i64,
-            action_index: command.action_index as i64,
-            action_type: action_name(&command.action).to_owned(),
-            action_json,
-            result_json,
-            created_at_unix: stage_now,
-        };
-        let persisted = crate::postgres::pg_save_agent_checkpoint(
-            &pools.agent,
-            &checkpoint,
-            &actions_json,
-            &results_json,
-            command.action_count as i64,
-            &command.request_payload,
-            stage_now,
-            stage,
-            stage_budget,
-            stage_now,
-            stage_now.saturating_add(stage_budget),
-        ).await?;
-        if !persisted {
-            return Err("Agent action checkpoint was not newly persisted; verify duplicate replay state".into());
-        }
-        return Ok(());
+) -> Result<(),String> {
+    let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for checkpoint persistence".to_owned())?.agent;
+    let action_value=serde_json::to_value(&command.action).map_err(|e|e.to_string())?;
+    let action_json=summarize_action_value(&action_value);
+    let mut budget=MAX_TOOL_CONTENT_BUDGET_BYTES;
+    let result_json=command.results.last()
+        .map(|result|compact_action_result(result,&mut budget)).unwrap_or(Value::Null);
+    let actions_json=serde_json::to_value(&command.actions).map_err(|e|e.to_string())?;
+    let results_json=serde_json::to_value(compact_action_results(&command.results)).map_err(|e|e.to_string())?;
+    let stage=if command.action_round==1 {"action_round_1"} else {"action_round_2"};
+    let now=now_unix();
+    let stage_budget=execution_stage_budget_seconds(stage);
+    let checkpoint=crate::postgres::PgAgentCheckpoint {
+        id:Uuid::new_v4().to_string(),run_id:command.run_id.clone(),
+        project_id:command.project_id.clone(),action_round:command.action_round as i64,
+        action_index:command.action_index as i64,
+        action_type:action_name(&command.action).to_owned(),action_json,result_json,
+        created_at_unix:now
+    };
+    let persisted=crate::postgres::pg_save_agent_checkpoint(
+        pool,&checkpoint,&actions_json,&results_json,command.action_count as i64,
+        &command.request_payload,now,stage,stage_budget,now,now.saturating_add(stage_budget)
+    ).await?;
+    if !persisted {
+        return Err("Agent action checkpoint was not newly persisted; verify duplicate replay state".into());
     }
-    let task = crate::workspace::workspace_writer_task("agent.action_checkpoint.persist");
-    let ticket = writer
-        .submit_persist_agent_action_checkpoint_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Persist Agent action checkpoint: {error}"))?;
     Ok(())
 }
 
