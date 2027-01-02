@@ -297,6 +297,7 @@ pub async fn pg_enqueue_domain_outbox(
         "agent" => Some("crai-postgres-agent-event-confirm-v1"),
         "knowledge" => Some("crai-postgres-knowledge-confirm-v1"),
         "asset" => Some("crai-postgres-asset-event-confirm-v1"),
+        "evidence" => Some("crai-postgres-evidence-event-confirm-v1"),
         _ => None,
     };
     let required_consumer_count = if consumer.is_some() { 1_i32 } else { 0_i32 };
@@ -7922,17 +7923,52 @@ pub async fn import_and_verify_user_evidence(
 /// still owns the active fencing token. A stale request cannot overwrite a
 /// newer owner's result.
 pub async fn pg_fail_query_execution(
-    pool:&PgPool,id:&str,outcome:&serde_json::Value,backend_instance_id:&str,
-    owner_instance_id:&str,token:i64
-)->Result<bool,sqlx::Error>{
-    let r=sqlx::query(
-        "UPDATE evidence.query_executions SET status='failed',outcome_json=$1,
-         planned_queries_json='[]'::jsonb,completed_at=now(),lease_expires_at=NULL
-         WHERE id=$2 AND status IN ('planned','retrieved') AND backend_instance_id=$3
-           AND owner_instance_id=$4 AND owner_fencing_token=$5"
-    ).bind(outcome).bind(id).bind(backend_instance_id).bind(owner_instance_id).bind(token)
-     .execute(pool).await?;
-    Ok(r.rows_affected()==1)
+    pool: &PgPool,
+    id: &str,
+    outcome: &serde_json::Value,
+    backend_instance_id: &str,
+    owner_instance_id: &str,
+    token: i64,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let result = sqlx::query(
+        "UPDATE evidence.query_executions
+         SET status='failed',outcome_json=$1,planned_queries_json='[]'::jsonb,
+             completed_at=now(),lease_expires_at=NULL
+         WHERE id=$2 AND status IN ('planned','retrieved')
+           AND backend_instance_id=$3 AND owner_instance_id=$4
+           AND owner_fencing_token=$5",
+    )
+    .bind(outcome)
+    .bind(id)
+    .bind(backend_instance_id)
+    .bind(owner_instance_id)
+    .bind(token)
+    .execute(&mut *tx)
+    .await?;
+    if result.rows_affected() != 1 {
+        return Ok(false);
+    }
+    let event_id = format!("query-execution:{id}:failed");
+    let payload = serde_json::json!({
+        "query_execution_id": id,
+        "status": "failed",
+        "owner_fencing_token": token
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "evidence",
+        "query_execution",
+        id,
+        "evidence.query_execution.failed",
+        &payload,
+        &event_id,
+        token,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 pub async fn pg_link_execution_records_to_message(
@@ -10589,6 +10625,28 @@ pub async fn pg_create_query_execution(
      .bind(decomposed).bind(serde_json::to_value(planned_queries).unwrap_or(serde_json::json!([])))
      .bind(project_id).bind(backend_instance_id).bind(owner_instance_id).bind(token)
      .execute(&mut *tx).await?;
+    let event_id = format!("query-execution:{id}:planned");
+    let payload = serde_json::json!({
+        "query_execution_id": id,
+        "parent_execution_id": parent_execution_id,
+        "project_id": project_id,
+        "status": "planned",
+        "planner_version": planner_version,
+        "planned_query_count": planned_queries.len(),
+        "owner_fencing_token": token
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "evidence",
+        "query_execution",
+        id,
+        "evidence.query_execution.planned",
+        &payload,
+        &event_id,
+        token,
+    )
+    .await?;
     tx.commit().await?;
     Ok(token)
 }
@@ -10654,21 +10712,81 @@ pub async fn pg_persist_retrieval_run(
     ).bind(query_execution_id).bind(parent_execution_id).bind(backend_instance_id)
      .bind(owner_instance_id).bind(token).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     if r.rows_affected()!=1{return Err("QUERY_EXECUTION_LEASE_LOST: state transition fenced".into());}
+    let event_id = format!("retrieval-run:{id}:completed");
+    let payload = serde_json::json!({
+        "retrieval_run_id": id,
+        "query_execution_id": query_execution_id,
+        "parent_execution_id": parent_execution_id,
+        "generation_id": generation_id,
+        "strategy": strategy,
+        "top_k": top_k,
+        "status": "completed"
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "evidence",
+        "retrieval_run",
+        id,
+        "evidence.retrieval_run.completed",
+        &payload,
+        &event_id,
+        token,
+    )
+    .await
+    .map_err(|e|e.to_string())?;
     tx.commit().await.map_err(|e|e.to_string())?;
     Ok(())
 }
 
 pub async fn pg_complete_query_execution(
-    pool:&PgPool,id:&str,outcome:&serde_json::Value,backend_instance_id:&str,
-    owner_instance_id:&str,token:i64
-)->Result<bool,sqlx::Error>{
-    let r=sqlx::query(
-        "UPDATE evidence.query_executions SET status='answered',outcome_json=$1,planned_queries_json='[]'::jsonb,
-         generation_completed_at=COALESCE(generation_completed_at,now()),completed_at=now(),lease_expires_at=NULL
-         WHERE id=$2 AND status='retrieved' AND backend_instance_id=$3 AND owner_instance_id=$4
-         AND owner_fencing_token=$5 AND lease_expires_at>now()"
-    ).bind(outcome).bind(id).bind(backend_instance_id).bind(owner_instance_id).bind(token).execute(pool).await?;
-    Ok(r.rows_affected()==1)
+    pool: &PgPool,
+    id: &str,
+    outcome: &serde_json::Value,
+    backend_instance_id: &str,
+    owner_instance_id: &str,
+    token: i64,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let result = sqlx::query(
+        "UPDATE evidence.query_executions
+         SET status='answered',outcome_json=$1,planned_queries_json='[]'::jsonb,
+             generation_completed_at=COALESCE(generation_completed_at,now()),
+             completed_at=now(),lease_expires_at=NULL
+         WHERE id=$2 AND status='retrieved' AND backend_instance_id=$3
+           AND owner_instance_id=$4 AND owner_fencing_token=$5
+           AND lease_expires_at>now()",
+    )
+    .bind(outcome)
+    .bind(id)
+    .bind(backend_instance_id)
+    .bind(owner_instance_id)
+    .bind(token)
+    .execute(&mut *tx)
+    .await?;
+    if result.rows_affected() != 1 {
+        return Ok(false);
+    }
+    let event_id = format!("query-execution:{id}:answered");
+    let payload = serde_json::json!({
+        "query_execution_id": id,
+        "status": "answered",
+        "owner_fencing_token": token
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "evidence",
+        "query_execution",
+        id,
+        "evidence.query_execution.answered",
+        &payload,
+        &event_id,
+        token,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 pub async fn pg_link_execution_records_to_message(
