@@ -1382,7 +1382,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     knowledge_graph::initialize(&databases.agent).await?;
     cognitive_memory::initialize(&databases.agent).await?;
     navigation::initialize(&databases.agent).await?;
-    memory_lifecycle::initialize(&databases.user).await?;
+    if !std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
+        memory_lifecycle::initialize(&databases.user).await?;
+    }
     let cold_archive_root = cold_archive_root_dir();
 
     println!("CRAI User Database initialized: {user_database_path}");
