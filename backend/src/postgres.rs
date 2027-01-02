@@ -2419,6 +2419,7 @@ pub async fn pg_synchronize_knowledge_navigation_catalog(
     let mut tx=pool.begin().await.map_err(|error|format!("Navigation catalog transaction begin failed: {error}"))?;
     let mut items=0i64;
     let mut chunks=0i64;
+    let mut item_catalog_batch=Vec::<(String,String,String,serde_json::Value)>::with_capacity(500);
     let manifest_chunk_count=documents.values().map(|document|
         document.get("chunk_count").and_then(serde_json::Value::as_i64).unwrap_or(0)
     ).sum::<i64>();
@@ -2453,15 +2454,10 @@ pub async fn pg_synchronize_knowledge_navigation_catalog(
             "artifact":artifact,"artifact_size_bytes":document.get("artifact_size_bytes"),
             "size_bytes":document.get("size_bytes")
         });
-        sqlx::query(
-            "INSERT INTO agent.navigation_source_catalog
-             (source_kind,namespace,native_id,project_id,display_label,metadata_json)
-             VALUES ('knowledge_item',$1,$2,NULL,$3,$4)
-             ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
-               display_label=EXCLUDED.display_label,metadata_json=EXCLUDED.metadata_json,
-               updated_at=now()"
-        ).bind(&generation_id).bind(document_id).bind(source_path).bind(metadata)
-         .execute(&mut *tx).await.map_err(|error|format!("Knowledge Item PostgreSQL catalog upsert failed: {error}"))?;
+        item_catalog_batch.push((generation_id.clone(),document_id.clone(),source_path.to_owned(),metadata));
+        if item_catalog_batch.len()>=500 {
+            pg_flush_navigation_item_catalog(&mut tx,&mut item_catalog_batch).await?;
+        }
         items+=1;
         chunks=chunks.saturating_add(chunk_count);
         if rebuild_chunk_index {
@@ -2497,6 +2493,7 @@ pub async fn pg_synchronize_knowledge_navigation_catalog(
             }
         }
     }
+    pg_flush_navigation_item_catalog(&mut tx,&mut item_catalog_batch).await?;
     if rebuild_chunk_index {
         pg_flush_navigation_chunk_terms(&mut tx,&mut chunk_term_batch).await?;
         sqlx::query(
@@ -2527,6 +2524,37 @@ pub async fn pg_synchronize_knowledge_navigation_catalog(
         "knowledge_chunks_available":chunks,"storage":"postgresql",
         "catalog_scope":"knowledge_item_locators_only"
     }))
+}
+
+async fn pg_flush_navigation_item_catalog(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    rows: &mut Vec<(String,String,String,serde_json::Value)>,
+) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let batch=std::mem::take(rows);
+    let mut query=sqlx::QueryBuilder::<sqlx::Postgres>::new(
+        "INSERT INTO agent.navigation_source_catalog
+         (source_kind,namespace,native_id,project_id,display_label,metadata_json) "
+    );
+    query.push_values(batch.iter(),|mut values,row|{
+        values.push_bind("knowledge_item")
+            .push_bind(&row.0)
+            .push_bind(&row.1)
+            .push_bind(Option::<String>::None)
+            .push_bind(&row.2)
+            .push_bind(&row.3);
+    });
+    query.push(
+        " ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+          display_label=EXCLUDED.display_label,
+          metadata_json=EXCLUDED.metadata_json,
+          updated_at=now()"
+    );
+    query.build().execute(&mut **tx).await
+        .map_err(|error|format!("Knowledge Item PostgreSQL catalog batch upsert failed: {error}"))?;
+    Ok(())
 }
 
 async fn pg_flush_navigation_chunk_terms(
