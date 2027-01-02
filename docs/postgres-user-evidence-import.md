@@ -233,3 +233,8 @@ The PostgreSQL outbox health report now validates consumer-contract and delivery
 
 
 The mapped parity API independently enforces the same full-coverage gate before comparing checksums. This protects direct/internal callers as well as the explicit startup operator mode: any unreviewed source table, missing target DDL, missing current-fingerprint migration run, or non-completed import blocks the comparison rather than allowing a partial mapping set to appear fully matched.
+
+
+### Cross-system projection rebuild response semantics
+
+The PostgreSQL projection rebuild endpoint now returns a conflict response when the rebuilt checkpoint is `incomplete` or `integrity_failed`, while preserving the complete verification report in the response body. HTTP success is reserved for a fully verified cross-system ledger and project-audit chain. The rebuild remains read-only with respect to both immutable ledgers; it updates only the derived projection checkpoint.
