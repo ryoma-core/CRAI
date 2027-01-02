@@ -2109,14 +2109,126 @@ pub async fn record_llm_runtime_metrics(
     result
 }
 
+async fn get_resource_status_postgres(
+    state:&AppState,pool:&PgPool,project_id:String
+)->ApiResult{
+    let now=now_unix();
+    let latest=sqlx::query("SELECT id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,metrics_json,source,observed_at_unix FROM agent.engineering_resource_samples WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
+        .bind(&project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let last_known_row=sqlx::query("SELECT metrics_json,observed_at_unix FROM agent.engineering_resource_samples WHERE project_id=$1 AND observed_at_unix>=$2 AND metrics_json->'diagnosis'->>'status' IN ('normal','warning','critical') ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
+        .bind(&project_id).bind(now.saturating_sub(120)).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let last_known_diagnosis=last_known_row.and_then(|r|{
+        let observed:i64=r.get("observed_at_unix");
+        (observed<=now+30).then(||r.get::<Value,_>("metrics_json").get("diagnosis").cloned()).flatten()
+    });
+    let sample=latest.as_ref().map(|row|{
+        let metrics:Value=row.get("metrics_json");
+        let observed:i64=row.get("observed_at_unix");
+        let age=now.saturating_sub(observed);
+        let freshness=if observed>now+30{"future_timestamp"}else if age>120{"stale"}else{"fresh"};
+        let raw=metrics.get("diagnosis").cloned().unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
+        let diagnosis=if freshness=="fresh"{raw}else{json!({"status":"unknown","bottlenecks":[],"recommended_actions":[],"reason":"telemetry_not_fresh"})};
+        let get=|key:&str|metrics.get(key).cloned().unwrap_or(Value::Null);
+        json!({"id":row.get::<String,_>("id"),"cpu_percent":row.get::<f64,_>("cpu_percent"),
+            "memory_percent":row.get::<f64,_>("memory_percent"),"free_memory_mb":row.get::<i64,_>("free_memory_mb"),
+            "gpu_memory_percent":row.get::<Option<f64>,_>("gpu_memory_percent"),"gpu_utilization_percent":get("gpu_utilization_percent"),
+            "gpu_memory_used_mb":get("gpu_memory_used_mb"),"gpu_memory_total_mb":get("gpu_memory_total_mb"),
+            "disk_read_mb_s":get("disk_read_mb_s"),"disk_write_mb_s":get("disk_write_mb_s"),"disk_queue_length":get("disk_queue_length"),
+            "disk_latency_ms":get("disk_latency_ms"),"network_rx_mb_s":get("network_rx_mb_s"),"network_tx_mb_s":get("network_tx_mb_s"),
+            "network_utilization_percent":get("network_utilization_percent"),"process_cpu_percent":get("process_cpu_percent"),
+            "process_memory_mb":get("process_memory_mb"),"process_attribution":get("process_attribution"),
+            "agent_running":get("agent_running"),"agent_queued":get("agent_queued"),"llm_in_flight":get("llm_in_flight"),
+            "llm_queue_depth":get("llm_queue_depth"),"llm_request_latency_ms":get("llm_request_latency_ms"),
+            "llm_ttft_ms":get("llm_ttft_ms"),"llm_inference_latency_ms":get("llm_inference_latency_ms"),
+            "llm_queue_wait_ms":get("llm_queue_wait_ms"),"llm_lease_duration_ms":get("llm_lease_duration_ms"),
+            "llm_tokens_per_second":get("llm_tokens_per_second"),"agent_attribution":get("agent_attribution"),
+            "active_jobs":row.get::<i32,_>("active_jobs"),"source":row.get::<String,_>("source"),
+            "observed_at_unix":observed,"age_seconds":age,"freshness":freshness,
+            "last_known_diagnosis":last_known_diagnosis,"diagnosis":diagnosis})
+    });
+    let current_diagnosis=sample.as_ref().and_then(|v|v.get("diagnosis")).cloned().unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
+    let diagnosis=if current_diagnosis.get("status").and_then(Value::as_str)==Some("partial"){last_known_diagnosis.clone().unwrap_or(current_diagnosis)}else{current_diagnosis};
+    let recent_diagnoses:Vec<Value>=sqlx::query_scalar("SELECT DISTINCT ON(project_id) metrics_json->'diagnosis' FROM agent.engineering_resource_samples WHERE observed_at_unix>=$1 AND metrics_json->'diagnosis'->>'status' IN ('normal','warning','critical') ORDER BY project_id,observed_at_unix DESC,id DESC")
+        .bind(now.saturating_sub(120)).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let mut host_pressure_severity="normal";
+    for value in recent_diagnoses{
+        match value.get("status").and_then(Value::as_str){
+            Some("critical")=>{host_pressure_severity="critical";break;}
+            Some("warning")=>host_pressure_severity="warning",
+            _=>{}
+        }
+    }
+    let policy=sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb FROM agent.engineering_resource_policies WHERE project_id=$1")
+        .bind(&project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let sample_tuple=latest.as_ref().map(|r|(r.get::<f64,_>("cpu_percent"),r.get::<f64,_>("memory_percent"),
+        r.get::<i64,_>("free_memory_mb"),r.get::<Option<f64>,_>("gpu_memory_percent"),r.get::<i32,_>("active_jobs") as i64));
+    let sample_time=latest.as_ref().map(|r|r.get::<i64,_>("observed_at_unix"));
+    let (mut capacity,mut reason)=if let Some(policy)=policy.as_ref(){
+        resource_capacity(4,policy.get::<i32,_>("max_parallelism").max(1) as usize,sample_tuple,
+            (policy.get("cpu_threshold_percent"),policy.get("memory_threshold_percent"),
+             policy.get("gpu_memory_threshold_percent"),i64::from(policy.get::<i32,_>("min_free_memory_mb"))),now,sample_time)
+    }else{(4,"resource_policy_not_configured")};
+    match diagnosis.get("status").and_then(Value::as_str){
+        Some("critical")=>{capacity=1;reason="critical_resource_bottleneck";}
+        Some("warning")=>{capacity=capacity.min(capacity.div_ceil(2).max(1));reason="resource_bottleneck_throttled";}
+        _=>{}
+    }
+    let llm_row=sqlx::query("SELECT model_id,request_latency_ms,inference_latency_ms,ttft_ms,tokens_per_second,completion_tokens,queue_wait_ms,agent_role,task_id,dispatch_id,observed_at_unix FROM agent.engineering_llm_request_metrics WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
+        .bind(&project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let llm_telemetry=llm_row.as_ref().map(|r|json!({"model_id":r.get::<Option<String>,_>("model_id"),
+        "request_latency_ms":r.get::<Option<f64>,_>("request_latency_ms"),"inference_latency_ms":r.get::<Option<f64>,_>("inference_latency_ms"),
+        "ttft_ms":r.get::<Option<f64>,_>("ttft_ms"),"tokens_per_second":r.get::<Option<f64>,_>("tokens_per_second"),
+        "completion_tokens":r.get::<Option<i64>,_>("completion_tokens"),"queue_wait_ms":r.get::<Option<f64>,_>("queue_wait_ms"),
+        "agent_role":r.get::<Option<String>,_>("agent_role"),"task_id":r.get::<Option<String>,_>("task_id"),
+        "dispatch_id":r.get::<Option<String>,_>("dispatch_id"),"observed_at_unix":r.get::<i64,_>("observed_at_unix"),
+        "age_seconds":now.saturating_sub(r.get::<i64,_>("observed_at_unix"))})).unwrap_or(Value::Null);
+    let recent_llm=sqlx::query("SELECT model_id,request_latency_ms,inference_latency_ms,ttft_ms,tokens_per_second,completion_tokens,queue_wait_ms,agent_role,task_id,dispatch_id,observed_at_unix FROM agent.engineering_llm_request_metrics WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 100")
+        .bind(&project_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.into_iter().map(|r|json!({
+            "model_id":r.get::<Option<String>,_>("model_id"),"request_latency_ms":r.get::<Option<f64>,_>("request_latency_ms"),
+            "inference_latency_ms":r.get::<Option<f64>,_>("inference_latency_ms"),"ttft_ms":r.get::<Option<f64>,_>("ttft_ms"),
+            "tokens_per_second":r.get::<Option<f64>,_>("tokens_per_second"),"completion_tokens":r.get::<Option<i64>,_>("completion_tokens"),
+            "queue_wait_ms":r.get::<Option<f64>,_>("queue_wait_ms"),"agent_role":r.get::<Option<String>,_>("agent_role"),
+            "task_id":r.get::<Option<String>,_>("task_id"),"dispatch_id":r.get::<Option<String>,_>("dispatch_id"),
+            "observed_at_unix":r.get::<i64,_>("observed_at_unix")})).collect::<Vec<_>>();
+    let spans=sqlx::query("SELECT span_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,lease_epoch,status,started_at_unix_ms,ended_at_unix_ms,duration_ms,failure_stage FROM agent.agent_execution_spans WHERE project_id=$1 ORDER BY started_at_unix_ms DESC LIMIT 100")
+        .bind(&project_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.into_iter().map(|r|json!({
+            "span_id":r.get::<String,_>("span_id"),"task_id":r.get::<String,_>("task_id"),"dispatch_id":r.get::<String,_>("dispatch_id"),
+            "agent_run_id":r.get::<Option<String>,_>("agent_run_id"),"span_kind":r.get::<String,_>("span_kind"),
+            "agent_role":r.get::<String,_>("agent_role"),"lease_epoch":r.get::<i64,_>("lease_epoch"),"status":r.get::<String,_>("status"),
+            "started_at_unix_ms":r.get::<i64,_>("started_at_unix_ms"),"ended_at_unix_ms":r.get::<Option<i64>,_>("ended_at_unix_ms"),
+            "duration_ms":r.get::<Option<i64>,_>("duration_ms"),"failure_stage":r.get::<Option<String>,_>("failure_stage")})).collect::<Vec<_>>();
+    let active_profile=state.runtime_manager.active_profile().await;
+    let runtime_admission=state.runtime_manager.status_json(active_profile,None).get("request_admission").cloned().unwrap_or(Value::Null);
+    let configured_llm_limit=runtime_admission.get("max_in_flight").and_then(Value::as_u64).unwrap_or(1);
+    let host_effective_llm_limit=match host_pressure_severity{"critical"=>1,"warning"=>configured_llm_limit.div_ceil(2).max(1),_=>configured_llm_limit};
+    let runtime_effective_llm_limit=runtime_admission.get("adaptive_max_in_flight").and_then(Value::as_u64).unwrap_or(configured_llm_limit);
+    let recovery_verified=host_pressure_severity=="normal"&&host_effective_llm_limit==configured_llm_limit&&runtime_effective_llm_limit==configured_llm_limit;
+    let configured_dag_limit=policy.as_ref().map(|p|p.get::<i32,_>("max_parallelism") as i64).unwrap_or(4);
+    let mut applied_actions:Vec<&str>=Vec::new();
+    if capacity<configured_dag_limit.max(1) as usize&&matches!(reason,"critical_resource_bottleneck"|"resource_bottleneck_throttled"|"critical_resource_pressure"|"resource_pressure_throttled"){applied_actions.push("reduce_dag_dispatch_parallelism");}
+    if host_effective_llm_limit<configured_llm_limit{applied_actions.push("reduce_llm_admission_capacity");}
+    Ok(Json(json!({"project_id":project_id,"latest_sample":sample,"bottleneck_diagnosis":diagnosis,
+        "host_pressure_severity":host_pressure_severity,"host_effective_llm_admission_limit":host_effective_llm_limit,
+        "runtime_admission":runtime_admission,"llm_telemetry":llm_telemetry,"recent_llm_requests":recent_llm,
+        "recent_agent_execution_spans":spans,"recovery_verification":{"status":if recovery_verified{"restored"}else if host_pressure_severity=="normal"{"restoration_pending"}else{"pressure_active"},
+            "verified":recovery_verified,"configured_llm_admission_limit":configured_llm_limit,"host_effective_llm_admission_limit":host_effective_llm_limit,
+            "runtime_effective_llm_admission_limit":runtime_effective_llm_limit,"in_flight_requests_terminated":false},
+        "orchestration":{"recommended_parallelism":capacity,"decision":reason,"applied_actions":applied_actions,
+            "policy":"resource-pressure-adaptive-dag-and-llm-admission-v1",
+            "automatic_scope":"DAG dispatch and new LLM request admission; in-flight requests are not terminated, model unload/context rewrite and process termination are not automatic"},
+        "telemetry_note":"Samples are supplied by the local runtime/worker. Missing or stale telemetry never claims measured resource availability.","storage":"postgresql"})))
+}
+
 pub async fn get_resource_status(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    if postgres_enabled{
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
+        return get_resource_status_postgres(&state,pool,project_id).await;
     }
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let latest=sqlx::query("SELECT * FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let now = now_unix();
