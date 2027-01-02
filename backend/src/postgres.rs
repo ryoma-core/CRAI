@@ -3905,6 +3905,7 @@ pub async fn pg_set_domain_cutover_requirements(
         || required_tables
             .iter()
             .any(|t| t.trim().is_empty() || t.len() > 256)
+        || required_tables.iter().collect::<std::collections::BTreeSet<_>>().len() != required_tables.len()
         || minimum_rollback_seconds < 0
         || minimum_rollback_seconds > 2_592_000
     {
@@ -4567,16 +4568,21 @@ pub async fn pg_verify_domain_content_parity(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
-    let required_names = required
+    let required_name_list = required
         .as_ref()
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| format!("CUTOVER_REQUIREMENTS_MISSING: domain={domain}"))?
         .iter()
         .map(|value| value.as_str().map(str::to_owned)
             .ok_or_else(|| format!("CUTOVER_REQUIREMENTS_INVALID: domain={domain}")))
-        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
-    if required_names.is_empty() || required_names.iter().any(|name| name.trim().is_empty()) {
-        return Err(format!("CUTOVER_REQUIREMENTS_EMPTY_OR_INVALID: domain={domain}"));
+        .collect::<Result<Vec<_>, _>>()?;
+    let required_names: std::collections::BTreeSet<String> =
+        required_name_list.iter().cloned().collect();
+    if required_names.is_empty()
+        || required_names.len() != required_name_list.len()
+        || required_names.iter().any(|name| name.trim().is_empty())
+    {
+        return Err(format!("CUTOVER_REQUIREMENTS_EMPTY_DUPLICATE_OR_INVALID: domain={domain}"));
     }
     let required_count = required_names.len() as i64;
     let present_required:i64=sqlx::query_scalar(
