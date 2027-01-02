@@ -1775,8 +1775,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         engineering_intelligence::initialize(&databases.agent).await?;
     }
     if postgres_pool.is_none() {
-        native_runtime_telemetry::initialize(&databases.agent).await?;
-    } else {
+        } else {
         println!("CRAI Native Runtime Telemetry storage: PostgreSQL; SQLite telemetry schema initialization skipped.");
     }
     println!("CRAI Asset Research storage: PostgreSQL; SQLite schema initialization disabled.");
