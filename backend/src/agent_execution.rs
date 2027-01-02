@@ -17225,6 +17225,7 @@ mod tests {
         let recovered = vec![json!({"index":0,"status":"recovered","recovered_on_resume":true})];
         persist_action_experiences_queued(
             &writer,
+            None,
             "experience-project".to_owned(),
             "experience-run".to_owned(),
             actions.clone(),
