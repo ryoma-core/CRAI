@@ -2552,6 +2552,72 @@ pub async fn pg_link_agent_run_asset_job(
  .bind(id).bind(project_id).bind(run_id).bind(action_key).bind(asset_project_id).bind(job_id).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;
     Ok(r.rows_affected() == 1)
 }
+pub async fn pg_revoke_asset_agent(
+    pool: &PgPool,
+    agent_id: &str,
+    asset_project_id: &str,
+    target_project_id: Option<&str>,
+    timestamp_unix: i64,
+) -> Result<serde_json::Value, String> {
+    if agent_id.trim().is_empty() || asset_project_id.trim().is_empty() || timestamp_unix < 0 {
+        return Err("Invalid Asset Agent revoke identity or timestamp".into());
+    }
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let changed = sqlx::query(
+        "UPDATE agent.asset_agents SET status='revoked'
+         WHERE id=$1 AND asset_project_id=$2 AND status!='revoked'"
+    ).bind(agent_id).bind(asset_project_id).execute(&mut *tx).await
+        .map_err(|error| error.to_string())?;
+    if changed.rows_affected() != 1 {
+        return Err("ASSET_AGENT_REVOKE_CONFLICT: Agent not found or already revoked".into());
+    }
+    let released_jobs = sqlx::query(
+        "UPDATE agent.asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=$1
+         WHERE agent_id=$2 AND status='running'"
+    ).bind(timestamp_unix).bind(agent_id).execute(&mut *tx).await
+        .map_err(|error| error.to_string())?.rows_affected();
+    let failed_commands = sqlx::query(
+        "UPDATE agent.asset_agent_commands
+         SET status='failed',result_json=$1,completed_at_unix=$2
+         WHERE agent_id=$3 AND status IN ('pending','running')"
+    ).bind(serde_json::json!({"success":false,"error":"Agent was revoked before command completion"}))
+     .bind(timestamp_unix).bind(agent_id).execute(&mut *tx).await
+     .map_err(|error| error.to_string())?.rows_affected();
+    let payload = serde_json::json!({
+        "agent_id":agent_id,
+        "asset_project_id":asset_project_id,
+        "target_project_id":target_project_id,
+        "status":"revoked",
+        "released_jobs":released_jobs,
+        "failed_commands":failed_commands,
+        "timestamp_unix":timestamp_unix
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,
+        &uuid::Uuid::new_v4().to_string(),
+        "asset",
+        "asset_agent",
+        agent_id,
+        "asset.agent.revoked",
+        &payload,
+        &format!("asset.agent.revoked:{agent_id}:{timestamp_unix}"),
+        timestamp_unix,
+    ).await.map_err(|error| error.to_string())?;
+    if let Some(project_id) = target_project_id {
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx, project_id, "asset.agent.revoked", Some(agent_id),
+            "asset-workspace", payload.clone(), timestamp_unix
+        ).await?;
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(serde_json::json!({
+        "agent_id":agent_id,
+        "status":"revoked",
+        "released_jobs":released_jobs,
+        "failed_commands":failed_commands
+    }))
+}
+
 pub async fn pg_record_agent_arbitration_label(
     pool: &PgPool,
     id: &str,
