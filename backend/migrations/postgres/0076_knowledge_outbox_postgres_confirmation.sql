@@ -20,7 +20,6 @@ WHERE event.event_id = required.event_id
   AND event.processed_at IS NULL
   AND required.consumer = 'crai-elasticsearch-knowledge-v1';
 
-COMMIT;
 
 -- Agent and Asset durable lifecycle records also remain in PostgreSQL.
 -- Their pending events are confirmed from the PostgreSQL outbox, not copied
@@ -52,3 +51,5 @@ WHERE event.event_id = required.event_id
     WHEN 'agent' THEN 'crai-elasticsearch-agent-v1'
     WHEN 'asset' THEN 'crai-elasticsearch-asset-v1'
 END;
+
+COMMIT;
