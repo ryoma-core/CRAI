@@ -3318,6 +3318,66 @@ pub async fn import_native_runtime_telemetry_from_sqlite(
     Ok((samples, layers))
 }
 
+
+/// Verify every native Runtime telemetry sample and layer payload after import.
+pub async fn verify_native_runtime_telemetry_parity(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+) -> Result<Vec<String>, String> {
+    use sqlx::Row;
+    use std::collections::HashMap;
+    let mut report = Vec::new();
+    for (table, source_sql, target_sql) in [
+        ("native_runtime_telemetry",
+         "SELECT id,json_object('project_id',project_id,'runtime_instance_id',runtime_instance_id,'model_fingerprint',model_fingerprint,'process_id',process_id,'observed_at_unix_ms',observed_at_unix_ms,'kv_capacity_bytes',kv_capacity_bytes,'kv_used_bytes',kv_used_bytes,'kv_occupied_cells',kv_occupied_cells,'kv_total_cells',kv_total_cells,'kv_type_k',kv_type_k,'kv_type_v',kv_type_v,'moe_cache_capacity_bytes',moe_cache_capacity_bytes,'moe_cache_resident_bytes',moe_cache_resident_bytes,'moe_cache_hits',moe_cache_hits,'moe_cache_misses',moe_cache_misses,'moe_cache_evictions',moe_cache_evictions,'moe_cpu_fallbacks',moe_cpu_fallbacks,'moe_transfer_bytes',moe_transfer_bytes,'moe_transfer_duration_us',moe_transfer_duration_us,'moe_prefetch_hits',moe_prefetch_hits,'moe_prefetch_misses',moe_prefetch_misses,'layer_count',layer_count,'created_at_unix',created_at_unix) AS payload FROM native_runtime_telemetry ORDER BY id LIMIT 500 OFFSET ?",
+         "SELECT id,jsonb_build_object('project_id',project_id,'runtime_instance_id',runtime_instance_id,'model_fingerprint',model_fingerprint,'process_id',process_id,'observed_at_unix_ms',observed_at_unix_ms,'kv_capacity_bytes',kv_capacity_bytes,'kv_used_bytes',kv_used_bytes,'kv_occupied_cells',kv_occupied_cells,'kv_total_cells',kv_total_cells,'kv_type_k',kv_type_k,'kv_type_v',kv_type_v,'moe_cache_capacity_bytes',moe_cache_capacity_bytes,'moe_cache_resident_bytes',moe_cache_resident_bytes,'moe_cache_hits',moe_cache_hits,'moe_cache_misses',moe_cache_misses,'moe_cache_evictions',moe_cache_evictions,'moe_cpu_fallbacks',moe_cpu_fallbacks,'moe_transfer_bytes',moe_transfer_bytes,'moe_transfer_duration_us',moe_transfer_duration_us,'moe_prefetch_hits',moe_prefetch_hits,'moe_prefetch_misses',moe_prefetch_misses,'layer_count',layer_count,'created_at_unix',created_at_unix) AS payload FROM telemetry.native_runtime_telemetry WHERE id = ANY($1)"),
+        ("native_moe_layer_telemetry",
+         "SELECT telemetry_id || ':' || layer_index AS id,json_object('expert_count',expert_count,'resident_expert_count',resident_expert_count,'invocation_count',invocation_count,'cache_hit_count',cache_hit_count,'cache_miss_count',cache_miss_count,'eviction_count',eviction_count,'transfer_bytes',transfer_bytes,'transfer_duration_us',transfer_duration_us,'cpu_fallback_count',cpu_fallback_count) AS payload FROM native_moe_layer_telemetry ORDER BY telemetry_id,layer_index LIMIT 500 OFFSET ?",
+         "SELECT telemetry_id || ':' || layer_index AS id,jsonb_build_object('expert_count',expert_count,'resident_expert_count',resident_expert_count,'invocation_count',invocation_count,'cache_hit_count',cache_hit_count,'cache_miss_count',cache_miss_count,'eviction_count',eviction_count,'transfer_bytes',transfer_bytes,'transfer_duration_us',transfer_duration_us,'cpu_fallback_count',cpu_fallback_count) AS payload FROM telemetry.native_moe_layer_telemetry WHERE (telemetry_id || ':' || layer_index) = ANY($1)")
+    ] {
+        let mut offset = 0_i64;
+        let mut verified = 0_i64;
+        loop {
+            let source_rows = sqlx::query(source_sql).bind(offset).fetch_all(sqlite).await
+                .map_err(|e| format!("{table} source parity page: {e}"))?;
+            if source_rows.is_empty() { break; }
+            let mut ids = Vec::with_capacity(source_rows.len());
+            let mut expected = HashMap::with_capacity(source_rows.len());
+            for row in source_rows {
+                let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+                let raw: String = row.try_get("payload").map_err(|e| e.to_string())?;
+                let value: serde_json::Value = serde_json::from_str(&raw)
+                    .map_err(|e| format!("{table} source JSON id={id}: {e}"))?;
+                ids.push(id.clone());
+                expected.insert(id, value);
+            }
+            let target_rows = sqlx::query(target_sql).bind(&ids).fetch_all(postgres).await
+                .map_err(|e| format!("{table} target parity page: {e}"))?;
+            let mut actual = HashMap::with_capacity(target_rows.len());
+            for row in target_rows {
+                let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+                let value: serde_json::Value = row.try_get("payload")
+                    .map_err(|e| format!("{table} target JSON id={id}: {e}"))?;
+                actual.insert(id, value);
+            }
+            for (id, value) in expected {
+                let found = actual.remove(&id)
+                    .ok_or_else(|| format!("POSTGRES_CONTENT_PARITY_FAILED: {table} missing id={id}"))?;
+                if found != value {
+                    return Err(format!("POSTGRES_CONTENT_PARITY_FAILED: {table} content mismatch id={id}"));
+                }
+                verified += 1;
+            }
+            if !actual.is_empty() {
+                return Err(format!("POSTGRES_CONTENT_PARITY_FAILED: {table} contains unexpected rows"));
+            }
+            offset += 500;
+        }
+        report.push(format!("telemetry.{table}: content_verified={verified}"));
+    }
+    Ok(report)
+}
+
 #[derive(Debug,Clone)]
 pub struct PgKnowledgeArtifactTerm {
     pub section_index:i64,
