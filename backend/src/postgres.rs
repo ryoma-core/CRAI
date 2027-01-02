@@ -4749,6 +4749,28 @@ pub async fn pg_list_agent_checkpoints(
 }
 
 /// Finalize a running Agent Run and publish its terminal event atomically.
+pub async fn pg_record_agent_runtime_probe_health(pool:&PgPool,runtime_url:&str,succeeded:bool,now:i64)->Result<(),String>{
+    let endpoint=runtime_url.trim_end_matches('/');
+    sqlx::query("INSERT INTO runtime.agent_runtime_probe_health(runtime_url,consecutive_failures,open_until_unix,updated_at_unix,probe_lease_until_unix) VALUES($1,CASE WHEN $2 THEN 0 ELSE 1 END,NULL,$3,NULL) ON CONFLICT(runtime_url) DO UPDATE SET consecutive_failures=CASE WHEN $2 THEN 0 ELSE LEAST(255,runtime.agent_runtime_probe_health.consecutive_failures+1) END,open_until_unix=CASE WHEN $2 THEN NULL WHEN runtime.agent_runtime_probe_health.consecutive_failures+1>=3 THEN EXCLUDED.updated_at_unix+30 ELSE runtime.agent_runtime_probe_health.open_until_unix END,probe_lease_until_unix=NULL,updated_at_unix=EXCLUDED.updated_at_unix")
+        .bind(endpoint).bind(succeeded).bind(now).execute(pool).await.map_err(|e|format!("Persist PostgreSQL Agent runtime probe health: {e}"))?;
+    sqlx::query("DELETE FROM runtime.agent_runtime_probe_health WHERE runtime_url<>$1 AND runtime_url NOT IN (SELECT runtime_url FROM runtime.agent_runtime_probe_health ORDER BY updated_at_unix DESC,runtime_url LIMIT 127)")
+        .bind(endpoint).execute(pool).await.map_err(|e|format!("Prune PostgreSQL Agent runtime probe health: {e}"))?;
+    Ok(())
+}
+
+pub async fn pg_claim_agent_runtime_recovery_probe(pool:&PgPool,runtime_url:&str,now:i64,lease_until:i64)->Result<bool,String>{
+    let changed=sqlx::query("UPDATE runtime.agent_runtime_probe_health SET probe_lease_until_unix=$1 WHERE runtime_url=$2 AND open_until_unix>$3 AND (probe_lease_until_unix IS NULL OR probe_lease_until_unix<=$3)")
+        .bind(lease_until).bind(runtime_url.trim_end_matches('/')).bind(now).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(changed.rows_affected()==1)
+}
+
+pub async fn pg_list_agent_runtime_probe_health(pool:&PgPool)->Result<Vec<(String,Option<i64>)>,String>{
+    use sqlx::Row;
+    let rows=sqlx::query("SELECT runtime_url,open_until_unix FROM runtime.agent_runtime_probe_health")
+        .fetch_all(pool).await.map_err(|e|e.to_string())?;
+    rows.into_iter().map(|r|Ok((r.try_get("runtime_url").map_err(|e|e.to_string())?,r.try_get("open_until_unix").map_err(|e|e.to_string())?))).collect()
+}
+
 pub async fn pg_link_agent_run_span(pool:&PgPool,project_id:&str,run_id:&str,dispatch_id:&str,lease_owner:&str,lease_epoch:i64)->Result<bool,String>{
     let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
     let changed=sqlx::query("UPDATE agent.agent_execution_spans SET agent_run_id=$1 WHERE span_id=(SELECT span_id FROM agent.agent_execution_spans WHERE project_id=$2 AND dispatch_id=$3 AND lease_owner=$4 AND lease_epoch=$5 AND span_kind='agent_llm_invocation' AND agent_run_id IS NULL ORDER BY started_at_unix_ms DESC LIMIT 1 FOR UPDATE) AND agent_run_id IS NULL")
