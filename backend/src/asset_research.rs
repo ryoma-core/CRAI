@@ -367,6 +367,17 @@ pub async fn create_job(
         let id=Uuid::new_v4().to_string(); let timestamp=now();
         sqlx::query("INSERT INTO agent.asset_research_jobs(id,asset_project_id,query,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,'queued',$4,$4)")
             .bind(&id).bind(&asset_project_id).bind(query).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let event_id = format!("{id}:research-created");
+        let event_payload = json!({
+            "asset_project_id": asset_project_id,
+            "research_job_id": id,
+            "status": "queued",
+            "query_sha256": hex::encode(Sha256::digest(query.as_bytes()))
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx, &event_id, "asset", "asset_research_job", &id,
+            "asset.research.created", &event_payload, &event_id, timestamp,
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let worker_pool=pool.clone();let worker_id=id.clone();let worker_query=query.to_owned();
         tokio::spawn(async move{if let Err(error)=run_research_job_postgres(&worker_pool,&worker_id,&worker_query).await{
@@ -627,6 +638,17 @@ pub async fn retry_job(
         let query:String=original.get("query");let id=Uuid::new_v4().to_string();let timestamp=now();
         sqlx::query("INSERT INTO agent.asset_research_jobs(id,asset_project_id,query,parent_job_id,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,'queued',$5,$5)")
             .bind(&id).bind(&asset_project_id).bind(&query).bind(&research_job_id).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let event_id = format!("{id}:research-retried");
+        let event_payload = json!({
+            "asset_project_id": asset_project_id,
+            "research_job_id": id,
+            "parent_job_id": research_job_id,
+            "status": "queued"
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx, &event_id, "asset", "asset_research_job", &id,
+            "asset.research.retried", &event_payload, &event_id, timestamp,
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let worker_pool=pool.clone();let worker_id=id.clone();let worker_query=query.clone();
         tokio::spawn(async move{if let Err(error)=run_research_job_postgres(&worker_pool,&worker_id,&worker_query).await{
@@ -737,6 +759,18 @@ pub async fn cancel_job(
             .bind(timestamp).bind(&research_job_id).bind(&asset_project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
             .ok_or_else(||err(StatusCode::CONFLICT,"Research Job is not cancellable"))?;
         let status:String=row.get("status");
+        let event_id = format!("{research_job_id}:research-{status}:{timestamp}");
+        let event_payload = json!({
+            "asset_project_id": asset_project_id,
+            "research_job_id": research_job_id,
+            "status": status,
+            "updated_at_unix": timestamp
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx, &event_id, "asset", "asset_research_job", &research_job_id,
+            if status == "cancelled" { "asset.research.cancelled" } else { "asset.research.cancel_requested" },
+            &event_payload, &event_id, timestamp,
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"id":research_job_id,"status":status,"storage":"postgresql"})));
     }
