@@ -108,7 +108,7 @@ Remove-Item Env:CRAI_POSTGRES_PARITY_SOURCE_REVISION
 
 Use a new, strictly increasing `CRAI_POSTGRES_PARITY_SOURCE_REVISION` for each later snapshot. Reusing or lowering a revision is rejected by the checksum recorder. Both SQLite databases are inventoried immediately before comparison; every reviewed mapping tied to the current source schema fingerprint must have a completed import run. The mode exits on an incomplete run, missing table, unsupported schema/type/primary-key mapping, or content mismatch.
 
-A matching mapped checksum is necessary but not sufficient for domain cutover. Domain required-table inventories must still be configured and checked, domain-level parity must be verified, cross-domain recovery/outbox behavior must be rehearsed, and rollback must be validated before any freeze or cutover operation.
+A matching mapped checksum is necessary but not sufficient for domain cutover. Domain required-table inventories must still be configured and checked, domain-level parity must be verified, cross-domain recovery/outbox behavior must be rehearsed, and rollback must be validated before any freeze or cutover operation. Domain parity now requires exact set equality between the configured required-table inventory and recorded table checksums: missing tables, unexpected checksum tables, duplicate/blank requirement entries, or a missing/empty requirement inventory fail closed. Mapped parity also refuses to run while any source table is blocked or any reviewed import is not completed.
 
 ### Outbox cutover preflight
 
