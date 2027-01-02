@@ -2911,1024 +2911,169 @@ pub async fn save_conversation_in_transaction(
 }
 
 pub async fn save_conversation(
-    State(state): State<Arc<AppState>>,
-    Json(payload): Json<SaveConversation>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let title = payload.title.trim();
-    if title.is_empty() || payload.messages.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Title and at least one message are required",
-        ));
+    State(state):State<Arc<AppState>>,
+    Json(payload):Json<SaveConversation>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let title=payload.title.trim();
+    if title.is_empty()||payload.messages.is_empty(){
+        return Err(api_error(StatusCode::BAD_REQUEST,"Title and at least one message are required"));
     }
-    if payload
-        .messages
-        .iter()
-        .any(|message| !matches!(message.role.as_str(), "user" | "assistant" | "system"))
-    {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Invalid message role"));
+    if payload.messages.iter().any(|message|!matches!(message.role.as_str(),"user"|"assistant"|"system")){
+        return Err(api_error(StatusCode::BAD_REQUEST,"Invalid message role"));
     }
-    for message in &payload.messages {
-        if let Some(envelope) = message.evidence_envelope.as_ref() {
-            if message.role != "assistant" {
-                return Err(api_error(
-                    StatusCode::BAD_REQUEST,
-                    "Evidence Envelope metadata is only valid on assistant messages",
-                ));
+    let mut message_ids=HashSet::with_capacity(payload.messages.len());
+    for message in &payload.messages{
+        if let Some(message_id)=message.id.as_deref(){
+            if message_id.trim().is_empty()||message_id.len()>128||!message_ids.insert(message_id){
+                return Err(api_error(StatusCode::BAD_REQUEST,"Message IDs must be non-empty, unique, and at most 128 bytes"));
+            }
+        }
+        if let Some(envelope)=message.evidence_envelope.as_ref(){
+            if message.role!="assistant"{
+                return Err(api_error(StatusCode::BAD_REQUEST,"Evidence Envelope metadata is only valid on assistant messages"));
             }
             crate::evidence_envelope::validate_envelope(envelope)
-                .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+                .map_err(|error|api_error(StatusCode::BAD_REQUEST,error))?;
         }
     }
-    let mut message_ids = HashSet::with_capacity(payload.messages.len());
-    for message in &payload.messages {
-        if let Some(message_id) = message.id.as_deref() {
-            if message_id.trim().is_empty()
-                || message_id.len() > 128
-                || !message_ids.insert(message_id)
-            {
-                return Err(api_error(
-                    StatusCode::BAD_REQUEST,
-                    "Message IDs must be non-empty, unique, and at most 128 bytes",
-                ));
+    let id=payload.id.clone().unwrap_or_else(||Uuid::new_v4().to_string());
+    let _lifecycle_guard=state.project_lifecycle_lock.lock().await;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
+    if let Some(project_id)=payload.project_id.as_deref(){
+        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+            .bind(project_id).fetch_one(&pools.agent).await
+            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        if !exists{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
+    }
+    let is_archived=project_conversation_is_archived(payload.project_id.as_deref(),payload.is_archived);
+    let mut evidence_links=Vec::new();
+    let mut messages=Vec::with_capacity(payload.messages.len());
+    for message in &payload.messages{
+        let message_id=message.id.clone().unwrap_or_else(||Uuid::new_v4().to_string());
+        if let Some(envelope)=message.evidence_envelope.as_ref(){
+            let query_id=envelope.get("query_execution_id").and_then(Value::as_str);
+            let retrieval_id=envelope.get("retrieval_run_id").and_then(Value::as_str);
+            match(query_id,retrieval_id){
+                (Some(query_id),Some(retrieval_id)) if message.role=="assistant"=>
+                    evidence_links.push((message_id.clone(),query_id.to_owned(),retrieval_id.to_owned())),
+                (None,None)=>{},
+                _=>return Err(api_error(StatusCode::CONFLICT,"EVIDENCE_LINK_CONFLICT: Evidence Envelope must link both execution IDs on an assistant message"))
             }
         }
+        messages.push(crate::postgres::PgSaveMessage{
+            id:message_id,role:message.role.clone(),content:message.content.clone(),
+            evidence_envelope_json:message.evidence_envelope.clone()
+        });
     }
-    let id = payload
-        .id
-        .clone()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    // Hold the project lifecycle lock across the Agent DB ownership check and
-    // the User Writer commit so project deletion cannot race conversation save.
-    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
-    let postgres_user_writes = std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    });
-    if let Some(project_id) = payload.project_id.as_ref() {
-        let exists: bool = if postgres_user_writes {
-            let postgres = state.postgres.as_ref().ok_or_else(|| {
-                api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL is required for User writes but unavailable")
-            })?;
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
-                .bind(project_id)
-                .fetch_one(&postgres.agent)
-                .await
-                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        } else {
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-                .bind(project_id)
-                .fetch_one(&state.agent_db)
-                .await
-                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))? > 0
-        };
-        if !exists {
-            return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
-        }
-    }
-    let is_archived =
-        project_conversation_is_archived(payload.project_id.as_deref(), payload.is_archived);
-    if postgres_user_writes {
-        {
-            let postgres = state.postgres.as_ref().ok_or_else(|| {
-                api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL is required for User writes but unavailable")
-            })?;
-            let mut evidence_links = Vec::new();
-            let mut messages = Vec::with_capacity(payload.messages.len());
-            for message in &payload.messages {
-                let message_id = message
-                    .id
-                    .clone()
-                    .unwrap_or_else(|| Uuid::new_v4().to_string());
-                if let Some(envelope) = message.evidence_envelope.as_ref() {
-                    let query_id = envelope.get("query_execution_id").and_then(Value::as_str);
-                    let retrieval_id = envelope.get("retrieval_run_id").and_then(Value::as_str);
-                    match (query_id, retrieval_id) {
-                        (Some(query_id), Some(retrieval_id)) if message.role == "assistant" =>
-                            evidence_links.push((message_id.clone(), query_id.to_owned(), retrieval_id.to_owned())),
-                        (None, None) => {},
-                        _ => return Err(api_error(StatusCode::CONFLICT, "EVIDENCE_LINK_CONFLICT: Evidence Envelope must link both execution IDs on an assistant message")),
-                    }
-                }
-                messages.push(crate::postgres::PgSaveMessage {
-                    id: message_id,
-                    role: message.role.clone(),
-                    content: message.content.clone(),
-                    evidence_envelope_json: message.evidence_envelope.clone(),
-                });
-            }
-            let conversation = crate::postgres::PgConversation {
-                id: id.clone(),
-                project_id: payload.project_id.clone(),
-                title: title.to_owned(),
-                is_archived,
-            };
-            crate::postgres::pg_save_conversation_with_evidence(
-                &postgres.user,
-                &conversation,
-                &messages,
-                &evidence_links,
-            )
-            .await
-            .map_err(|error| {
-                if error.contains("CONVERSATION_PROJECT_CONFLICT")
-                    || error.contains("MESSAGE_OWNER_CONFLICT")
-                    || error.contains("EVIDENCE_LINK_CONFLICT")
-                {
-                    api_error(StatusCode::CONFLICT, error)
-                } else {
-                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
-                }
-            })?;
-            return Ok(Json(json!({
-                "success": true, "id": id, "project_id": payload.project_id,
-                "title": title, "is_archived": is_archived,
-                "message_count": messages.len(), "storage": "postgresql"
-            })));
-        }
-    }
-    let command = SaveConversationCommand {
-        id,
-        project_id: payload.project_id,
-        title: title.to_owned(),
-        is_archived,
-        messages: payload.messages,
+    let conversation=crate::postgres::PgConversation{
+        id:id.clone(),project_id:payload.project_id.clone(),title:title.to_owned(),is_archived
     };
-    let task = workspace_user_writer_task("workspace.conversation.save");
-    let ticket = state
-        .user_writer
-        .submit_save_conversation_task(&task, command)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket.wait().await.map_err(|error| {
-        if error.contains("CONVERSATION_PROJECT_CONFLICT:")
-            || error.contains("MESSAGE_OWNER_CONFLICT:")
-            || error.contains("EVIDENCE_LINK_CONFLICT:")
-        {
-            api_error(StatusCode::CONFLICT, error)
-        } else {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
-        }
+    crate::postgres::pg_save_conversation_with_evidence(
+        &pools.user,&conversation,&messages,&evidence_links
+    ).await.map_err(|error|{
+        if error.contains("CONVERSATION_PROJECT_CONFLICT")||error.contains("MESSAGE_OWNER_CONFLICT")||error.contains("EVIDENCE_LINK_CONFLICT"){
+            api_error(StatusCode::CONFLICT,error)
+        }else{api_error(StatusCode::INTERNAL_SERVER_ERROR,error)}
     })?;
-    Ok(Json(workspace_writer_result(result)?))
+    Ok(Json(json!({
+        "success":true,"id":id,"project_id":payload.project_id,"title":title,
+        "is_archived":is_archived,"message_count":messages.len(),"storage":"postgresql"
+    })))
 }
-
 pub async fn list_conversations(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
-    if postgres_user_reads_enabled() {
-        if let Some(postgres) = state.postgres.as_ref() {
-            let rows = sqlx::query("SELECT id,project_id,title,is_archived,created_at,updated_at FROM user_domain.conversations WHERE is_archived=FALSE ORDER BY updated_at DESC,id LIMIT 500")
-                .fetch_all(&postgres.user).await
-                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            let items = rows.into_iter().map(|row| json!({
-                "id":row.get::<String,_>("id"),"project_id":row.get::<Option<String>,_>("project_id"),
-                "title":row.get::<String,_>("title"),"is_archived":row.get::<bool,_>("is_archived"),
-                "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
-                "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()
-            })).collect();
-            return Ok(Json(items));
-        }
-    }
-    let rows = sqlx::query(
-        "SELECT id, project_id, title, is_archived, created_at, updated_at
-         FROM conversations
-         WHERE is_archived = 0
-         ORDER BY updated_at DESC",
-    )
-    .fetch_all(&state.user_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    let items = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id": row.get::<String, _>("id"),
-                "project_id": row.get::<Option<String>, _>("project_id"),
-                "title": row.get::<String, _>("title"),
-                "is_archived": row.get::<i64, _>("is_archived") != 0,
-                "created_at": row.get::<String, _>("created_at"),
-                "updated_at": row.get::<String, _>("updated_at")
-            })
-        })
-        .collect();
-
+    State(state):State<Arc<AppState>>,
+)->Result<Json<Vec<Value>>,(StatusCode,Json<Value>)>{
+    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
+    let rows=sqlx::query(
+        "SELECT id,project_id,title,is_archived,created_at,updated_at
+         FROM user_domain.conversations WHERE is_archived=FALSE
+         ORDER BY updated_at DESC,id LIMIT 500"
+    ).fetch_all(&postgres.user).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let items=rows.into_iter().map(|row|json!({
+        "id":row.get::<String,_>("id"),"project_id":row.get::<Option<String>,_>("project_id"),
+        "title":row.get::<String,_>("title"),"is_archived":row.get::<bool,_>("is_archived"),
+        "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
+        "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()
+    })).collect();
     Ok(Json(items))
 }
-
 pub async fn get_conversation(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if postgres_user_reads_enabled() {
-        if let Some(postgres) = state.postgres.as_ref() {
-            let row = sqlx::query("SELECT id,project_id,title,is_archived,created_at,updated_at FROM user_domain.conversations WHERE id=$1")
-                .bind(&id).fetch_optional(&postgres.user).await
-                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            let Some(row) = row else {
-                return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
-            };
-            let conversation = json!({
-                "id":row.get::<String,_>("id"),"project_id":row.get::<Option<String>,_>("project_id"),
-                "title":row.get::<String,_>("title"),"is_archived":row.get::<bool,_>("is_archived"),
-                "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
-                "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()
-            });
-            let messages = crate::postgres::pg_list_messages(&postgres.user, &id, 2000)
-                .await
-                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            let items: Vec<Value> = messages
-                .into_iter()
-                .map(|m| {
-                    json!({
-                        "id":m.id,"role":m.role,"content":m.content,
-                        "evidence_envelope":m.evidence_envelope_json,"created_at":m.created_at.to_rfc3339()
-                    })
-                })
-                .collect();
-            return Ok(Json(json!({"conversation":conversation,"messages":items})));
-        }
-    }
-    let row = sqlx::query(
-        "SELECT id, project_id, title, is_archived, created_at, updated_at
-         FROM conversations WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_optional(&state.user_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    let Some(row) = row else {
-        return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
-    };
-
-    let conversation = json!({
-        "id": row.get::<String, _>("id"),
-        "project_id": row.get::<Option<String>, _>("project_id"),
-        "title": row.get::<String, _>("title"),
-        "is_archived": row.get::<i64, _>("is_archived") != 0,
-        "created_at": row.get::<String, _>("created_at"),
-        "updated_at": row.get::<String, _>("updated_at")
+    State(state):State<Arc<AppState>>,
+    Path(id):Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
+    let row=sqlx::query(
+        "SELECT id,project_id,title,is_archived,created_at,updated_at
+         FROM user_domain.conversations WHERE id=$1"
+    ).bind(&id).fetch_optional(&postgres.user).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Conversation not found"))?;
+    let conversation=json!({
+        "id":row.get::<String,_>("id"),"project_id":row.get::<Option<String>,_>("project_id"),
+        "title":row.get::<String,_>("title"),"is_archived":row.get::<bool,_>("is_archived"),
+        "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
+        "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()
     });
-
-    let messages = sqlx::query(
-        "SELECT id, role, content, evidence_envelope_json, created_at
-         FROM messages WHERE conversation_id = ? ORDER BY rowid ASC",
-    )
-    .bind(&id)
-    .fetch_all(&state.user_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    let message_items: Vec<Value> = messages
-        .into_iter()
-        .map(|row| {
-            let evidence_envelope = row
-                .get::<Option<String>, _>("evidence_envelope_json")
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-            json!({
-                "id": row.get::<String, _>("id"),
-                "role": row.get::<String, _>("role"),
-                "content": row.get::<String, _>("content"),
-                "evidence_envelope": evidence_envelope,
-                "created_at": row.get::<String, _>("created_at")
-            })
-        })
-        .collect();
-
-    Ok(Json(json!({
-        "conversation": conversation,
-        "messages": message_items
-    })))
+    let messages=crate::postgres::pg_list_messages(&postgres.user,&id,2000).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let items:Vec<Value>=messages.into_iter().map(|m|json!({
+        "id":m.id,"role":m.role,"content":m.content,
+        "evidence_envelope":m.evidence_envelope_json,"created_at":m.created_at.to_rfc3339()
+    })).collect();
+    Ok(Json(json!({"conversation":conversation,"messages":items})))
 }
-
 pub async fn delete_conversation(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if postgres_user_writes_enabled() {
-        if let Some(postgres) = state.postgres.as_ref() {
-            let changed = crate::postgres::pg_delete_personal_conversation(&postgres.user, &id)
-                .await
-                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-            if !changed {
-                return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
-            }
-            return Ok(Json(json!({"deleted":true,"id":id,"storage":"postgresql"})));
-        }
-    }
-    let result = state
-        .user_writer
-        .execute(
-            "workspace.delete_conversation",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM conversations WHERE id=? AND project_id IS NULL",
-                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-            )],
-        )
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    if result.rows_affected == 0 {
-        return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
-    }
-
-    Ok(Json(json!({ "deleted": true, "id": id })))
+    State(state):State<Arc<AppState>>,
+    Path(id):Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
+    let changed=crate::postgres::pg_delete_personal_conversation(&postgres.user,&id).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if !changed{return Err(api_error(StatusCode::NOT_FOUND,"Conversation not found"));}
+    Ok(Json(json!({"deleted":true,"id":id,"storage":"postgresql"})))
 }
-
 pub async fn archive_conversation(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if postgres_user_writes_enabled() {
-        if let Some(postgres) = state.postgres.as_ref() {
-            let changed = crate::postgres::pg_set_conversation_archived(&postgres.user, &id, true)
-                .await
-                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            if !changed {
-                return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
-            }
-            return Ok(Json(
-                json!({"archived":true,"id":id,"storage":"postgresql"}),
-            ));
-        }
-    }
-    let result = state
-        .user_writer
-        .execute(
-            "workspace.archive_conversation",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "UPDATE conversations SET is_archived=1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-            )],
-        )
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    if result.rows_affected == 0 {
-        return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
-    }
-
-    Ok(Json(json!({ "archived": true, "id": id })))
+    State(state):State<Arc<AppState>>,
+    Path(id):Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
+    let changed=crate::postgres::pg_set_conversation_archived(&postgres.user,&id,true).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if !changed{return Err(api_error(StatusCode::NOT_FOUND,"Conversation not found or already archived"));}
+    Ok(Json(json!({"archived":true,"id":id,"storage":"postgresql"})))
 }
-
 pub async fn list_archives(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
-    if postgres_user_reads_enabled() {
-        if let Some(postgres) = state.postgres.as_ref() {
-            let rows = crate::postgres::pg_list_archives(&postgres.user, 500)
-                .await
-                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            let items = rows
-                .into_iter()
-                .map(|(c, count)| {
-                    json!({
-                        "id":c.id,"project_id":c.project_id,"title":c.title,
-                        "is_archived":c.is_archived,"message_count":count
-                    })
-                })
-                .collect();
-            return Ok(Json(items));
-        }
-    }
-    let rows = sqlx::query(
-        "SELECT c.id, c.project_id, c.title, c.is_archived, c.created_at, c.updated_at,
-                (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
-         FROM conversations c
-         WHERE c.is_archived = 1
-         ORDER BY c.updated_at DESC",
-    )
-    .fetch_all(&state.user_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    let items = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id": row.get::<String, _>("id"),
-                "project_id": row.get::<Option<String>, _>("project_id"),
-                "title": row.get::<String, _>("title"),
-                "is_archived": row.get::<i64, _>("is_archived") != 0,
-                "created_at": row.get::<String, _>("created_at"),
-                "updated_at": row.get::<String, _>("updated_at"),
-                "message_count": row.get::<i64, _>("message_count")
-            })
-        })
-        .collect();
-
+    State(state):State<Arc<AppState>>,
+)->Result<Json<Vec<Value>>,(StatusCode,Json<Value>)>{
+    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
+    let rows=crate::postgres::pg_list_archives(&postgres.user,500).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let items=rows.into_iter().map(|(conversation,count)|json!({
+        "id":conversation.id,"project_id":conversation.project_id,"title":conversation.title,
+        "is_archived":conversation.is_archived,"message_count":count
+    })).collect();
     Ok(Json(items))
 }
-
 pub async fn restore_archive(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if postgres_user_writes_enabled() {
-        if let Some(postgres) = state.postgres.as_ref() {
-            let changed = crate::postgres::pg_restore_conversation(&postgres.user, &id)
-                .await
-                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            if !changed {
-                return Err(api_error(
-                    StatusCode::NOT_FOUND,
-                    "Archived conversation not found",
-                ));
-            }
-            return Ok(Json(
-                json!({"restored":true,"id":id,"storage":"postgresql"}),
-            ));
-        }
-    }
-    let result = state
-        .user_writer
-        .execute(
-            "workspace.restore_archive",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                RESTORE_ARCHIVE_SQL,
-                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-            )],
-        )
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    if result.rows_affected == 0 {
-        return Err(api_error(
-            StatusCode::NOT_FOUND,
-            "Archived conversation not found",
-        ));
-    }
-
-    Ok(Json(json!({
-        "restored": true,
-        "id": id
-    })))
+    State(state):State<Arc<AppState>>,
+    Path(id):Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
+    let changed=crate::postgres::pg_restore_conversation(&postgres.user,&id).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if !changed{return Err(api_error(StatusCode::NOT_FOUND,"Archived conversation not found"));}
+    Ok(Json(json!({"restored":true,"id":id,"storage":"postgresql"})))
 }
-
 pub async fn delete_archive(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if postgres_user_writes_enabled() {
-        if let Some(postgres) = state.postgres.as_ref() {
-            let changed = crate::postgres::pg_delete_personal_archive(&postgres.user, &id)
-                .await
-                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            if !changed {
-                return Err(api_error(
-                    StatusCode::NOT_FOUND,
-                    "Archived conversation not found",
-                ));
-            }
-            return Ok(Json(json!({"deleted":true,"id":id,"storage":"postgresql"})));
-        }
-    }
-    let result = state
-        .user_writer
-        .execute(
-            "workspace.delete_archive",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM conversations WHERE id=? AND is_archived=1 AND project_id IS NULL",
-                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-            )],
-        )
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    if result.rows_affected == 0 {
-        return Err(api_error(
-            StatusCode::NOT_FOUND,
-            "Archived conversation not found",
-        ));
-    }
-
-    Ok(Json(json!({
-        "deleted": true,
-        "id": id
-    })))
+    State(state):State<Arc<AppState>>,
+    Path(id):Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
+    let changed=crate::postgres::pg_delete_personal_archive(&postgres.user,&id).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if !changed{return Err(api_error(StatusCode::NOT_FOUND,"Archived conversation not found"));}
+    Ok(Json(json!({"deleted":true,"id":id,"storage":"postgresql"})))
 }
-
-#[cfg(test)]
-fn should_dispatch_next_dag_wave(status: &str) -> bool {
-    matches!(status, "verified" | "completed")
-}
-
-#[cfg(test)]
-mod tests {
-
-    #[cfg(windows)]
-    use super::project_patch_file;
-
-    use super::{
-        allowed_task_transitions, atomic_replace, batch_apply_preflight_all_match,
-        batch_apply_preflight_matches, batch_rollback_preflight_state, insert_patch_lock,
-        project_conversation_is_archived, rejected_patch_fingerprint_matches,
-        restore_file_if_hash_matches, should_dispatch_next_dag_wave, valid_relative_file_path,
-        valid_task_status, valid_task_title, valid_task_transition, valid_verification_evidence,
-        BatchApplyPreflight, Uuid, RESTORE_ARCHIVE_SQL,
-    };
-
-    #[test]
-    fn failed_task_can_be_requeued_for_a_bounded_scheduler_retry() {
-        assert!(!valid_task_transition("failed", "planned"));
-        assert!(valid_task_transition("failed", "in_progress"));
-        assert!(!valid_task_transition("completed", "planned"));
-        assert!(!valid_task_transition("cancelled", "planned"));
-    }
-
-    #[test]
-    fn dag_wave_dispatch_requires_verified_dependency_state() {
-        assert!(should_dispatch_next_dag_wave("verified"));
-        assert!(should_dispatch_next_dag_wave("completed"));
-        assert!(!should_dispatch_next_dag_wave("implemented"));
-        assert!(!should_dispatch_next_dag_wave("awaiting_user_verification"));
-        assert!(!should_dispatch_next_dag_wave("failed"));
-        assert!(!should_dispatch_next_dag_wave("planned"));
-    }
-
-    #[test]
-    fn rejected_patch_fingerprint_blocks_identical_or_subset_retries_only() {
-        let mut rejected = std::collections::BTreeSet::new();
-        rejected.insert(("src/a.rs".into(), "a".repeat(64), "b".repeat(64)));
-        rejected.insert(("src/b.rs".into(), "c".repeat(64), "d".repeat(64)));
-        let identical = vec![("src/a.rs".into(), "a".repeat(64), "b".repeat(64))];
-        assert!(rejected_patch_fingerprint_matches(&identical, &rejected));
-        let changed = vec![("src/a.rs".into(), "a".repeat(64), "e".repeat(64))];
-        assert!(!rejected_patch_fingerprint_matches(&changed, &rejected));
-        let mixed = vec![
-            ("src/a.rs".into(), "a".repeat(64), "b".repeat(64)),
-            ("src/new.rs".into(), "f".repeat(64), "g".repeat(64)),
-        ];
-        assert!(!rejected_patch_fingerprint_matches(&mixed, &rejected));
-    }
-
-    #[test]
-    fn patch_batch_idempotency_hash_is_stable_and_payload_sensitive() {
-        let first = vec![super::CreatePatchBatchItem {
-            path: "src/lib.rs".into(),
-            expected_sha256: Some("a".repeat(64)),
-            proposed_content: Some("fn one() {}".into()),
-            edits: None,
-        }];
-        let same = first.clone();
-        let changed = vec![super::CreatePatchBatchItem {
-            path: "src/lib.rs".into(),
-            expected_sha256: Some("a".repeat(64)),
-            proposed_content: Some("fn two() {}".into()),
-            edits: None,
-        }];
-        let first_hash = super::patch_batch_idempotency_hash("patch", None, &first).unwrap();
-        assert_eq!(
-            first_hash,
-            super::patch_batch_idempotency_hash("patch", None, &same).unwrap()
-        );
-        assert_ne!(
-            first_hash,
-            super::patch_batch_idempotency_hash("patch", None, &changed).unwrap()
-        );
-    }
-
-    #[test]
-    fn exact_text_edits_require_unique_matches_and_preserve_unmodified_content() {
-        let current = "fn old() {\n    keep();\n}\n";
-        let edits = vec![super::CreatePatchBatchEdit {
-            expected_text: "old".into(),
-            replacement: "new".into(),
-        }];
-        assert_eq!(
-            super::apply_exact_text_edits(current, &edits).unwrap(),
-            "fn new() {\n    keep();\n}\n"
-        );
-
-        let ambiguous = vec![super::CreatePatchBatchEdit {
-            expected_text: "keep".into(),
-            replacement: "changed".into(),
-        }];
-        assert!(super::apply_exact_text_edits("keep(); keep();", &ambiguous).is_err());
-        let overlapping = vec![super::CreatePatchBatchEdit {
-            expected_text: "aa".into(),
-            replacement: "b".into(),
-        }];
-        assert!(super::apply_exact_text_edits("aaa", &overlapping).is_err());
-
-        let missing = vec![super::CreatePatchBatchEdit {
-            expected_text: "missing".into(),
-            replacement: "changed".into(),
-        }];
-        assert!(super::apply_exact_text_edits(current, &missing).is_err());
-    }
-
-    #[tokio::test]
-    async fn atomic_patch_replace_and_hash_guard_restore_files() {
-        let directory = std::env::temp_dir().join(format!("crai-patch-test-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(&directory)
-            .await
-            .expect("create test directory");
-        let path = directory.join("target.rs");
-        tokio::fs::write(&path, b"original")
-            .await
-            .expect("write original file");
-
-        atomic_replace(&path, b"proposed")
-            .await
-            .expect("atomic replacement");
-        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"proposed");
-
-        let refused = restore_file_if_hash_matches(&path, "not-the-current-hash", b"original")
-            .await
-            .expect("hash mismatch should be a safe refusal");
-        assert!(!refused);
-        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"proposed");
-
-        let proposed_hash = crate::patch_engine::sha256_hex(b"proposed");
-        let restored = restore_file_if_hash_matches(&path, &proposed_hash, b"original")
-            .await
-            .expect("restore original file");
-        assert!(restored);
-        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"original");
-
-        tokio::fs::remove_dir_all(&directory)
-            .await
-            .expect("remove test directory");
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn project_patch_rejects_windows_symlink_escape() {
-        use std::os::windows::fs::symlink_dir;
-
-        let directory =
-            std::env::temp_dir().join(format!("crai-windows-symlink-test-{}", Uuid::new_v4()));
-        let root = directory.join("project");
-        let outside = directory.join("outside");
-        tokio::fs::create_dir_all(&root).await.unwrap();
-        tokio::fs::create_dir_all(&outside).await.unwrap();
-        tokio::fs::write(outside.join("secret.txt"), b"outside")
-            .await
-            .unwrap();
-
-        let link = root.join("escape");
-        if let Err(error) = symlink_dir(&outside, &link) {
-            let _ = tokio::fs::remove_dir_all(&directory).await;
-            if error.kind() == std::io::ErrorKind::PermissionDenied {
-                eprintln!("SKIP: Windows symlink privilege is unavailable: {error}");
-                return;
-            }
-            panic!("failed to create Windows directory symlink: {error}");
-        }
-
-        let result = project_patch_file(root.to_str().unwrap(), "escape").await;
-        assert!(
-            result.is_err(),
-            "a Windows symlink resolving outside the project must be rejected"
-        );
-        assert_eq!(
-            tokio::fs::read(outside.join("secret.txt")).await.unwrap(),
-            b"outside"
-        );
-        tokio::fs::remove_dir_all(&directory).await.unwrap();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn project_patch_rejects_symlink_escape() {
-        use std::os::unix::fs::symlink;
-        let directory = std::env::temp_dir().join(format!("crai-symlink-test-{}", Uuid::new_v4()));
-        let root = directory.join("project");
-        let outside = directory.join("outside.txt");
-        tokio::fs::create_dir_all(&root).await.unwrap();
-        tokio::fs::write(&outside, b"outside").await.unwrap();
-        symlink(&outside, root.join("escape.txt")).unwrap();
-        let result = project_patch_file(root.to_str().unwrap(), "escape.txt").await;
-        assert!(
-            result.is_err(),
-            "a symlink resolving outside the project must be rejected"
-        );
-        assert_eq!(tokio::fs::read(&outside).await.unwrap(), b"outside");
-        tokio::fs::remove_dir_all(&directory).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn batch_apply_preflight_is_all_or_none_when_later_file_is_stale() {
-        let directory =
-            std::env::temp_dir().join(format!("crai-batch-preflight-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(&directory).await.unwrap();
-        let first = directory.join("first.rs");
-        let second = directory.join("second.rs");
-        tokio::fs::write(&first, b"first-original").await.unwrap();
-        tokio::fs::write(&second, b"second-modified-externally")
-            .await
-            .unwrap();
-
-        let first_current = tokio::fs::read(&first).await.unwrap();
-        let second_current = tokio::fs::read(&second).await.unwrap();
-        let first_expected = crate::patch_engine::sha256_hex(b"first-original");
-        let second_expected = crate::patch_engine::sha256_hex(b"second-original");
-        let first_proposed = crate::patch_engine::sha256_hex(b"first-proposed");
-        let second_proposed = crate::patch_engine::sha256_hex(b"second-proposed");
-        let preflight = [
-            BatchApplyPreflight {
-                current: &first_current,
-                expected_hash: &first_expected,
-                original: "first-original",
-                proposed: "first-proposed",
-                proposed_hash: &first_proposed,
-            },
-            BatchApplyPreflight {
-                current: &second_current,
-                expected_hash: &second_expected,
-                original: "second-original",
-                proposed: "second-proposed",
-                proposed_hash: &second_proposed,
-            },
-        ];
-        assert!(batch_apply_preflight_matches(&preflight[0]));
-        assert!(!batch_apply_preflight_matches(&preflight[1]));
-        assert!(!batch_apply_preflight_all_match(&preflight));
-        assert_eq!(
-            tokio::fs::read(&first).await.unwrap(),
-            b"first-original",
-            "no file may be written before every preflight succeeds",
-        );
-        assert_eq!(
-            tokio::fs::read(&second).await.unwrap(),
-            b"second-modified-externally"
-        );
-        tokio::fs::remove_dir_all(&directory).await.unwrap();
-    }
-
-    #[test]
-    fn batch_rollback_refuses_changed_file_or_tampered_stored_hashes() {
-        let original = "original";
-        let proposed = "proposed";
-        let expected = crate::patch_engine::sha256_hex(original.as_bytes());
-        let proposed_hash = crate::patch_engine::sha256_hex(proposed.as_bytes());
-        assert_eq!(
-            batch_rollback_preflight_state(
-                proposed.as_bytes(),
-                &proposed_hash,
-                original,
-                &expected,
-                proposed,
-                &proposed_hash,
-            ),
-            Some(false),
-            "the applied content still needs restoration"
-        );
-        assert_eq!(
-            batch_rollback_preflight_state(
-                original.as_bytes(),
-                &proposed_hash,
-                original,
-                &expected,
-                proposed,
-                &proposed_hash,
-            ),
-            Some(true),
-            "an exact original hash indicates a prior interrupted rollback step"
-        );
-        assert!(batch_rollback_preflight_state(
-            proposed.as_bytes(),
-            &proposed_hash,
-            original,
-            &expected,
-            proposed,
-            &proposed_hash,
-        )
-        .is_some());
-        assert!(batch_rollback_preflight_state(
-            original.as_bytes(),
-            &proposed_hash,
-            original,
-            &expected,
-            proposed,
-            &proposed_hash,
-        )
-        .is_some());
-        assert!(!batch_rollback_preflight_state(
-            b"external",
-            &proposed_hash,
-            original,
-            &expected,
-            proposed,
-            &proposed_hash,
-        )
-        .is_some());
-        assert!(!batch_rollback_preflight_state(
-            proposed.as_bytes(),
-            "wrong-hash",
-            original,
-            &expected,
-            proposed,
-            &proposed_hash,
-        )
-        .is_some());
-        assert!(!batch_rollback_preflight_state(
-            proposed.as_bytes(),
-            &proposed_hash,
-            "tampered",
-            &expected,
-            proposed,
-            &proposed_hash,
-        )
-        .is_some());
-    }
-
-    #[tokio::test]
-    async fn patch_lock_contention_allows_exactly_one_owner() {
-        let path = std::env::temp_dir().join(format!("crai-lock-test-{}.db", Uuid::new_v4()));
-        let options = sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(&path)
-            .create_if_missing(true);
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect_with(options)
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE project_patch_proposals (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL)")
-            .execute(&pool).await.unwrap();
-        sqlx::query("CREATE TABLE project_patch_locks (proposal_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, operation TEXT NOT NULL)")
-            .execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO project_patch_proposals (id, project_id, status) VALUES ('patch-1', 'project-1', 'approved')")
-            .execute(&pool).await.unwrap();
-        let (left, right) = tokio::join!(
-            insert_patch_lock(&pool, "project-1", "patch-1", "apply", "approved"),
-            insert_patch_lock(&pool, "project-1", "patch-1", "apply", "approved"),
-        );
-        let acquired = [left.unwrap(), right.unwrap()]
-            .into_iter()
-            .filter(|value| *value)
-            .count();
-        assert_eq!(
-            acquired, 1,
-            "the unique proposal lock must have exactly one winner"
-        );
-        pool.close().await;
-        let _ = tokio::fs::remove_file(path).await;
-    }
-
-    #[test]
-    fn project_conversations_are_always_archive_owned() {
-        assert!(!project_conversation_is_archived(None, None));
-        assert!(!project_conversation_is_archived(None, Some(false)));
-        assert!(project_conversation_is_archived(None, Some(true)));
-        assert!(project_conversation_is_archived(Some("project-1"), None));
-        assert!(project_conversation_is_archived(
-            Some("project-1"),
-            Some(false)
-        ));
-        assert!(project_conversation_is_archived(
-            Some("project-1"),
-            Some(true)
-        ));
-    }
-
-    #[tokio::test]
-    async fn archive_restore_never_detaches_a_project_conversation() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("create in-memory test database");
-        sqlx::query("CREATE TABLE conversations (id TEXT PRIMARY KEY, project_id TEXT, is_archived INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
-            .execute(&pool).await.expect("create conversations table");
-        sqlx::query("INSERT INTO conversations (id, project_id, is_archived) VALUES ('personal', NULL, 1), ('project', 'project-1', 1)")
-            .execute(&pool).await.expect("insert archive fixtures");
-
-        let personal = sqlx::query(RESTORE_ARCHIVE_SQL)
-            .bind("personal")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let project = sqlx::query(RESTORE_ARCHIVE_SQL)
-            .bind("project")
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert_eq!(personal.rows_affected(), 1);
-        assert_eq!(project.rows_affected(), 0);
-        let project_archived: i64 =
-            sqlx::query_scalar("SELECT is_archived FROM conversations WHERE id = 'project'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(project_archived, 1);
-        pool.close().await;
-    }
-
-    #[test]
-    fn project_file_paths_must_be_normalized_and_relative() {
-        assert!(valid_relative_file_path("src/main.rs"));
-        assert!(valid_relative_file_path("assets/characters/hero.py"));
-        assert!(!valid_relative_file_path(""));
-        assert!(!valid_relative_file_path("../secrets.txt"));
-        assert!(!valid_relative_file_path("src/../secrets.txt"));
-        assert!(!valid_relative_file_path("/etc/passwd"));
-        assert!(!valid_relative_file_path("C:/Windows/win.ini"));
-        assert!(!valid_relative_file_path("src\\\\main.rs"));
-    }
-
-    #[test]
-    fn task_status_supports_user_verification_lifecycle() {
-        for status in [
-            "planned",
-            "in_progress",
-            "blocked",
-            "failed",
-            "implemented",
-            "awaiting_user_verification",
-            "verified",
-            "completed",
-            "cancelled",
-        ] {
-            assert!(valid_task_status(status), "status {status}");
-        }
-        assert!(!valid_task_status("approved"));
-        assert!(!valid_task_status("executed"));
-    }
-
-    #[test]
-    fn task_transitions_follow_backend_allowlist_including_failed_retry() {
-        let cases: &[(&str, &[&str])] = &[
-            ("planned", &["in_progress", "blocked", "cancelled"]),
-            (
-                "in_progress",
-                &["blocked", "failed", "implemented", "cancelled"],
-            ),
-            ("blocked", &["in_progress", "cancelled"]),
-            ("failed", &["in_progress", "cancelled"]),
-            (
-                "implemented",
-                &["awaiting_user_verification", "in_progress", "blocked"],
-            ),
-            (
-                "awaiting_user_verification",
-                &["verified", "implemented", "blocked"],
-            ),
-            ("verified", &["completed", "implemented"]),
-            ("completed", &[]),
-            ("cancelled", &[]),
-        ];
-        for (current, expected) in cases {
-            assert_eq!(
-                allowed_task_transitions(current),
-                *expected,
-                "current status: {current}"
-            );
-            for next in *expected {
-                assert!(valid_task_transition(current, next), "{current} -> {next}");
-            }
-        }
-        assert!(valid_task_transition("failed", "in_progress"));
-        assert!(valid_task_transition("failed", "cancelled"));
-        assert!(!valid_task_transition("failed", "completed"));
-        assert!(!valid_task_transition("planned", "completed"));
-        assert!(!valid_task_transition("completed", "in_progress"));
-        assert!(!valid_task_transition("cancelled", "planned"));
-    }
-
-    #[test]
-    fn verification_evidence_must_be_non_empty_and_bounded() {
-        assert!(!valid_verification_evidence(""));
-        assert!(!valid_verification_evidence("  "));
-        assert!(valid_verification_evidence("cargo test: 42 passed"));
-        assert!(valid_verification_evidence(&"x".repeat(16_384)));
-        assert!(!valid_verification_evidence(&"x".repeat(16_385)));
-    }
-
-    #[test]
-    fn task_title_accepts_200_korean_characters() {
-        assert!(valid_task_title(&"\u{AC00}".repeat(200)));
-    }
-
-    #[test]
-    fn task_title_rejects_more_than_200_characters() {
-        assert!(!valid_task_title(&"\u{AC00}".repeat(201)));
-    }
-
-    #[test]
-    fn task_title_rejects_empty_or_whitespace_only_values() {
-        assert!(!valid_task_title(""));
-        assert!(!valid_task_title("   \t\n"));
-    }
-}
-
-#[derive(Deserialize)]
-pub struct TaskScheduleRequest {
-    pub priority: Option<i64>,
-    pub depends_on: Option<Vec<String>>,
-}
-
-/// Stores scheduling metadata in details_json to remain compatible with existing databases.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ScheduleProjectTaskCommand {
-    pub project_id: String,
-    pub task_id: String,
-    pub priority: i64,
-    pub dependencies: Vec<String>,
-}
-
 pub async fn schedule_project_task_in_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: &ScheduleProjectTaskCommand,
