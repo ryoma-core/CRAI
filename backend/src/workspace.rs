@@ -1,3 +1,11 @@
+fn workspace_unix_timestamp() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .min(i64::MAX as u64) as i64
+}
+
 use crate::patch_engine::{self, PatchProposal};
 use axum::{
     extract::{Path, Query, State},
@@ -311,7 +319,7 @@ pub async fn create_patch_proposal(
         Some(&command.id),
         "local_user",
         payload.clone(),
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -325,7 +333,7 @@ pub async fn create_patch_proposal(
         "agent.patch_proposal.created",
         &payload,
         &event_id,
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -392,7 +400,7 @@ pub async fn approve_patch_proposal(
         Some(&patch_id),
         "local_user",
         payload.clone(),
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -406,7 +414,7 @@ pub async fn approve_patch_proposal(
         "agent.patch_proposal.approved",
         &payload,
         &event_id,
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -571,7 +579,7 @@ pub async fn reject_patch_proposal(
         )
     })?;
     agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
-    let now = chrono::Utc::now().timestamp();
+    let now = workspace_unix_timestamp();
     let mut tx = pools
         .agent
         .begin()
@@ -1362,11 +1370,11 @@ pub async fn apply_patch_proposal(
         let payload=json!({"patch_id":patch_id,"sha256":actual_hash,"status":"applied"});
         crate::postgres_integrity::append_project_audit(
             &mut *tx,&project_id,"patch.applied",Some(&patch_id),"local_user",
-            payload.clone(),chrono::Utc::now().timestamp()
+            payload.clone(),workspace_unix_timestamp()
         ).await.map_err(|e|e.to_string())?;
         let event_id=Uuid::new_v4().to_string();
         crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_proposal",&patch_id,
-            "agent.patch_proposal.applied",&payload,&event_id,chrono::Utc::now().timestamp())
+            "agent.patch_proposal.applied",&payload,&event_id,workspace_unix_timestamp())
             .await.map_err(|e|e.to_string())?;
         tx.commit().await.map_err(|e|e.to_string())?;
         Ok(())
@@ -1503,7 +1511,7 @@ pub async fn rollback_patch_proposal(
             Some(&patch_id),
             "local_user",
             payload.clone(),
-            chrono::Utc::now().timestamp(),
+            workspace_unix_timestamp(),
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -1517,7 +1525,7 @@ pub async fn rollback_patch_proposal(
             "agent.patch_proposal.rolled_back",
             &payload,
             &event_id,
-            chrono::Utc::now().timestamp(),
+            workspace_unix_timestamp(),
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -1811,7 +1819,7 @@ pub async fn list_project_tasks(
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
     let rows = sqlx::query(
-        "SELECT id,title,status,details_json,created_at,updated_at
+        "SELECT id,title,status,details_json,created_at::TEXT AS created_at,updated_at::TEXT AS updated_at
          FROM agent.project_tasks WHERE project_id=$1 ORDER BY updated_at DESC,id",
     )
     .bind(&project_id)
@@ -1825,8 +1833,8 @@ pub async fn list_project_tasks(
             json!({"id":row.get::<String,_>("id"),"title":row.get::<String,_>("title"),
             "status":status,"allowed_transitions":allowed_task_transitions(&status),
             "details":row.get::<Option<Value>,_>("details_json"),
-            "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
-            "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()})
+            "created_at":row.get::<String,_>("created_at"),
+            "updated_at":row.get::<String,_>("updated_at")})
         })
         .collect();
     Ok(Json(
@@ -1897,7 +1905,7 @@ pub async fn create_project_task(
         Some(&id),
         "local_user",
         event_payload.clone(),
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1910,7 +1918,7 @@ pub async fn create_project_task(
         "agent.project_task.created",
         &event_payload,
         &event_id,
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -2140,7 +2148,7 @@ pub async fn connect_project(
         "workspace.project.connected",
         &payload,
         &event_id,
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -2222,7 +2230,7 @@ pub async fn update_project(
         Some(&id),
         "local_user",
         event_payload.clone(),
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -2235,7 +2243,7 @@ pub async fn update_project(
         "agent.project.updated",
         &event_payload,
         &event_id,
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -2339,7 +2347,7 @@ pub async fn delete_project(
         "workspace.project.archive_delete",
         &project_payload,
         &format!("workspace.project.deleted:{id}"),
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -2372,7 +2380,7 @@ pub async fn delete_project(
                 "user.project_conversations.deleted",
                 &payload,
                 &event_id,
-                chrono::Utc::now().timestamp(),
+                workspace_unix_timestamp(),
             )
             .await
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -2391,7 +2399,7 @@ pub async fn delete_project(
                 let payload=json!({"project_id":id,"deleted_conversations":result.rows_affected(),"retry":true});
                 crate::postgres::pg_enqueue_domain_outbox(
                     &mut retry_tx,&event_id,"user","project_conversations",&id,
-                    "user.project_conversations.deleted",&payload,&event_id,chrono::Utc::now().timestamp()
+                    "user.project_conversations.deleted",&payload,&event_id,workspace_unix_timestamp()
                 ).await.map_err(|e|e.to_string())?;
                 retry_tx.commit().await.map_err(|e|e.to_string())
             }.await;
@@ -2716,7 +2724,7 @@ pub async fn list_conversations(
         )
     })?;
     let rows = sqlx::query(
-        "SELECT id,project_id,title,is_archived,created_at,updated_at
+        "SELECT id,project_id,title,is_archived,created_at::TEXT AS created_at,updated_at::TEXT AS updated_at
          FROM user_domain.conversations WHERE is_archived=FALSE
          ORDER BY updated_at DESC,id LIMIT 500",
     )
@@ -2726,8 +2734,8 @@ pub async fn list_conversations(
     let items=rows.into_iter().map(|row|json!({
         "id":row.get::<String,_>("id"),"project_id":row.get::<Option<String>,_>("project_id"),
         "title":row.get::<String,_>("title"),"is_archived":row.get::<bool,_>("is_archived"),
-        "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
-        "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()
+        "created_at":row.get::<String,_>("created_at"),
+        "updated_at":row.get::<String,_>("updated_at")
     })).collect();
     Ok(Json(items))
 }
@@ -2753,8 +2761,8 @@ pub async fn get_conversation(
     let conversation = json!({
         "id":row.get::<String,_>("id"),"project_id":row.get::<Option<String>,_>("project_id"),
         "title":row.get::<String,_>("title"),"is_archived":row.get::<bool,_>("is_archived"),
-        "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
-        "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()
+        "created_at":row.get::<String,_>("created_at"),
+        "updated_at":row.get::<String,_>("updated_at")
     });
     let messages = crate::postgres::pg_list_messages(&postgres.user, &id, 2000)
         .await
@@ -2764,7 +2772,7 @@ pub async fn get_conversation(
         .map(|m| {
             json!({
                 "id":m.id,"role":m.role,"content":m.content,
-                "evidence_envelope":m.evidence_envelope_json,"created_at":m.created_at.to_rfc3339()
+                "evidence_envelope":m.evidence_envelope_json,"created_at":m.created_at
             })
         })
         .collect();
@@ -3249,7 +3257,7 @@ pub async fn inspect_patch_recovery(
         )
     })?;
     let rows = sqlx::query(
-        "SELECT l.proposal_id,l.operation,l.created_at,p.path,p.status,
+        "SELECT l.proposal_id,l.operation,l.created_at::TEXT AS created_at,p.path,p.status,
                 p.expected_sha256,p.proposed_sha256,pr.root_path
          FROM agent.project_patch_locks l
          JOIN agent.project_patch_proposals p ON p.id=l.proposal_id AND p.project_id=l.project_id
@@ -3268,7 +3276,7 @@ pub async fn inspect_patch_recovery(
         let expected: String = row.get("expected_sha256");
         let proposed: String = row.get("proposed_sha256");
         let status: String = row.get("status");
-        let created_at: chrono::DateTime<chrono::Utc> = row.get("created_at");
+        let created_at: String = row.get("created_at");
         let operation: String = row.get("operation");
         let file_state = if let Some(root) = root {
             match project_patch_file(&root, &path).await {
@@ -3411,7 +3419,7 @@ pub async fn recover_patch_lock(
     } else {
         return Err(api_error(StatusCode::CONFLICT,"File content diverged from both stored original and proposed hashes; manual recovery required"));
     };
-    let now = chrono::Utc::now().timestamp();
+    let now = workspace_unix_timestamp();
     let mut tx = pools
         .agent
         .begin()
@@ -3604,7 +3612,7 @@ pub async fn create_patch_batch_postgres_in_transaction(
                     .bind(&command.batch_id)
                     .bind(action_round)
                     .bind(action_index)
-                    .bind(chrono::Utc::now().timestamp())
+                    .bind(workspace_unix_timestamp())
                     .execute(&mut *connection)
                     .await
                     .map_err(|error| {
@@ -3619,7 +3627,7 @@ pub async fn create_patch_batch_postgres_in_transaction(
         "title":command.title,"file_count":previews.len(),"total_bytes":command.total_bytes,
         "agent_action_key":command.agent_action_key
     });
-    let now = chrono::Utc::now().timestamp();
+    let now = workspace_unix_timestamp();
     crate::postgres_integrity::append_project_audit(
         connection,
         &command.project_id,
@@ -4461,7 +4469,7 @@ pub async fn rollback_patch_batch(
                 Some(&batch_id),
                 "local_user",
                 payload.clone(),
-                chrono::Utc::now().timestamp(),
+                workspace_unix_timestamp(),
             )
             .await
             {
@@ -4478,7 +4486,7 @@ pub async fn rollback_patch_batch(
                     "agent.patch_batch.rolled_back",
                     &payload,
                     &event_id,
-                    chrono::Utc::now().timestamp(),
+                    workspace_unix_timestamp(),
                 )
                 .await
                 {
@@ -4614,7 +4622,7 @@ pub async fn approve_patch_batch(
         Some(&batch_id),
         "local_user",
         payload.clone(),
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -4628,7 +4636,7 @@ pub async fn approve_patch_batch(
         "agent.patch_batch.approved",
         &payload,
         &event_id,
-        chrono::Utc::now().timestamp(),
+        workspace_unix_timestamp(),
     )
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -4932,7 +4940,7 @@ pub async fn apply_patch_batch(
                 Some(&batch_id),
                 "local_user",
                 payload.clone(),
-                chrono::Utc::now().timestamp(),
+                workspace_unix_timestamp(),
             )
             .await
             {
@@ -4949,7 +4957,7 @@ pub async fn apply_patch_batch(
                     "agent.patch_batch.applied",
                     &payload,
                     &event_id,
-                    chrono::Utc::now().timestamp(),
+                    workspace_unix_timestamp(),
                 )
                 .await
                 {
