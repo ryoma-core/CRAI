@@ -1394,10 +1394,115 @@ pub async fn complete_command(
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     } else if kind == "promote_asset" {
-        return Err(err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "PostgreSQL promotion completion requires the cross-domain audit transaction and is not enabled yet",
-        ));
+        let payload_promotion_id = payload
+            .0
+            .get("promotion_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Promotion command has no promotion_id"))?;
+        let promotion_id = p
+            .promotion_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(payload_promotion_id);
+        if promotion_id != payload_promotion_id {
+            return Err(err(StatusCode::BAD_REQUEST, "Promotion result does not match the claimed command"));
+        }
+        let promotion = sqlx::query(
+            "SELECT game_project_id,job_id,sha256,destination_relative_path,status
+             FROM agent.asset_promotions
+             WHERE id=$1 AND asset_project_id=$2 AND agent_id=$3
+             FOR UPDATE",
+        )
+        .bind(promotion_id)
+        .bind(&project_id)
+        .bind(&device_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset promotion was not found for this Agent"))?;
+        let previous_status: String = promotion.get("status");
+        if previous_status != "queued" {
+            return Err(err(StatusCode::CONFLICT, "Asset promotion is no longer queued"));
+        }
+        let game_project_id: String = promotion.get("game_project_id");
+        let promoted_job_id: String = promotion.get("job_id");
+        let digest: String = promotion.get("sha256");
+        let destination: String = promotion.get("destination_relative_path");
+        let promotion_status = if p.success { "completed" } else { "failed" };
+        sqlx::query(
+            "UPDATE agent.asset_promotions
+             SET status=$1,error_text=$2,updated_at_unix=$3
+             WHERE id=$4 AND status='queued'",
+        )
+        .bind(promotion_status)
+        .bind(p.error.as_deref())
+        .bind(timestamp)
+        .bind(promotion_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let promotion_event_type = if p.success {
+            "asset.promotion.completed"
+        } else {
+            "asset.promotion.failed"
+        };
+        let promotion_event_id = format!("{promotion_id}:{promotion_status}");
+        let promotion_payload = json!({
+            "asset_project_id": project_id,
+            "promotion_id": promotion_id,
+            "job_id": promoted_job_id,
+            "game_project_id": game_project_id,
+            "agent_id": device_id,
+            "sha256": digest,
+            "destination_relative_path": destination,
+            "status": promotion_status,
+            "error": p.error,
+            "completed_at_unix": timestamp
+        });
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,
+            &game_project_id,
+            promotion_event_type,
+            Some(promotion_id),
+            "system:asset-agent",
+            promotion_payload.clone(),
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::postgres_integrity::append_cross_system_event(
+            &mut *tx,
+            &game_project_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source: "asset".into(),
+                event_type: promotion_event_type.into(),
+                external_event_id: promotion_event_id.clone(),
+                correlation_id: Some(promoted_job_id.clone()),
+                actor: Some("system:asset-agent".into()),
+                occurred_at_unix: Some(timestamp),
+                payload: promotion_payload.clone(),
+                evidence_refs: vec![
+                    format!("asset-job:{promoted_job_id}"),
+                    format!("asset-promotion:{promotion_id}"),
+                ],
+            },
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &promotion_event_id,
+            "asset",
+            "asset_promotion",
+            promotion_id,
+            promotion_event_type,
+            &promotion_payload,
+            &promotion_event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
 
     let result = json!({"success":p.success,"error":p.error});
