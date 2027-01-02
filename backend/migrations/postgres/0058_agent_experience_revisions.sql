@@ -22,7 +22,8 @@ BEGIN
         VALUES(OLD.project_id,1)
         ON CONFLICT(project_id) DO UPDATE SET revision=agent.agent_experience_revisions.revision+1;
     END IF;
-    RETURN CASE WHEN TG_OP='DELETE' THEN OLD ELSE NEW END;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS trg_agent_experience_revision_insert ON agent.agent_experiences;
 CREATE TRIGGER trg_agent_experience_revision_insert AFTER INSERT ON agent.agent_experiences
