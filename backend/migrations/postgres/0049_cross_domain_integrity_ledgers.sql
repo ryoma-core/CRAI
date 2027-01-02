@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS runtime.cross_system_events (
     occurred_at_unix BIGINT NOT NULL CHECK (occurred_at_unix >= 0),
     payload_json JSONB NOT NULL,
     evidence_refs_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    payload_sha256 TEXT NOT NULL CHECK (length(payload_sha256) = 64),
     previous_hash TEXT,
     event_hash TEXT NOT NULL,
     received_at_unix BIGINT NOT NULL CHECK (received_at_unix >= 0),
