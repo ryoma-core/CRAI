@@ -8599,27 +8599,11 @@ async fn persist_experience_embedding_consolidation_queued(
     clusters_json: String,
 ) -> Result<(), String> {
     let created_at=now_unix();
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for embedding cache persistence".to_owned())?.agent;
-        let clusters:Value=serde_json::from_str(&clusters_json).map_err(|e|e.to_string())?;
-        crate::postgres::pg_save_agent_experience_embedding_consolidation(pg,&project_id,&source_digest,&model_id,&clusters,created_at).await?;
-        return Ok(());
-    }
-    let command = PersistExperienceEmbeddingConsolidationCommand {
-        project_id,
-        source_digest,
-        model_id,
-        clusters_json,
-        created_at_unix: created_at,
-    };
-    let task = crate::workspace::workspace_writer_task("agent.experience.embedding_cache.persist");
-    let ticket = writer
-        .submit_persist_experience_embedding_consolidation_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Persist Agent Experience embedding cache: {error}"))?;
+    let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for embedding cache persistence".to_owned())?.agent;
+    let clusters:Value=serde_json::from_str(&clusters_json).map_err(|e|e.to_string())?;
+    crate::postgres::pg_save_agent_experience_embedding_consolidation(
+        pg,&project_id,&source_digest,&model_id,&clusters,created_at
+    ).await?;
     Ok(())
 }
 
