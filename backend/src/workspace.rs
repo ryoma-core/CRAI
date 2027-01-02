@@ -4546,6 +4546,27 @@ pub async fn create_patch_batch_postgres_in_transaction(
         }
         return Err("PATCH_BATCH_CONFLICT: Patch Batch insert conflicted".into());
     }
+    if let Some(action_key)=command.agent_action_key.as_deref() {
+        if let Some((run_id,_))=action_key.split_once(':') {
+            let rows=sqlx::query(
+                "SELECT p.path,p.expected_sha256,p.proposed_sha256
+                 FROM agent_run_patch_batches l
+                 JOIN agent.project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+                 JOIN agent.project_patch_batch_items i ON i.batch_id=b.id
+                 JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
+                 WHERE l.run_id=$1 AND l.project_id=$2 AND b.status='rejected'"
+            ).bind(run_id).bind(&command.project_id).fetch_all(&mut *connection).await;
+            if let Ok(rows)=rows {
+                let rejected:std::collections::BTreeSet<(String,String,String)>=rows.into_iter()
+                    .map(|r|(r.get("path"),r.get("expected_sha256"),r.get("proposed_sha256"))).collect();
+                let current:Vec<(String,String,String)>=command.proposals.iter()
+                    .map(|p|(p.path.clone(),p.expected_sha256.clone(),p.proposed_sha256.clone())).collect();
+                if rejected_patch_fingerprint_matches(&current,&rejected) {
+                    return Err("PATCH_BATCH_REJECTED_FINGERPRINT: identical rejected file changes cannot be proposed again".into());
+                }
+            }
+        }
+    }
     let mut previews=Vec::with_capacity(command.proposals.len());
     for proposal in &command.proposals {
         sqlx::query(
