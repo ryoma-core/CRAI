@@ -2389,6 +2389,15 @@ pub async fn delete_project(
             .bind(format!("crai:project-lifecycle:{id}"))
             .execute(&mut *tx).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let active_patch_locks: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent.project_patch_locks WHERE project_id=$1"
+        ).bind(&id).fetch_one(&mut *tx).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if active_patch_locks > 0 {
+            return Err(api_error(StatusCode::CONFLICT, format!(
+                "Project has {active_patch_locks} active patch operation(s). Wait for them to finish before deleting the project."
+            )));
+        }
         let deleted = sqlx::query("DELETE FROM agent.projects WHERE id=$1")
             .bind(&id).execute(&mut *tx).await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
