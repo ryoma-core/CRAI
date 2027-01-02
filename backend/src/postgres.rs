@@ -2475,7 +2475,7 @@ pub async fn pg_synchronize_knowledge_navigation_catalog(
             loop {
                 use std::io::BufRead;
                 line.clear();
-                let read=reader.read_until(b'\\n',&mut line)
+                let read=reader.read_until(b'\n',&mut line)
                     .map_err(|error|format!("Knowledge Chunk index read failed: {error}"))?;
                 if read==0 { break; }
                 let chunk:serde_json::Value=serde_json::from_slice(&line)
