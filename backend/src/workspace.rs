@@ -1236,100 +1236,94 @@ pub async fn apply_patch_proposal(
 }
 
 pub async fn rollback_patch_proposal(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, patch_id)): Path<(String, String)>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let row = sqlx::query("SELECT p.path, p.expected_sha256, p.proposed_sha256, p.applied_sha256, p.original_content, p.proposed_content, p.status, pr.root_path FROM project_patch_proposals p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.project_id = ?")
-        .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
-    let status: String = row.get("status");
-    if status != "applied" {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Only applied patches can be rolled back",
-        ));
+    State(state):State<Arc<AppState>>,
+    Path((project_id,patch_id)):Path<(String,String)>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?;
+    let row=sqlx::query(
+        "SELECT p.path,p.expected_sha256,p.proposed_sha256,p.applied_sha256,
+                p.original_content,p.proposed_content,p.status,pr.root_path
+         FROM agent.project_patch_proposals p
+         JOIN agent.projects pr ON pr.id=p.project_id
+         WHERE p.id=$1 AND p.project_id=$2"
+    ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch proposal not found"))?;
+    let status:String=row.get("status");
+    if status!="applied"{return Err(api_error(StatusCode::CONFLICT,"Only applied patches can be rolled back"));}
+    let root:Option<String>=row.get("root_path");
+    let root=root.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is not connected"))?;
+    let path:String=row.get("path");
+    agent_control::require_permission(&state,&project_id,"workspace.write",&path).await?;
+    let file=project_patch_file(&root,&path).await?;
+    if !acquire_patch_lock(&state,&project_id,&patch_id,"rollback","applied").await?{
+        return Err(api_error(StatusCode::CONFLICT,"Patch is already being processed or is no longer applied"));
     }
-    let root: Option<String> = row.get("root_path");
-    let root =
-        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
-    let path: String = row.get("path");
-    agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
-    let file = project_patch_file(&root, &path).await?;
-    if !acquire_patch_lock(&state, &project_id, &patch_id, "rollback", "applied").await? {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Patch is already being processed or is no longer applied",
-        ));
-    }
-    let current = match tokio::fs::read(&file).await {
-        Ok(current) => current,
-        Err(error) => {
-            release_patch_lock(&state, &patch_id).await;
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
-        }
+    let current=match tokio::fs::read(&file).await{
+        Ok(current)=>current,
+        Err(error)=>{release_patch_lock(&state,&patch_id).await;return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,error));}
     };
-    let applied_hash: Option<String> = row.get("applied_sha256");
-    if applied_hash.as_deref() != Some(patch_engine::sha256_hex(&current).as_str()) {
-        release_patch_lock(&state, &patch_id).await;
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "File changed after patch apply; rollback refused",
-        ));
+    let applied_hash:Option<String>=row.get("applied_sha256");
+    if applied_hash.as_deref()!=Some(patch_engine::sha256_hex(&current).as_str()){
+        release_patch_lock(&state,&patch_id).await;
+        return Err(api_error(StatusCode::CONFLICT,"File changed after patch apply; rollback refused"));
     }
-    let original: String = row.get("original_content");
-    let proposed: String = row.get("proposed_content");
-    let expected_hash: String = row.get("expected_sha256");
-    let proposed_hash: String = row.get("proposed_sha256");
-    if patch_engine::sha256_hex(original.as_bytes()) != expected_hash
-        || patch_engine::sha256_hex(proposed.as_bytes()) != proposed_hash
-        || applied_hash.as_deref() != Some(proposed_hash.as_str())
-    {
-        release_patch_lock(&state, &patch_id).await;
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Stored patch content hash mismatch; rollback refused",
-        ));
+    let original:String=row.get("original_content");
+    let proposed:String=row.get("proposed_content");
+    let expected_hash:String=row.get("expected_sha256");
+    let proposed_hash:String=row.get("proposed_sha256");
+    if patch_engine::sha256_hex(original.as_bytes())!=expected_hash
+        ||patch_engine::sha256_hex(proposed.as_bytes())!=proposed_hash
+        ||applied_hash.as_deref()!=Some(proposed_hash.as_str()){
+        release_patch_lock(&state,&patch_id).await;
+        return Err(api_error(StatusCode::CONFLICT,"Stored patch content hash mismatch; rollback refused"));
     }
-    let restored_hash = patch_engine::sha256_hex(original.as_bytes());
-    if let Err(error) = atomic_replace(&file, original.as_bytes()).await {
-        release_patch_lock(&state, &patch_id).await;
-        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+    let restored_hash=patch_engine::sha256_hex(original.as_bytes());
+    if let Err(error)=atomic_replace(&file,original.as_bytes()).await{
+        release_patch_lock(&state,&patch_id).await;
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,error));
     }
-    let transaction_result: Result<(), String> = async {
-        let command = PatchProposalRollbackCommand {
-            project_id: project_id.clone(),
-            patch_id: patch_id.clone(),
-            applied_hash: applied_hash.clone().unwrap_or_default(),
-            restored_hash: restored_hash.clone(),
-        };
-        let task = workspace_writer_task("workspace.patch_proposal.rollback");
-        let ticket = state
-            .agent_writer
-            .submit_patch_proposal_rollback_task(&task, command)
-            .await?;
-        ticket.wait().await?;
+    let transaction_result:Result<(),String>=async{
+        let mut tx=pools.agent.begin().await.map_err(|e|e.to_string())?;
+        let updated=sqlx::query(
+            "UPDATE agent.project_patch_proposals SET status='rolled_back',updated_at=now()
+             WHERE id=$1 AND project_id=$2 AND status='applied' AND applied_sha256=$3"
+        ).bind(&patch_id).bind(&project_id).bind(&proposed_hash)
+         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if updated.rows_affected()!=1{return Err("PATCH_ROLLBACK_CONFLICT: Patch state changed during rollback".into());}
+        sqlx::query(
+            "INSERT INTO agent.project_patch_events
+             (id,proposal_id,project_id,event_type,from_status,to_status,actor)
+             VALUES($1,$2,$3,'rolled_back','applied','rolled_back','local_user')"
+        ).bind(Uuid::new_v4().to_string()).bind(&patch_id).bind(&project_id)
+         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        let payload=json!({"patch_id":patch_id,"restored_sha256":restored_hash,"status":"rolled_back"});
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,&project_id,"patch.rolled_back",Some(&patch_id),"local_user",
+            payload.clone(),chrono::Utc::now().timestamp()
+        ).await.map_err(|e|e.to_string())?;
+        let event_id=Uuid::new_v4().to_string();
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"agent","patch_proposal",&patch_id,
+            "agent.patch_proposal.rolled_back",&payload,&event_id,chrono::Utc::now().timestamp()
+        ).await.map_err(|e|e.to_string())?;
+        tx.commit().await.map_err(|e|e.to_string())?;
         Ok(())
-    }
-    .await;
-    if let Err(error) = transaction_result {
-        let restored = restore_file_if_hash_matches(&file, &restored_hash, proposed.as_bytes())
-            .await
-            .unwrap_or(false);
-        let message = if restored {
+    }.await;
+    if let Err(error)=transaction_result{
+        let restored=restore_file_if_hash_matches(&file,&restored_hash,proposed.as_bytes()).await.unwrap_or(false);
+        let message=if restored{
             format!("Patch state or audit commit failed; proposed content was restored: {error}")
-        } else {
+        }else{
             format!("Patch state or audit commit failed and automatic restore was refused: {error}")
         };
-        release_patch_lock(&state, &patch_id).await;
-        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message));
+        release_patch_lock(&state,&patch_id).await;
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,message));
     }
-    release_patch_lock(&state, &patch_id).await;
-    Ok(Json(
-        json!({"id": patch_id, "status": "rolled_back", "restored_sha256": restored_hash, "audit_recorded":true}),
-    ))
+    release_patch_lock(&state,&patch_id).await;
+    Ok(Json(json!({"id":patch_id,"status":"rolled_back","restored_sha256":restored_hash,
+        "audit_recorded":true,"storage":"postgresql"})))
 }
-
 pub async fn read_project_file(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
