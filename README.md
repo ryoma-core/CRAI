@@ -7,6 +7,8 @@ CRAI는 로컬 우선(local-first) 개인 엔지니어링 어시스턴트입니�
 
 > **이 절은 CRAI 전체 시스템의 저장소 책임과 데이터 수명주기를 정의하는 최상위 설계 기준이다.** Agent, LLM, Retrieval, Verification, Tool 및 Background Worker 구현은 이 계약을 따라야 한다. 아래 운영·구현 설명이 이 절과 충돌하면 오래된 구현을 정답으로 간주하지 말고 먼저 코드와 문서를 이 계약에 맞춘다.
 
+설계 검토 결과와 실행 Identity, Workspace lifecycle, PostgreSQL/Elasticsearch consistency, isolation 및 failure-recovery 조건은 [Universal Ephemeral Cognitive Workspace Architecture Review](docs/architecture/universal-ephemeral-workspace-design-review.md)를 따른다. 이 승인은 설계 승인이지 전체 코드 이행 완료 선언은 아니다.
+
 ### 1. System goal
 
 CRAI는 영구 데이터를 여러 검색 엔진에 복제하는 시스템이 아니다. PostgreSQL과 영구 Knowledge Artifact를 원본으로 유지하고, 각 실행에서 Agent와 LLM이 추론에 필요한 자료를 Elasticsearch의 격리된 Execution Workspace에 모아 협업·검색·추론·검증한 뒤 실행 종료와 함께 폐기하는 local-first Cognitive System이다.
