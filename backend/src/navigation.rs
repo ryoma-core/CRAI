@@ -1097,25 +1097,18 @@ fn execution_scope_matches(
     execution_project == requested_project && execution_parent == requested_parent
 }
 
-fn postgres_flag_enabled(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    })
-}
-
+// PostgreSQL is authoritative for Navigation, User, and Evidence reads.
+// Missing PostgreSQL is an error; runtime flags must never select stale SQLite state.
 fn postgres_navigation_enabled() -> bool {
-    postgres_flag_enabled("CRAI_POSTGRES_KNOWLEDGE_WRITES")
+    true
 }
 
 fn postgres_user_reads_enabled() -> bool {
-    // Once User writes are routed to PostgreSQL, reads must follow the same
-    // authority even if the older explicit read switch was not set.
-    postgres_flag_enabled("CRAI_POSTGRES_USER_READS")
-        || postgres_flag_enabled("CRAI_POSTGRES_USER_WRITES")
+    true
 }
 
 fn postgres_evidence_reads_enabled() -> bool {
-    postgres_flag_enabled("CRAI_POSTGRES_EVIDENCE_WRITES")
+    true
 }
 
 fn source_enabled(request: &SearchRequest, source: &str) -> bool {
