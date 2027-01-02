@@ -6504,6 +6504,58 @@ fn filter_runtime_probe_candidates(
     eligible
 }
 
+async fn runtime_probe_candidates_postgres(
+    pool: &sqlx::PgPool,
+    candidates: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let now_unix = unix_now_seconds();
+    let now = std::time::Instant::now();
+    let rows = crate::postgres::pg_list_agent_runtime_probe_health(pool).await?;
+    let mut health = std::collections::HashMap::with_capacity(rows.len());
+    for (runtime_url, open_until_unix) in rows {
+        let open_until = open_until_unix
+            .filter(|until| *until > now_unix)
+            .map(|until| now + Duration::from_secs((until - now_unix) as u64));
+        health.insert(runtime_url, RuntimeProbeHealth { open_until });
+    }
+    let all_open = !candidates.is_empty()
+        && candidates.iter().all(|candidate| {
+            health.get(candidate)
+                .and_then(|state| state.open_until)
+                .is_some_and(|until| until > now)
+        });
+    if !all_open {
+        return Ok(filter_runtime_probe_candidates(candidates, &health, now));
+    }
+    for candidate in candidates {
+        if crate::postgres::pg_claim_agent_runtime_recovery_probe(
+            pool,
+            &candidate,
+            now_unix,
+            now_unix.saturating_add(10),
+        ).await? {
+            return Ok(vec![candidate]);
+        }
+    }
+    Ok(Vec::new())
+}
+
+async fn record_runtime_probe_health_postgres(
+    pool: &sqlx::PgPool,
+    runtime_url: &str,
+    succeeded: bool,
+) -> Result<(), String> {
+    if canonical_runtime_identity(runtime_url).is_none() {
+        return Err("Refusing to persist an invalid Agent runtime endpoint identity".into());
+    }
+    crate::postgres::pg_record_agent_runtime_probe_health(
+        pool,
+        runtime_url,
+        succeeded,
+        unix_now_seconds(),
+    ).await
+}
+
 async fn runtime_probe_candidates_queued(
     _pool: sqlx::SqlitePool,
     writer: &crate::sqlite_writer::SqliteWriteQueue,
@@ -6559,7 +6611,9 @@ fn agent_runtime_pool_capacity() -> usize {
 }
 struct AgentRuntimePoolPermit {
     _local_permit: tokio::sync::OwnedSemaphorePermit,
-    pool: sqlx::SqlitePool,
+    #[cfg(test)]
+    pool: Option<sqlx::SqlitePool>,
+    #[cfg(test)]
     writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
     postgres: Option<sqlx::PgPool>,
     lease_id: String,
@@ -6575,9 +6629,10 @@ impl AgentRuntimePoolPermit {
         local_permit: tokio::sync::OwnedSemaphorePermit,
         renewal_interval: Duration,
     ) -> Self {
-        Self::new_with_optional_writer(pool, None, None, lease_id, local_permit, renewal_interval)
+        Self::new_with_optional_writer(Some(pool), None, None, lease_id, local_permit, renewal_interval)
     }
 
+    #[cfg(test)]
     fn new_with_writer(
         pool: sqlx::SqlitePool,
         writer: crate::sqlite_writer::SqliteWriteQueue,
@@ -6595,8 +6650,49 @@ impl AgentRuntimePoolPermit {
         )
     }
 
+    fn new_postgres(
+        postgres: sqlx::PgPool,
+        lease_id: String,
+        local_permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> Self {
+        let (lost_tx, lost) = tokio::sync::watch::channel(false);
+        let renewal_pool = postgres.clone();
+        let renewal_id = lease_id.clone();
+        let renewal_task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(AGENT_RUNTIME_POOL_LEASE_RENEW_SECS)).await;
+                match crate::postgres::pg_renew_agent_runtime_pool_lease(
+                    &renewal_pool,
+                    &renewal_id,
+                    unix_now_seconds(),
+                    AGENT_RUNTIME_POOL_LEASE_TTL_SECS,
+                )
+                .await
+                {
+                    Ok(true) => {}
+                    _ => {
+                        let _ = lost_tx.send(true);
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            _local_permit: local_permit,
+            #[cfg(test)]
+            pool: None,
+            #[cfg(test)]
+            writer: None,
+            postgres: Some(postgres),
+            lease_id,
+            renewal_task: Some(renewal_task),
+            lost,
+        }
+    }
+
+    #[cfg(test)]
     fn new_with_optional_writer(
-        pool: sqlx::SqlitePool,
+        pool: Option<sqlx::SqlitePool>,
         writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
         postgres: Option<sqlx::PgPool>,
         lease_id: String,
@@ -6621,7 +6717,7 @@ impl AgentRuntimePoolPermit {
                     .await
                 } else if let Some(writer) = renewal_writer.as_ref() {
                     renew_agent_runtime_pool_lease(writer, renewal_id.clone()).await
-                } else {
+                } else if let Some(renewal_pool) = renewal_pool.as_ref() {
                     let now = unix_now_seconds();
                     match tokio::time::timeout(Duration::from_secs(10), async {
                         let mut connection = renewal_pool.acquire().await?;
@@ -6638,6 +6734,8 @@ impl AgentRuntimePoolPermit {
                         Ok(Err(error)) => Err(error.to_string()),
                         Err(_) => Err("Runtime lease renewal timed out".to_string()),
                     }
+                } else {
+                    Err("Runtime pool lease has no persistence backend".to_owned())
                 };
                 if !matches!(renewed, Ok(true)) {
                     let _ = lost_tx.send(true);
@@ -6681,7 +6779,9 @@ impl Drop for AgentRuntimePoolPermit {
         if let Some(task) = self.renewal_task.take() {
             task.abort();
         }
+        #[cfg(test)]
         let pool = self.pool.clone();
+        #[cfg(test)]
         let writer = self.writer.clone();
         let postgres = self.postgres.clone();
         let lease_id = self.lease_id.clone();
@@ -6690,15 +6790,19 @@ impl Drop for AgentRuntimePoolPermit {
                 if let Some(pg) = postgres {
                     let _ =
                         crate::postgres::pg_release_agent_runtime_pool_lease(&pg, &lease_id).await;
-                } else if let Some(writer) = writer {
-                    let _ = release_agent_runtime_pool_lease(&writer, lease_id).await;
-                } else if let Ok(mut connection) = pool.acquire().await {
-                    // Test-only legacy construction path. Production permits always
-                    // carry the shared Writer and never release through the Pool.
-                    let _ = sqlx::query("DELETE FROM agent_runtime_pool_leases WHERE id=?")
-                        .bind(lease_id)
-                        .execute(&mut *connection)
-                        .await;
+                }
+                #[cfg(test)]
+                if postgres.is_none() {
+                    if let Some(writer) = writer {
+                        let _ = release_agent_runtime_pool_lease(&writer, lease_id).await;
+                    } else if let Some(pool) = pool {
+                        if let Ok(mut connection) = pool.acquire().await {
+                            let _ = sqlx::query("DELETE FROM agent_runtime_pool_leases WHERE id=?")
+                                .bind(lease_id)
+                                .execute(&mut *connection)
+                                .await;
+                        }
+                    }
                 }
             });
         }
@@ -6923,8 +7027,6 @@ fn sort_runtime_candidates_by_load(candidates: &mut [(i64, Duration, String)]) {
 
 async fn select_agent_runtime_candidate(
     client: reqwest::Client,
-    pool: sqlx::SqlitePool,
-    writer: crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     role: AgentRole,
     request_payload: Value,
@@ -6967,8 +7069,7 @@ async fn select_agent_runtime_candidate(
         .collect();
     // Open circuits suppress repeated five-second timeouts for unhealthy
     // endpoints. When every circuit is open, one bounded recovery probe remains.
-    let candidates =
-        runtime_probe_candidates_queued(pool.clone(), &writer, postgres, candidates).await?;
+    let candidates = runtime_probe_candidates_postgres(pg_runtime, candidates).await?;
     // Probe the bounded candidate set concurrently. Sequential five-second
     // probes would add up to twenty seconds to one Agent dispatch.
     let mut probes = tokio::task::JoinSet::new();
@@ -6997,8 +7098,7 @@ async fn select_agent_runtime_candidate(
                 .get("selected_model")
                 .and_then(Value::as_str)
                 .is_some();
-        record_runtime_probe_health_queued(&writer, postgres, candidate.clone(), responsive)
-            .await?;
+        record_runtime_probe_health_postgres(pg_runtime, &candidate, responsive).await?;
         let identity_verified =
             identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
         let requested_model_matches = requested_model
@@ -7037,10 +7137,8 @@ async fn select_agent_runtime_candidate(
             if let Some(lease_id) = lease_id {
                 return Ok((
                     candidate,
-                    Some(AgentRuntimePoolPermit::new_with_writer(
-                        pool.clone(),
-                        writer.clone(),
-                        postgres,
+                    Some(AgentRuntimePoolPermit::new_postgres(
+                        pg_runtime.clone(),
                         lease_id,
                         local_permit,
                     )),
@@ -7069,10 +7167,8 @@ async fn select_agent_runtime_candidate(
             })?;
             return Ok((
                 fallback,
-                Some(AgentRuntimePoolPermit::new_with_writer(
-                    pool,
-                    writer,
-                    postgres,
+                Some(AgentRuntimePoolPermit::new_postgres(
+                    pg_runtime.clone(),
                     lease_id,
                     local_permit,
                 )),
@@ -7198,8 +7294,6 @@ async fn run_tool_followup_inner(
     let route_plan = crate::capability_router::plan(role.as_str(), route_intent)?;
     let (mut runtime_url, mut _runtime_pool_permit) = select_agent_runtime_candidate(
         state.client.clone(),
-        state.agent_db.clone(),
-        state.agent_writer.clone(),
         state.postgres.as_ref(),
         role,
         request_payload.clone(),
@@ -7256,10 +7350,8 @@ async fn run_tool_followup_inner(
                 .ok_or_else(|| {
                     "Runtime failover endpoint is at cross-process Agent pool capacity".to_owned()
                 })?;
-                _runtime_pool_permit = Some(AgentRuntimePoolPermit::new_with_writer(
-                    state.agent_db.clone(),
-                    state.agent_writer.clone(),
-                    state.postgres.as_ref(),
+                _runtime_pool_permit = Some(AgentRuntimePoolPermit::new_postgres(
+                    pg_runtime.clone(),
                     lease_id,
                     local_permit,
                 ));
