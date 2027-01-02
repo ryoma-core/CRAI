@@ -5104,15 +5104,85 @@ pub async fn pg_freeze_domain_writes(
     if unguarded>0 {
         return Err(format!("Cannot freeze {domain}: {unguarded} tables lack row/TRUNCATE write guards"));
     }
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let r=sqlx::query("UPDATE runtime.domain_migration_state SET status='frozen',writes_frozen_at=now(),updated_at=now() WHERE domain=$1 AND status='parity_verified' AND source_digest IS NOT NULL AND source_digest=target_digest")
-  .bind(domain).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    if r.rows_affected() == 1 {
-        sqlx::query("INSERT INTO runtime.domain_cutover_audit(domain,action,actor,reason,source_digest,target_digest) SELECT domain,'freeze',$2,$3,source_digest,target_digest FROM runtime.domain_migration_state WHERE domain=$1")
-   .bind(domain).bind(actor).bind(reason).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+
+    let mut tx = pool.begin().await.map_err(|e|e.to_string())?;
+    use sqlx::Row;
+    let state = sqlx::query(
+        "SELECT status,source_revision,source_digest,target_digest
+         FROM runtime.domain_migration_state WHERE domain=$1 FOR UPDATE"
+    ).bind(domain).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let Some(state) = state else {
+        return Err(format!("CUTOVER_DOMAIN_STATE_MISSING: {domain}"));
+    };
+    let status: String = state.try_get("status").map_err(|e|e.to_string())?;
+    let source_revision: i64 = state.try_get("source_revision").map_err(|e|e.to_string())?;
+    let state_source_digest: Option<String> = state.try_get("source_digest").map_err(|e|e.to_string())?;
+    let state_target_digest: Option<String> = state.try_get("target_digest").map_err(|e|e.to_string())?;
+    if status != "parity_verified" || source_revision <= 0 {
+        return Err(format!("CUTOVER_PARITY_STATE_INVALID: domain={domain} status={status} revision={source_revision}"));
     }
-    tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(r.rows_affected() == 1)
+
+    let required: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT required_tables FROM runtime.domain_cutover_requirements WHERE domain=$1"
+    ).bind(domain).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let required_names: Vec<String> = required.as_ref()
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("CUTOVER_REQUIREMENTS_MISSING: domain={domain}"))?
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned)
+            .ok_or_else(|| format!("CUTOVER_REQUIREMENTS_INVALID: domain={domain}")))
+        .collect::<Result<Vec<_>,_>>()?;
+    let required_set: std::collections::BTreeSet<String> = required_names.iter().cloned().collect();
+    if required_set.is_empty() || required_set.len()!=required_names.len()
+        || required_set.iter().any(|name|name.trim().is_empty()) {
+        return Err(format!("CUTOVER_REQUIREMENTS_EMPTY_DUPLICATE_OR_INVALID: domain={domain}"));
+    }
+    let required_json = serde_json::Value::Array(
+        required_set.iter().cloned().map(serde_json::Value::String).collect()
+    );
+    let counts = sqlx::query(
+        "SELECT COUNT(*)::BIGINT AS total,
+                COUNT(*) FILTER (WHERE source_revision=$2 AND imported_revision=$2
+                    AND source_row_count=target_row_count AND source_digest=target_digest
+                    AND table_name IN (SELECT jsonb_array_elements_text($3::jsonb)))::BIGINT AS matched
+         FROM runtime.domain_table_checksums WHERE domain=$1"
+    ).bind(domain).bind(source_revision).bind(&required_json)
+     .fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    let total: i64 = counts.try_get("total").map_err(|e|e.to_string())?;
+    let matched: i64 = counts.try_get("matched").map_err(|e|e.to_string())?;
+    if total != required_set.len() as i64 || matched != total {
+        return Err(format!("CUTOVER_LIVE_PARITY_FAILED: domain={domain} required={} checksum_rows={total} matching_rows={matched} revision={source_revision}", required_set.len()));
+    }
+    let aggregates = sqlx::query(
+        "SELECT string_agg(table_name||':'||source_digest,',' ORDER BY table_name) AS source_digest,
+                string_agg(table_name||':'||target_digest,',' ORDER BY table_name) AS target_digest
+         FROM runtime.domain_table_checksums WHERE domain=$1 AND source_revision=$2
+           AND imported_revision=$2 AND source_row_count=target_row_count
+           AND source_digest=target_digest"
+    ).bind(domain).bind(source_revision).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    let current_source_digest: Option<String> = aggregates.try_get("source_digest").map_err(|e|e.to_string())?;
+    let current_target_digest: Option<String> = aggregates.try_get("target_digest").map_err(|e|e.to_string())?;
+    if current_source_digest.is_none() || current_source_digest != state_source_digest
+        || current_target_digest != state_target_digest {
+        return Err(format!("CUTOVER_AGGREGATE_DIGEST_STALE: domain={domain}; rerun full parity verification"));
+    }
+
+    let r=sqlx::query(
+        "UPDATE runtime.domain_migration_state
+         SET status='frozen',writes_frozen_at=now(),updated_at=now()
+         WHERE domain=$1 AND status='parity_verified' AND source_revision=$2
+           AND source_digest=$3 AND target_digest=$4"
+    ).bind(domain).bind(source_revision).bind(&current_source_digest)
+     .bind(&current_target_digest).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if r.rows_affected()==1 {
+        sqlx::query(
+            "INSERT INTO runtime.domain_cutover_audit(domain,action,actor,reason,source_digest,target_digest)
+             SELECT domain,'freeze',$2,$3,source_digest,target_digest
+             FROM runtime.domain_migration_state WHERE domain=$1"
+        ).bind(domain).bind(actor).bind(reason).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    }
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(r.rows_affected()==1)
 }
 
 pub async fn pg_rollback_domain_cutover(
