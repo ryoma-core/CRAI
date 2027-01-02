@@ -21,11 +21,11 @@ CREATE INDEX IF NOT EXISTS idx_domain_outbox_recovery_audit_domain
 CREATE OR REPLACE FUNCTION runtime.reject_domain_outbox_recovery_audit_mutation()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $body$
 BEGIN
     RAISE EXCEPTION 'domain_outbox_recovery_audit is append-only';
 END;
-$;
+$body$;
 
 DROP TRIGGER IF EXISTS trg_domain_outbox_recovery_audit_immutable
     ON runtime.domain_outbox_recovery_audit;
