@@ -1,6 +1,6 @@
 use crate::ann_artifact::{
-    publish_staged_directory, AnnArtifactExpectation, AnnArtifactManifest,
-    ANN_ARTIFACT_SCHEMA_VERSION, ANN_BACKEND_HNSW,
+    artifact_payload_sha256, publish_staged_directory, validate_artifact_payload,
+    AnnArtifactExpectation, AnnArtifactManifest, ANN_ARTIFACT_SCHEMA_VERSION, ANN_BACKEND_HNSW,
 };
 use crate::embedding::EmbeddingRecord;
 use hnsw_rs::api::AnnT;

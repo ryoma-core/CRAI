@@ -166,7 +166,7 @@ pub fn artifact_payload_sha256(artifact_path: &Path) -> Result<String, String> {
     use sha2::Digest;
     use std::io::Read;
 
-    fn collect(root: &Path, directory: &Path, files: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+    fn collect(directory: &Path, files: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
         let entries = fs::read_dir(directory)
             .map_err(|error| format!("ANN payload directory read failed: {error}"))?;
         for entry in entries {
@@ -175,7 +175,7 @@ pub fn artifact_payload_sha256(artifact_path: &Path) -> Result<String, String> {
             let kind = entry.file_type()
                 .map_err(|error| format!("ANN payload file type read failed: {error}"))?;
             if kind.is_dir() {
-                collect(root, &path, files)?;
+                collect(&path, files)?;
             } else if kind.is_file() && path.file_name().and_then(|name| name.to_str()) != Some("manifest.json") {
                 files.push(path);
             } else if kind.is_symlink() {
@@ -186,7 +186,7 @@ pub fn artifact_payload_sha256(artifact_path: &Path) -> Result<String, String> {
     }
 
     let mut files = Vec::new();
-    collect(artifact_path, artifact_path, &mut files)?;
+    collect(artifact_path, &mut files)?;
     files.sort_by(|left, right| {
         left.strip_prefix(artifact_path).unwrap_or(left)
             .to_string_lossy()
@@ -336,6 +336,20 @@ mod tests {
         assert!(m.validate(&expected()).is_ok());
         m.parameters.clear();
         assert!(m.validate_shape().is_err());
+    }
+
+    #[test]
+    fn detects_payload_tampering() {
+        let root = std::env::temp_dir().join(format!("crai-ann-payload-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let payload = root.join("index.payload");
+        fs::write(&payload, b"original payload").unwrap();
+        let mut m = manifest();
+        m.artifact_payload_sha256 = artifact_payload_sha256(&root).unwrap();
+        validate_artifact_payload(&root, &m).unwrap();
+        fs::write(&payload, b"tampered payload").unwrap();
+        assert!(validate_artifact_payload(&root, &m).is_err());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
