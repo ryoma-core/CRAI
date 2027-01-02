@@ -14096,7 +14096,7 @@ async fn attach_agent_run_verification_postgres(
     let next_error=if succeeded{existing_error}else{Some(summary.clone())};
     let now=command.attached_at_unix;
     let updated=sqlx::query("UPDATE agent.agent_runs SET status=$1,result_json=$2,error_text=$3,updated_at_unix=$4,finished_at_unix=COALESCE(finished_at_unix,$4) WHERE id=$5 AND project_id=$6 AND status=$7")
-        .bind(&run_status).bind(&results).bind(next_error).bind(now).bind(&command.run_id).bind(&command.project_id).bind(&existing_status)
+        .bind(run_status).bind(&results).bind(next_error).bind(now).bind(&command.run_id).bind(&command.project_id).bind(&existing_status)
         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
     if updated.rows_affected()!=1{return Err("CONFLICT: Agent Run changed while verification evidence was attached".into());}
     let experience_id=Uuid::new_v4().to_string();
