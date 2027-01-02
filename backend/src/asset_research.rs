@@ -389,43 +389,16 @@ pub async fn list_jobs(
     authorize_project(&state, &headers, &asset_project_id, false).await?;
 
     let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let rows=if postgres_enabled {
+    let items:Vec<Value>=if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
-        sqlx::query(
-            "SELECT j.id,j.query,j.status,j.error,j.parent_job_id,j.created_at_unix,j.updated_at_unix,
-             (SELECT COUNT(*)::BIGINT FROM agent.asset_research_sources s WHERE s.research_job_id=j.id) AS source_count,
-             b.id AS brief_id,b.status AS brief_status
-             FROM agent.asset_research_jobs j LEFT JOIN agent.asset_design_briefs b ON b.research_job_id=j.id
-             WHERE j.asset_project_id=$1 ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100"
-        ).bind(&asset_project_id).fetch_all(pool).await
+        let rows=sqlx::query("SELECT j.id,j.query,j.status,j.error,j.parent_job_id,j.created_at_unix,j.updated_at_unix,(SELECT COUNT(*)::BIGINT FROM agent.asset_research_sources s WHERE s.research_job_id=j.id) AS source_count,b.id AS brief_id,b.status AS brief_status FROM agent.asset_research_jobs j LEFT JOIN agent.asset_design_briefs b ON b.research_job_id=j.id WHERE j.asset_project_id=$1 ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100")
+            .bind(&asset_project_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        rows.into_iter().map(|row|json!({"id":row.get::<String,_>("id"),"query":row.get::<String,_>("query"),"status":row.get::<String,_>("status"),"error":row.get::<Option<String>,_>("error"),"parent_job_id":row.get::<Option<String>,_>("parent_job_id"),"created_at_unix":row.get::<i64,_>("created_at_unix"),"updated_at_unix":row.get::<i64,_>("updated_at_unix"),"source_count":row.get::<i64,_>("source_count"),"brief_id":row.get::<Option<String>,_>("brief_id"),"brief_status":row.get::<Option<String>,_>("brief_status")})).collect()
     }else{
-        sqlx::query(
-            "SELECT j.id,j.query,j.status,j.error,j.parent_job_id,j.created_at_unix,j.updated_at_unix,
-             (SELECT COUNT(*) FROM asset_research_sources s WHERE s.research_job_id=j.id) AS source_count,
-             b.id AS brief_id,b.status AS brief_status
-             FROM asset_research_jobs j LEFT JOIN asset_design_briefs b ON b.research_job_id=j.id
-             WHERE j.asset_project_id=? ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100"
-        ).bind(&asset_project_id).fetch_all(&state.agent_db).await
-    }.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-
-    let items: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id":row.get::<String,_>("id"),
-                "query":row.get::<String,_>("query"),
-                "status":row.get::<String,_>("status"),
-                "error":row.get::<Option<String>,_>("error"),
-                "parent_job_id":row.get::<Option<String>,_>("parent_job_id"),
-                "created_at_unix":row.get::<i64,_>("created_at_unix"),
-                "updated_at_unix":row.get::<i64,_>("updated_at_unix"),
-                "source_count":row.get::<i64,_>("source_count"),
-                "brief_id":row.get::<Option<String>,_>("brief_id"),
-                "brief_status":row.get::<Option<String>,_>("brief_status")
-            })
-        })
-        .collect();
-
+        let rows=sqlx::query("SELECT j.id,j.query,j.status,j.error,j.parent_job_id,j.created_at_unix,j.updated_at_unix,(SELECT COUNT(*) FROM asset_research_sources s WHERE s.research_job_id=j.id) AS source_count,b.id AS brief_id,b.status AS brief_status FROM asset_research_jobs j LEFT JOIN asset_design_briefs b ON b.research_job_id=j.id WHERE j.asset_project_id=? ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100")
+            .bind(&asset_project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        rows.into_iter().map(|row|json!({"id":row.get::<String,_>("id"),"query":row.get::<String,_>("query"),"status":row.get::<String,_>("status"),"error":row.get::<Option<String>,_>("error"),"parent_job_id":row.get::<Option<String>,_>("parent_job_id"),"created_at_unix":row.get::<i64,_>("created_at_unix"),"updated_at_unix":row.get::<i64,_>("updated_at_unix"),"source_count":row.get::<i64,_>("source_count"),"brief_id":row.get::<Option<String>,_>("brief_id"),"brief_status":row.get::<Option<String>,_>("brief_status")})).collect()
+    };
     Ok(Json(json!({"items":items})))
 }
 
