@@ -201,9 +201,9 @@ pub async fn append_project_audit(
         "INSERT INTO runtime.project_execution_audit(
             id,project_id,event_type,resource_id,actor,details_json,details_canonical_json,
             previous_hash,event_hash,created_at_unix
-         ) VALUES($1,$2,$3,$4,$5,$6::jsonb,$6,$7,$8,$9)"
+         ) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)"
     ).bind(id).bind(project_id).bind(event_type).bind(resource_id).bind(actor)
-        .bind(details_json).bind(previous_hash).bind(hash).bind(created_at_unix)
+        .bind(&details_json).bind(&details_json).bind(previous_hash).bind(hash).bind(created_at_unix)
         .execute(&mut *conn).await.map_err(|e| format!("Project audit insert failed: {e}"))?;
     Ok(())
 }
