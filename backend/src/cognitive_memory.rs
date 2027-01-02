@@ -7,7 +7,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{PgPool, Row, SqliteConnection};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1150,6 +1150,54 @@ fn verifier_output_cites_artifact(
         })
 }
 
+async fn validate_verified_experience_provenance_postgres(
+    pool:&PgPool,source_run_id:&str,verification_run_id:&str,artifact_path:&str,
+    artifact_sha256:&str,verifier_identity:&str,verified_at_unix:i64
+)->Result<String,String>{
+    if source_run_id.trim().is_empty()||source_run_id.len()>128||verification_run_id.trim().is_empty()
+        ||verification_run_id.len()>128||source_run_id==verification_run_id{
+        return Err("Source and verification run IDs must be distinct bounded identifiers".into());
+    }
+    if !is_safe_relative_artifact_path(artifact_path){return Err("Artifact path is not a portable safe relative path".into());}
+    if artifact_sha256.len()!=64||!artifact_sha256.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Artifact SHA-256 must contain exactly 64 hexadecimal characters".into());}
+    if !matches!(verifier_identity,"Reviewer"|"Tester"){return Err("Verifier identity must be an independent Reviewer or Tester role".into());}
+    let source=sqlx::query("SELECT project_id,status,started_at_unix,finished_at_unix FROM agent.agent_runs WHERE id=$1")
+        .bind(source_run_id).fetch_optional(pool).await.map_err(|e|e.to_string())?.ok_or_else(||"Source Agent Run does not exist".to_owned())?;
+    let verification=sqlx::query("SELECT project_id,status,started_at_unix,finished_at_unix FROM agent.agent_runs WHERE id=$1")
+        .bind(verification_run_id).fetch_optional(pool).await.map_err(|e|e.to_string())?.ok_or_else(||"Verification Agent Run does not exist".to_owned())?;
+    let project_id:String=source.get("project_id");let verification_project_id:String=verification.get("project_id");
+    let source_status:String=source.get("status");let verification_status:String=verification.get("status");
+    let source_started:i64=source.get("started_at_unix");let source_finished:Option<i64>=source.get("finished_at_unix");
+    let verification_started:i64=verification.get("started_at_unix");let verification_finished:Option<i64>=verification.get("finished_at_unix");
+    let (Some(source_finished),Some(verification_finished))=(source_finished,verification_finished)else{return Err("Both source and verification runs must have terminal timestamps".into());};
+    if source_status!="completed"||verification_status!="completed"||project_id!=verification_project_id
+        ||verification_started<source_finished||verified_at_unix<verification_started||verified_at_unix>verification_finished{
+        return Err("Source and verification runs must be completed, project-matched, and chronologically ordered".into());
+    }
+    let source_output:Option<Value>=sqlx::query_scalar("SELECT output_json FROM agent.agent_run_role_states WHERE run_id=$1 AND project_id=$2 AND role='Developer' AND status='completed' ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1")
+        .bind(source_run_id).bind(&project_id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    let source_output=source_output.ok_or_else(||"Source run has no completed Developer checkpoint".to_owned())?;
+    let verifier_output:Option<Value>=sqlx::query_scalar("SELECT output_json FROM agent.agent_run_role_states WHERE run_id=$1 AND project_id=$2 AND role=$3 AND status='completed' ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1")
+        .bind(verification_run_id).bind(&project_id).bind(verifier_identity).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    let verifier_output=verifier_output.ok_or_else(||"Verification run has no completed verifier role output".to_owned())?;
+    if verifier_output.pointer("/runtime_execution/identity_verified").and_then(Value::as_bool)!=Some(true){
+        return Err("Verifier runtime identity was not independently verified".into());
+    }
+    let source_runtime=source_output.pointer("/runtime_execution").unwrap_or(&Value::Null);
+    let verifier_runtime=verifier_output.pointer("/runtime_execution").unwrap_or(&Value::Null);
+    if !independent_verification_runtime_evidence(source_runtime,verifier_runtime){
+        return Err("Verifier must use a distinct canonical runtime URL, model ID, and deployment-owned SHA-256 model fingerprint from the source Developer runtime".into());
+    }
+    if !verifier_output_cites_artifact(&verifier_output,artifact_path,artifact_sha256){
+        return Err("Verifier output must contain a validated specialist finding that cites the exact artifact path and SHA-256".into());
+    }
+    let artifact_matches:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.snapshot_files files JOIN agent.snapshots snapshot ON snapshot.id=files.snapshot_id WHERE snapshot.project_id=$1 AND snapshot.status='complete' AND files.path=$2 AND lower(files.blob_sha256)=$3 AND snapshot.created_at_unix>=$4 AND snapshot.created_at_unix<=$5")
+        .bind(&project_id).bind(artifact_path).bind(artifact_sha256.to_ascii_lowercase()).bind(source_started).bind(verification_started)
+        .fetch_one(pool).await.map_err(|e|e.to_string())?;
+    if artifact_matches==0{return Err("Artifact path and SHA-256 do not match a project snapshot captured within the run lineage".into());}
+    Ok(project_id)
+}
+
 async fn validate_verified_experience_provenance(
     pool: &sqlx::SqlitePool,
     source_run_id: &str,
@@ -1307,9 +1355,6 @@ pub async fn create_verified_experience(
     Json(payload): Json<CreateVerifiedExperience>,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Verified Experience provenance validation has not yet been migrated to PostgreSQL; refusing SQLite validation and persistence"));
-    }
     let category = payload.category.trim();
     let situation = payload.situation.trim();
     let decision = payload.decision.trim();
@@ -1367,6 +1412,22 @@ pub async fn create_verified_experience(
         ));
     }
 
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
+        let project_id=validate_verified_experience_provenance_postgres(pool,&payload.source_run_id,&payload.verification_run_id,&payload.artifact_path,&payload.artifact_sha256,&payload.verifier_identity,payload.verified_at_unix)
+            .await.map_err(|e|err(StatusCode::CONFLICT,e))?;
+        let id=Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO agent.cognitive_experiences(id,category,situation,decision,rationale,outcome,tags_json,confidence,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'verified_success')")
+            .bind(&id).bind(category).bind(situation).bind(decision).bind(rationale).bind(outcome).bind(json!(tags)).bind(confidence)
+            .bind(&payload.source_run_id).bind(&payload.verification_run_id).bind(&payload.artifact_path).bind(payload.artifact_sha256.to_ascii_lowercase()).bind(&payload.verifier_identity).bind(payload.verified_at_unix)
+            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"id":id,"saved":true,"verification_status":"verified_success","project_id":project_id,
+            "source_run_id":payload.source_run_id,"verification_run_id":payload.verification_run_id,
+            "artifact_path":payload.artifact_path,"artifact_sha256":payload.artifact_sha256.to_ascii_lowercase(),
+            "verifier_identity":payload.verifier_identity,"verified_at_unix":payload.verified_at_unix,
+            "confidence":confidence,"storage":"postgresql"})));
+    }
     let project_id = validate_verified_experience_provenance(
         &state.agent_db,
         &payload.source_run_id,
