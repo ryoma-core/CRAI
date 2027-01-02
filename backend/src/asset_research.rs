@@ -820,10 +820,18 @@ pub async fn update_brief(
     let postgres_enabled = true;
     if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let updated=sqlx::query("UPDATE agent.asset_design_briefs b SET content=$1,content_sha256=$2,updated_at_unix=$3 FROM agent.asset_research_jobs j WHERE b.research_job_id=$4 AND b.asset_project_id=$5 AND b.status='draft' AND j.id=b.research_job_id AND j.status='succeeded'")
             .bind(&input.content).bind(&digest).bind(timestamp).bind(&research_job_id).bind(&asset_project_id)
-            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         if updated.rows_affected()==0{return Err(err(StatusCode::CONFLICT,"Only a completed Research Job with a draft brief can be edited"));}
+        let event_id=format!("{research_job_id}:brief-updated:{digest}");
+        let event_payload=json!({"asset_project_id":asset_project_id,"research_job_id":research_job_id,"content_sha256":digest,"status":"draft"});
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"asset","asset_research_brief",&research_job_id,
+            "asset.research.brief.updated",&event_payload,&event_id,timestamp,
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"status":"draft_updated","updated_at_unix":timestamp,"storage":"postgresql"})));
     }
     let result = state.agent_writer.execute(
@@ -865,9 +873,17 @@ pub async fn approve_brief(
     let postgres_enabled = true;
     if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let updated=sqlx::query("UPDATE agent.asset_design_briefs b SET status='approved',approved_at_unix=$1,updated_at_unix=$1 FROM agent.asset_research_jobs j WHERE b.research_job_id=$2 AND b.asset_project_id=$3 AND b.status='draft' AND j.id=b.research_job_id AND j.status='succeeded'")
-            .bind(timestamp).bind(&research_job_id).bind(&asset_project_id).execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            .bind(timestamp).bind(&research_job_id).bind(&asset_project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         if updated.rows_affected()==0{return Err(err(StatusCode::CONFLICT,"A completed draft Design Brief is required for approval"));}
+        let event_id=format!("{research_job_id}:brief-approved");
+        let event_payload=json!({"asset_project_id":asset_project_id,"research_job_id":research_job_id,"status":"approved","approved_at_unix":timestamp});
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"asset","asset_research_brief",&research_job_id,
+            "asset.research.brief.approved",&event_payload,&event_id,timestamp,
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"status":"approved","approved_at_unix":timestamp,"storage":"postgresql"})));
     }
     let result = state.agent_writer.execute(
