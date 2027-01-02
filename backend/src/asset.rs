@@ -601,16 +601,30 @@ async fn validate_target_project(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     if let Some(target_id) = target_project_id.as_deref() {
-        let exists:i64=if postgres_asset_enabled() {
-            let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-            sqlx::query_scalar("SELECT COUNT(*) FROM agent.projects WHERE id=$1").bind(target_id).fetch_one(pool).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
-        } else {
-            sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?").bind(target_id).fetch_one(&state.agent_db).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
-        };
-        if exists==0 { return Err(err(StatusCode::NOT_FOUND,"Linked game project was not found")); }
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Agent storage is required to validate linked projects",
+                )
+            })?
+            .agent;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)",
+        )
+        .bind(target_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if !exists {
+            return Err(err(StatusCode::NOT_FOUND, "Linked game project was not found"));
+        }
     }
     Ok(target_project_id)
 }
+
 
 fn agent_token(headers: &HeaderMap) -> Result<String, (StatusCode, Json<Value>)> {
     headers
@@ -673,37 +687,64 @@ pub async fn create_project(
         crate::agent_control::require_permission(&state, project_id, "workspace.write", "project")
             .await?;
     }
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for Asset Project creation",
+            )
+        })?
+        .agent;
     let id = Uuid::new_v4().to_string();
-    if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        sqlx::query("INSERT INTO agent.asset_projects(id,name,description,target_project_id) VALUES($1,$2,$3,$4)")
-            .bind(&id).bind(name).bind(p.description.as_deref()).bind(target_project_id.as_deref())
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let event_id=format!("{id}:created");
-        let payload=json!({
-            "asset_project_id":id,
-            "name":name,
-            "target_project_id":target_project_id,
-            "project_type":"asset"
-        });
-        crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"asset","asset_project",&id,
-            "asset.project.created",&payload,&event_id,now()
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    } else {
-        state.agent_writer.execute("asset.create_project",vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO asset_projects(id,name,description,target_project_id) VALUES(?,?,?,?)",
-            vec![crate::sqlite_writer::SqliteValue::Text(id.clone()),crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
-                p.description.map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                target_project_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null)]
-        )]).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    }
-    Ok(Json(
-        json!({"id":id,"name":name,"target_project_id":target_project_id,"project_type":"asset","agent_status":"not_paired"}),
-    ))
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    sqlx::query(
+        "INSERT INTO agent.asset_projects(id,name,description,target_project_id)
+         VALUES($1,$2,$3,$4)",
+    )
+    .bind(&id)
+    .bind(name)
+    .bind(p.description.as_deref())
+    .bind(target_project_id.as_deref())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let event_id = format!("{id}:created");
+    let payload = json!({
+        "asset_project_id": id,
+        "name": name,
+        "target_project_id": target_project_id,
+        "project_type": "asset"
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_project",
+        &id,
+        "asset.project.created",
+        &payload,
+        &event_id,
+        now(),
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "id": id,
+        "name": name,
+        "target_project_id": target_project_id,
+        "project_type": "asset",
+        "agent_status": "not_paired"
+    })))
 }
+
 pub async fn list_projects(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -780,35 +821,54 @@ pub async fn update_target_project(
         crate::agent_control::require_permission(&state, project_id, "workspace.write", "project")
             .await?;
     }
-    let changed_rows=if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        let changed=sqlx::query("UPDATE agent.asset_projects SET target_project_id=$1 WHERE id=$2")
-            .bind(target_project_id.as_deref()).bind(&id).execute(&mut *tx).await
-            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?.rows_affected();
-        if changed==0 {
-            return Err(err(StatusCode::NOT_FOUND,"Asset Project was not found"));
-        }
-        let timestamp=now();
-        let event_id=format!("{id}:target-project:{timestamp}:{}",Uuid::new_v4());
-        let payload=json!({
-            "asset_project_id":id,
-            "target_project_id":target_project_id,
-            "linked":target_project_id.is_some()
-        });
-        crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"asset","asset_project",&id,
-            "asset.project.target_updated",&payload,&event_id,timestamp
-        ).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        tx.commit().await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        changed
-    } else {
-        state.agent_writer.execute("asset.update_project_target",vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE asset_projects SET target_project_id=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            vec![target_project_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),crate::sqlite_writer::SqliteValue::Text(id.clone())]
-        )]).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?.rows_affected
-    };
-    if changed_rows==0 { return Err(err(StatusCode::NOT_FOUND,"Asset Project was not found")); }
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for Asset Project updates",
+            )
+        })?
+        .agent;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let changed = sqlx::query(
+        "UPDATE agent.asset_projects SET target_project_id=$1 WHERE id=$2",
+    )
+    .bind(target_project_id.as_deref())
+    .bind(&id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if changed.rows_affected() == 0 {
+        return Err(err(StatusCode::NOT_FOUND, "Asset Project was not found"));
+    }
+    let timestamp = now();
+    let event_id = format!("{id}:target-project:{timestamp}:{}", Uuid::new_v4());
+    let payload = json!({
+        "asset_project_id": id,
+        "target_project_id": target_project_id,
+        "linked": target_project_id.is_some()
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_project",
+        &id,
+        "asset.project.target_updated",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
         "asset_project_id": id,
         "target_project_id": target_project_id,
@@ -822,36 +882,60 @@ pub async fn create_pairing_code(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _target_project_id=require_asset_project_write(&state,&id).await?;
-    let exists:i64=if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_projects WHERE id=$1").bind(&id).fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    } else {
-        sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    };
-    if exists==0 { return Err(err(StatusCode::NOT_FOUND,"Asset Project not found")); }
-    let code=Uuid::new_v4().simple().to_string()[..16].to_uppercase();
-    let timestamp=now();
-    if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        sqlx::query("INSERT INTO agent.asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix) VALUES($1,$2,$3,$4)")
-            .bind(hash(&code)).bind(&id).bind(timestamp+600).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let event_id=format!("{id}:pairing-code:{timestamp}");
-        let payload=json!({"asset_project_id":id,"expires_at_unix":timestamp+600});
-        crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"asset","asset_project",&id,
-            "asset.agent.pairing_code.created",&payload,&event_id,timestamp
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    } else {
-        state.agent_writer.execute("asset.create_pairing_code",vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix) VALUES(?,?,?,?)",
-            vec![crate::sqlite_writer::SqliteValue::Text(hash(&code)),crate::sqlite_writer::SqliteValue::Text(id.clone()),crate::sqlite_writer::SqliteValue::Integer(timestamp+600),crate::sqlite_writer::SqliteValue::Integer(timestamp)]
-        )]).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    }
-    Ok(Json(json!({"project_id":id,"pairing_code":code,"expires_in_seconds":600})))
+    require_asset_project_write_postgres(&state, &id).await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for pairing-code creation",
+            )
+        })?
+        .agent;
+    let code = Uuid::new_v4().simple().to_string()[..16].to_uppercase();
+    let timestamp = now();
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    sqlx::query(
+        "INSERT INTO agent.asset_pairing_codes
+         (code_hash,asset_project_id,expires_at_unix,created_at_unix)
+         VALUES($1,$2,$3,$4)",
+    )
+    .bind(hash(&code))
+    .bind(&id)
+    .bind(timestamp + 600)
+    .bind(timestamp)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let event_id = format!("{id}:pairing-code:{timestamp}:{}", Uuid::new_v4());
+    let payload = json!({"asset_project_id":id,"expires_at_unix":timestamp+600});
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_project",
+        &id,
+        "asset.agent.pairing_code.created",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "project_id": id,
+        "pairing_code": code,
+        "expires_in_seconds": 600
+    })))
 }
+
 
 #[derive(Deserialize)]
 pub struct EnrollRequest {
