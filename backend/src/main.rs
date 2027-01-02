@@ -9204,8 +9204,7 @@ async fn chat(
         );
         project_context.push('\n');
         let experience_context = agent_execution::build_project_experience_context(
-            state.agent_writer.clone(),
-            state.agent_db.clone(),
+            state.postgres.as_ref(),
             project_id.to_owned(),
             user_query.clone().unwrap_or_default(),
             state.embedding_provider.clone(),
