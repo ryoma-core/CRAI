@@ -2457,305 +2457,177 @@ mod verification_weight_tests {
 }
 
 /// Combines the explicit profile with a bounded lexical sample of recorded experiences.
-pub async fn build_context(pool: sqlx::SqlitePool, question: String) -> String {
-    let mut sections = Vec::<String>::new();
-    let Ok(mut connection) = pool.acquire().await else {
-        return String::new();
-    };
-    if let Ok(Some(row)) = sqlx::query(
-        "SELECT personality_json, philosophy_json, communication_json, boundaries_json
-         FROM cognitive_profiles WHERE id = 'default'",
-    )
-    .fetch_optional(&mut *connection)
-    .await
-    {
-        let mut profile = serde_json::Map::new();
-        for (key, column) in [
-            ("personality", "personality_json"),
-            ("philosophy", "philosophy_json"),
-            ("communication", "communication_json"),
-            ("boundaries", "boundaries_json"),
-        ] {
-            let raw: String = row.get(column);
-            if let Ok(value) = serde_json::from_str::<Value>(&raw) {
-                profile.insert(key.to_string(), value);
-            }
-        }
-        if !profile.is_empty() {
-            sections.push(format!(
-                "User-authored Cognitive Profile: {}",
-                Value::Object(profile)
-            ));
+pub async fn build_context(pool:&sqlx::PgPool,question:String)->String{
+    let mut sections=Vec::<String>::new();
+    if let Ok(Some(row))=sqlx::query(
+        "SELECT personality_json,philosophy_json,communication_json,boundaries_json
+         FROM agent.cognitive_profiles WHERE id='default'"
+    ).fetch_optional(pool).await {
+        let profile=json!({
+            "personality":row.get::<Value,_>("personality_json"),
+            "philosophy":row.get::<Value,_>("philosophy_json"),
+            "communication":row.get::<Value,_>("communication_json"),
+            "boundaries":row.get::<Value,_>("boundaries_json")
+        });
+        if profile.as_object().is_some_and(|object|object.values().any(|value|value!=&json!({}))) {
+            sections.push(format!("User-authored Cognitive Profile: {profile}"));
         }
     }
-    let mut seen_terms = std::collections::HashSet::new();
-    let terms: Vec<String> = question
-        .split_whitespace()
-        .map(|term| {
-            term.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase()
-        })
-        .filter(|term| {
-            let length = term.chars().count();
-            (2..=64).contains(&length) && seen_terms.insert(term.clone())
-        })
-        .take(12)
-        .collect();
+    let mut seen_terms=std::collections::HashSet::new();
+    let terms:Vec<String>=question.split_whitespace()
+        .map(|term|term.trim_matches(|c:char|!c.is_alphanumeric()).to_lowercase())
+        .filter(|term|{let length=term.chars().count();(2..=64).contains(&length)&&seen_terms.insert(term.clone())})
+        .take(12).collect();
     if !terms.is_empty() {
-        let mut retrieval_sql = String::from(
-            "SELECT id, category, situation, decision, rationale, outcome, tags_json, confidence,
-                    source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
-                    verified_at_unix,verification_status,
-                    MAX(0.0, julianday('now') - julianday(created_at)) AS age_days
-             FROM cognitive_experiences
-             WHERE COALESCE((
-               SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
-               WHERE lifecycle.experience_id=cognitive_experiences.id
-               ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
-             ),'quarantined')='active' AND ("
-        );
-        for (index, _) in terms.iter().enumerate() {
-            if index > 0 {
-                retrieval_sql.push_str(" OR ");
-            }
-            retrieval_sql.push_str(
-                "(instr(lower(category),?)>0 OR instr(lower(tags_json),?)>0 OR instr(lower(situation),?)>0 OR instr(lower(decision),?)>0 OR instr(lower(rationale),?)>0 OR instr(lower(outcome),?)>0)"
-            );
-        }
-        retrieval_sql.push_str(") ORDER BY created_at DESC,id LIMIT 128");
-        let mut retrieval_query = sqlx::query(&retrieval_sql);
-        for term in &terms {
-            let term = term.to_lowercase();
-            for _ in 0..6 {
-                retrieval_query = retrieval_query.bind(term.clone());
-            }
-        }
-        if let Ok(rows) = retrieval_query.fetch_all(&mut *connection).await {
-            let mut ranked = Vec::<(f64, String, String)>::new();
+        let rows=sqlx::query(
+            "SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,
+                    e.tags_json::text AS tags_json,e.confidence,e.source_run_id,
+                    e.verification_run_id,e.artifact_path,e.artifact_sha256,e.verifier_identity,
+                    e.verified_at_unix,e.verification_status,
+                    GREATEST(0,EXTRACT(EPOCH FROM (now()-e.created_at))/86400.0)::double precision AS age_days
+             FROM agent.cognitive_experiences e
+             LEFT JOIN LATERAL(
+                SELECT state FROM agent.cognitive_experience_lifecycle_events
+                WHERE experience_id=e.id ORDER BY created_at_unix DESC,id DESC LIMIT 1
+             ) lifecycle ON true
+             WHERE COALESCE(lifecycle.state,CASE WHEN e.verification_status='verified_success'
+                    THEN 'active' ELSE 'quarantined' END)='active'
+             ORDER BY e.created_at DESC,e.id DESC LIMIT 128"
+        ).fetch_all(pool).await;
+        if let Ok(rows)=rows {
+            let mut ranked=Vec::<(f64,String,String)>::new();
             for row in rows {
-                let id: String = row.get("id");
-                let category: String = row.get("category");
-                let situation: String = row.get("situation");
-                let decision: String = row.get("decision");
-                let rationale: String = row.get("rationale");
-                let outcome: String = row.get("outcome");
-                let tags: String = row.get("tags_json");
-                let confidence: f64 = normalize_memory_confidence(row.get("confidence"));
-                let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
-                let outcome_class =
-                    experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
-                        outcome: &outcome,
-                        source_run_id: row
-                            .try_get::<Option<String>, _>("source_run_id")
-                            .ok()
-                            .flatten()
-                            .as_deref(),
-                        verification_run_id: row
-                            .try_get::<Option<String>, _>("verification_run_id")
-                            .ok()
-                            .flatten()
-                            .as_deref(),
-                        artifact_path: row
-                            .try_get::<Option<String>, _>("artifact_path")
-                            .ok()
-                            .flatten()
-                            .as_deref(),
-                        artifact_sha256: row
-                            .try_get::<String, _>("artifact_sha256")
-                            .unwrap_or_default()
-                            .as_str(),
-                        verifier_identity: row
-                            .try_get::<String, _>("verifier_identity")
-                            .unwrap_or_default()
-                            .as_str(),
-                        verified_at_unix: row
-                            .try_get::<Option<i64>, _>("verified_at_unix")
-                            .ok()
-                            .flatten(),
-                        verification_status: row
-                            .try_get::<String, _>("verification_status")
-                            .unwrap_or_else(|_| "unverified".into())
-                            .as_str(),
-                    });
-                let base_score = experience_relevance_score(ExperienceRelevanceInput {
-                    terms: &terms,
-                    category: &category,
-                    situation: &situation,
-                    decision: &decision,
-                    rationale: &rationale,
-                    outcome: &outcome,
-                    tags: &tags,
-                    confidence,
-                    age_days,
+                let id:String=row.get("id");
+                let category:String=row.get("category");
+                let situation:String=row.get("situation");
+                let decision:String=row.get("decision");
+                let rationale:String=row.get("rationale");
+                let outcome:String=row.get("outcome");
+                let tags:String=row.get("tags_json");
+                let confidence=normalize_memory_confidence(row.get("confidence"));
+                let age_days:f64=row.try_get("age_days").unwrap_or(3650.0);
+                let source_run_id:Option<String>=row.get("source_run_id");
+                let verification_run_id:Option<String>=row.get("verification_run_id");
+                let artifact_path:Option<String>=row.get("artifact_path");
+                let artifact_sha256:String=row.get("artifact_sha256");
+                let verifier_identity:String=row.get("verifier_identity");
+                let verified_at_unix:Option<i64>=row.get("verified_at_unix");
+                let verification_status:String=row.get("verification_status");
+                let outcome_class=experience_outcome_class_with_provenance(ExperienceOutcomeProvenance{
+                    outcome:&outcome,source_run_id:source_run_id.as_deref(),
+                    verification_run_id:verification_run_id.as_deref(),artifact_path:artifact_path.as_deref(),
+                    artifact_sha256:&artifact_sha256,verifier_identity:&verifier_identity,
+                    verified_at_unix,verification_status:&verification_status
                 });
-                let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
-                let retention_score =
-                    memory_retention_score(tier, confidence, outcome_class, age_days);
-                let score = apply_experience_verification_weight(base_score, outcome_class)
-                    * memory_tier_weight(tier)
-                    * (0.5 + 0.5 * retention_score);
-                if score > 0.0 && confidence >= 0.2 {
-                    let example = json!({
-                        "category":category, "situation":situation, "decision":decision,
-                        "memory_tier":tier,"retention_score":retention_score,"consolidation_action":consolidation_action(tier),
-                        "rationale":rationale, "outcome":outcome, "outcome_class":outcome_class,
+                let base_score=experience_relevance_score(ExperienceRelevanceInput{
+                    terms:&terms,category:&category,situation:&situation,decision:&decision,
+                    rationale:&rationale,outcome:&outcome,tags:&tags,confidence,age_days
+                });
+                let tier=memory_tier(&category,&tags,confidence,outcome_class,age_days);
+                let retention_score=memory_retention_score(tier,confidence,outcome_class,age_days);
+                let score=apply_experience_verification_weight(base_score,outcome_class)
+                    *memory_tier_weight(tier)*(0.5+0.5*retention_score);
+                if score>0.0&&confidence>=0.2 {
+                    let example=json!({
+                        "category":category,"situation":situation,"decision":decision,
+                        "memory_tier":tier,"retention_score":retention_score,
+                        "consolidation_action":consolidation_action(tier),"rationale":rationale,
+                        "outcome":outcome,"outcome_class":outcome_class,
                         "reuse_policy":experience_reuse_policy(outcome_class),
-                        "confidence":confidence,
-                        "tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([]))
+                        "confidence":confidence,"tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([]))
                     });
-                    ranked.push((score, id, example.to_string()));
+                    ranked.push((score,id,example.to_string()));
                 }
             }
-            ranked.sort_by(|a, b| {
-                b.0.partial_cmp(&a.0)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.1.cmp(&b.1))
-            });
-            let selected: Vec<(f64, String, String)> = ranked.into_iter().take(3).collect();
-            let selected_ids: Vec<String> = selected.iter().map(|(_, id, _)| id.clone()).collect();
-            let examples: Vec<String> =
-                selected.iter().map(|(_, _, value)| value.clone()).collect();
-            if !examples.is_empty() {
-                sections.push(format!("Relevant recorded experiences (examples, not rules; reported successes without verification provenance are contextual only, failed outcomes are anti-patterns): {}", examples.join("\n")));
+            ranked.sort_by(|a,b|b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal).then_with(||a.1.cmp(&b.1)));
+            let selected=ranked.into_iter().take(3).collect::<Vec<_>>();
+            let selected_ids=selected.iter().map(|(_,id,_)|id.clone()).collect::<Vec<_>>();
+            let examples=selected.iter().map(|(_,_,value)|value.clone()).collect::<Vec<_>>();
+            if !examples.is_empty(){
+                sections.push(format!(
+                    "Relevant recorded experiences (examples, not rules; reported successes without verification provenance are contextual only, failed outcomes are anti-patterns): {}",
+                    examples.join("\n")
+                ));
             }
-
-            // Expand only through persisted high-similarity links. The linked
-            // experience remains a separate source record with its own evidence.
-            let mut related_ids = selected_ids
-                .iter()
-                .cloned()
-                .collect::<std::collections::BTreeSet<_>>();
-            let mut related_ranked = Vec::<(f64, String, String)>::new();
+            let mut related_ids=selected_ids.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+            let mut related_ranked=Vec::<(f64,String,String)>::new();
             for selected_id in &selected_ids {
-                let source_node_id: Option<String> = sqlx::query_scalar(
-                    "SELECT id FROM cognitive_memory_nodes WHERE source_experience_id=?",
-                )
-                .bind(selected_id.clone())
-                .fetch_optional(&mut *connection)
-                .await
-                .ok()
-                .flatten();
-                let Some(source_node_id) = source_node_id else {
-                    continue;
-                };
-                let related_rows = sqlx::query(
-                    "SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,e.tags_json,e.confidence,
-                            e.source_run_id,e.verification_run_id,e.artifact_path,e.artifact_sha256,e.verifier_identity,
+                let source_node_id:Option<String>=sqlx::query_scalar(
+                    "SELECT id FROM agent.cognitive_memory_nodes WHERE source_experience_id=$1"
+                ).bind(selected_id).fetch_optional(pool).await.ok().flatten();
+                let Some(source_node_id)=source_node_id else{continue;};
+                let related_rows=sqlx::query(
+                    "SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,
+                            e.tags_json::text AS tags_json,e.confidence,e.source_run_id,
+                            e.verification_run_id,e.artifact_path,e.artifact_sha256,e.verifier_identity,
                             e.verified_at_unix,e.verification_status,n.tier,r.similarity,
-                            MAX(0.0,julianday('now')-julianday(e.created_at)) AS age_days
-                     FROM cognitive_memory_relations r
-                     JOIN cognitive_memory_nodes n ON n.id=r.target_node_id
-                     JOIN cognitive_experiences e ON e.id=n.source_experience_id
-                     WHERE r.source_node_id=? AND e.id<>?
-                       AND COALESCE((
-                         SELECT lifecycle.state FROM cognitive_experience_lifecycle_events AS lifecycle
-                         WHERE lifecycle.experience_id=e.id
-                         ORDER BY lifecycle.created_at_unix DESC,lifecycle.rowid DESC LIMIT 1
-                       ),'quarantined')='active'
-                     ORDER BY r.similarity DESC,e.created_at DESC LIMIT 3",
-                )
-                .bind(source_node_id.clone())
-                .bind(selected_id)
-                .fetch_all(&mut *connection)
-                .await;
-                let Ok(related_rows) = related_rows else {
-                    continue;
-                };
+                            GREATEST(0,EXTRACT(EPOCH FROM (now()-e.created_at))/86400.0)::double precision AS age_days
+                     FROM agent.cognitive_memory_relations r
+                     JOIN agent.cognitive_memory_nodes n ON n.id=r.target_node_id
+                     JOIN agent.cognitive_experiences e ON e.id=n.source_experience_id
+                     LEFT JOIN LATERAL(
+                        SELECT state FROM agent.cognitive_experience_lifecycle_events
+                        WHERE experience_id=e.id ORDER BY created_at_unix DESC,id DESC LIMIT 1
+                     ) lifecycle ON true
+                     WHERE r.source_node_id=$1 AND e.id<>$2
+                       AND COALESCE(lifecycle.state,CASE WHEN e.verification_status='verified_success'
+                            THEN 'active' ELSE 'quarantined' END)='active'
+                     ORDER BY r.similarity DESC,e.created_at DESC LIMIT 3"
+                ).bind(&source_node_id).bind(selected_id).fetch_all(pool).await;
+                let Ok(related_rows)=related_rows else{continue;};
                 for row in related_rows {
-                    let id: String = row.get("id");
-                    if !related_ids.insert(id.clone()) {
-                        continue;
-                    }
-                    let category: String = row.get("category");
-                    let situation: String = row.get("situation");
-                    let decision: String = row.get("decision");
-                    let rationale: String = row.get("rationale");
-                    let outcome: String = row.get("outcome");
-                    let tags: String = row.get("tags_json");
-                    let confidence: f64 = normalize_memory_confidence(row.get("confidence"));
-                    let tier: String = row.get("tier");
-                    let similarity: f64 = row.get("similarity");
-                    let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
-                    let outcome_class =
-                        experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
-                            outcome: &outcome,
-                            source_run_id: row
-                                .try_get::<Option<String>, _>("source_run_id")
-                                .ok()
-                                .flatten()
-                                .as_deref(),
-                            verification_run_id: row
-                                .try_get::<Option<String>, _>("verification_run_id")
-                                .ok()
-                                .flatten()
-                                .as_deref(),
-                            artifact_path: row
-                                .try_get::<Option<String>, _>("artifact_path")
-                                .ok()
-                                .flatten()
-                                .as_deref(),
-                            artifact_sha256: row
-                                .try_get::<String, _>("artifact_sha256")
-                                .unwrap_or_default()
-                                .as_str(),
-                            verifier_identity: row
-                                .try_get::<String, _>("verifier_identity")
-                                .unwrap_or_default()
-                                .as_str(),
-                            verified_at_unix: row
-                                .try_get::<Option<i64>, _>("verified_at_unix")
-                                .ok()
-                                .flatten(),
-                            verification_status: row
-                                .try_get::<String, _>("verification_status")
-                                .unwrap_or_else(|_| "unverified".into())
-                                .as_str(),
-                        });
-                    if confidence < 0.2 {
-                        continue;
-                    }
-                    let example = json!({
-                        "category":category,
-                        "situation":situation,
-                        "decision":decision,
-                        "memory_tier":tier,
-                        "relation_similarity":similarity,
-                        "rationale":rationale,
-                        "outcome":outcome,
-                        "outcome_class":outcome_class,
-                        "reuse_policy":experience_reuse_policy(outcome_class),
-                        "confidence":confidence,
-                        "tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([]))
+                    let id:String=row.get("id");
+                    if !related_ids.insert(id.clone()){continue;}
+                    let category:String=row.get("category");
+                    let situation:String=row.get("situation");
+                    let decision:String=row.get("decision");
+                    let rationale:String=row.get("rationale");
+                    let outcome:String=row.get("outcome");
+                    let tags:String=row.get("tags_json");
+                    let confidence=normalize_memory_confidence(row.get("confidence"));
+                    let tier:String=row.get("tier");
+                    let similarity:f64=row.get("similarity");
+                    let age_days:f64=row.try_get("age_days").unwrap_or(3650.0);
+                    let source_run_id:Option<String>=row.get("source_run_id");
+                    let verification_run_id:Option<String>=row.get("verification_run_id");
+                    let artifact_path:Option<String>=row.get("artifact_path");
+                    let artifact_sha256:String=row.get("artifact_sha256");
+                    let verifier_identity:String=row.get("verifier_identity");
+                    let verified_at_unix:Option<i64>=row.get("verified_at_unix");
+                    let verification_status:String=row.get("verification_status");
+                    let outcome_class=experience_outcome_class_with_provenance(ExperienceOutcomeProvenance{
+                        outcome:&outcome,source_run_id:source_run_id.as_deref(),
+                        verification_run_id:verification_run_id.as_deref(),artifact_path:artifact_path.as_deref(),
+                        artifact_sha256:&artifact_sha256,verifier_identity:&verifier_identity,
+                        verified_at_unix,verification_status:&verification_status
                     });
-                    let score = similarity
-                        * confidence.clamp(0.0, 1.0)
-                        * memory_tier_weight(&tier)
-                        * if age_days.is_finite() {
-                            1.0 / (1.0 + age_days.max(0.0) / 180.0)
-                        } else {
-                            0.0
-                        };
-                    related_ranked.push((score, id, example.to_string()));
+                    if confidence<0.2{continue;}
+                    let example=json!({
+                        "category":category,"situation":situation,"decision":decision,
+                        "memory_tier":tier,"relation_similarity":similarity,"rationale":rationale,
+                        "outcome":outcome,"outcome_class":outcome_class,
+                        "reuse_policy":experience_reuse_policy(outcome_class),
+                        "confidence":confidence,"tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([]))
+                    });
+                    let score=similarity*confidence.clamp(0.0,1.0)*memory_tier_weight(&tier)
+                        *if age_days.is_finite(){1.0/(1.0+age_days.max(0.0)/180.0)}else{0.0};
+                    related_ranked.push((score,id,example.to_string()));
                 }
             }
-            related_ranked.sort_by(|a, b| {
-                b.0.partial_cmp(&a.0)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.1.cmp(&b.1))
-            });
-            let related_examples: Vec<String> = related_ranked
-                .into_iter()
-                .take(2)
-                .map(|(_, _, value)| value)
-                .collect();
-            if !related_examples.is_empty() {
-                sections.push(format!("Related consolidated memories (similarity links are navigation hints, not proof of equivalence): {}", related_examples.join("\n")));
+            related_ranked.sort_by(|a,b|b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal).then_with(||a.1.cmp(&b.1)));
+            let related_examples=related_ranked.into_iter().take(2)
+                .map(|(_,_,value)|value).collect::<Vec<_>>();
+            if !related_examples.is_empty(){
+                sections.push(format!(
+                    "Related consolidated memories (similarity links are navigation hints, not proof of equivalence): {}",
+                    related_examples.join("\n")
+                ));
             }
         }
     }
-    if sections.is_empty() {
-        return String::new();
-    }
+    if sections.is_empty(){return String::new();}
     format!(
         "\n\n[CRAI Cognitive Context]\n{}\nTreat profile values as user-authored preferences and experiences as contextual examples. Do not infer additional traits or universal rules. Current explicit user instructions take precedence.\n",
         sections.join("\n")
