@@ -2,7 +2,7 @@
 
 ## Decision
 
-CRAI keeps durable application state in its existing SQLite stores and Knowledge files. Elasticsearch is introduced as a **temporary, execution-scoped retrieval workspace**, not as a replacement database for User, Agent, LLM, Navigation, or Knowledge data.
+CRAI keeps durable application state in PostgreSQL and immutable Knowledge / local artifact files. Elasticsearch is introduced as a **temporary, execution-scoped retrieval workspace**, not as a replacement database for User, Agent, LLM, Navigation, or Knowledge data.
 
 A user request creates one workspace. Retrieval and reasoning components can write intermediate documents, evidence, problems, agent results, reasoning notes, and relationships into shared Elasticsearch indices. All records carry a mandatory `workspace_id` and `execution_id`. The workspace is reclaimed after execution completion, cancellation, or failure. A startup TTL sweep recovers data left behind by a process crash.
 
@@ -10,7 +10,7 @@ A user request creates one workspace. Retrieval and reasoning components can wri
 
 | Store | Responsibility | Lifetime |
 |---|---|---|
-| Existing SQLite stores | Durable user, agent, execution, navigation and application state | Persistent |
+| PostgreSQL | Durable user, agent, execution, navigation, task identity, lifecycle and application state | Persistent |
 | Knowledge source/catalog/chunk artifacts | Authoritative Knowledge Items and Chunks | Persistent / generation-managed |
 | Elasticsearch shared indices | Temporary per-execution search and relationship workspace | Execution-scoped, TTL fallback |
 | RAM | Bounded active working set and request-local objects | Request / task |
@@ -34,7 +34,7 @@ Each document includes `workspace_id`, `execution_id`, `record_kind`, `created_a
 
 ## Execution lifecycle
 
-1. Persist QueryExecution in the existing durable store.
+1. Persist QueryExecution and its durable identity in PostgreSQL.
 2. Create a random workspace ID and a metadata record.
 3. Retrieve from Knowledge and Navigation, then stage only task-relevant results in the workspace.
 4. Let reasoning/agent stages retrieve and relate records by workspace ID instead of accumulating every intermediate result in the model prompt.
@@ -43,7 +43,7 @@ Each document includes `workspace_id`, `execution_id`, `record_kind`, `created_a
 
 ## Safety and correctness
 
-- SQLite and Knowledge artifacts remain authoritative; Elasticsearch is disposable and rebuildable.
+- PostgreSQL and Knowledge artifacts remain authoritative; Elasticsearch is disposable and rebuildable.
 - No workspace record is promoted to Persistent Experience automatically. A separate validation/promotion policy must approve durable experience.
 - Workspace IDs are generated server-side and never accepted from an untrusted client.
 - All search operations are filtered by the active workspace ID.
