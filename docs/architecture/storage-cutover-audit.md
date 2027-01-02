@@ -106,20 +106,25 @@ The SQLite transaction helpers remain for legacy writer compatibility and are no
 
 ### 9. Asset Project and Job read paths are PostgreSQL-only
 
-Asset Project and Job read workflows now fail closed instead of selecting SQLite:
+Asset Project, Agent enrollment, command-registration, and conversation workflows have additional PostgreSQL-only coverage:
 
-- Asset Project listing joins PostgreSQL Asset Projects, game-project directory labels, and Agent status.
-- Asset Job listing reads jobs, artifact metadata, and promotion metadata from PostgreSQL. The permission check is also performed against the PostgreSQL-backed project target before returning the list.
+- Asset Project create, list, and target-project update use PostgreSQL. Project creation and target relinking/unlinking enqueue Asset Outbox events in the same transaction.
+- Pairing-code creation and Agent enrollment use PostgreSQL. Enrollment locks and consumes the pairing code, creates the Agent record, and enqueues the enrollment event in one transaction.
+- Directory and Game Project directory-registration commands use PostgreSQL and enqueue command-created events atomically.
+- Asset Job listing reads jobs, artifact metadata, and promotion metadata from PostgreSQL, after a PostgreSQL-backed project permission check.
 - Asset conversation listing and artifact download metadata lookup use PostgreSQL. Artifact bytes continue to be read from Local Storage using the stored path, preserving the storage architecture.
 - Asset conversation message creation writes the message and its Asset Outbox event in the same PostgreSQL transaction, after checking the target project permission and optional job ownership.
 
 Implementation commits:
 - `6334d19a2fd6609c848303026dab3bfe18873b70` (Asset Project listing)
+- `966cf5437a04288c08d6b6cd90ce358be4bf9a4c` (Asset Project create/update and pairing-code creation made PostgreSQL-only)
+- `c4081c36c68944e6494254efdc6a11309b27c31e` (Agent enrollment made PostgreSQL-only with transactional Outbox)
+- `4e89b86b942ad6992b6a0359f90649b33f246c8d` (directory-registration commands made PostgreSQL-only)
 - `6915f46248ffe0eac65f6042de367b574cc6e8cd` (Asset Job, artifact, and promotion listing)
 - `9450bcdd1d24e5d3a0416bd239d3da013f81858e` (Asset conversation and artifact reads)
 - `d71a093e0187d9442aa34d497f3ee158de4300be` (Asset conversation message write + Outbox)
 
-These are bounded read/write slices only. Other Asset mutations, agent enrollment/heartbeat, command dispatch, artifact upload, job execution/lease, promotion, cancellation, and recovery still require their own PostgreSQL cutover and transaction/outbox review. Build, tests, and CI are not yet verified.
+These are bounded workflow slices only. Agent authentication/heartbeat, command claim/completion, artifact upload, job execution/lease, promotion, cancellation, and recovery still require their own PostgreSQL cutover and transaction/outbox review. Build, tests, and CI are not yet verified.
 
 ## Required migration sequence
 
