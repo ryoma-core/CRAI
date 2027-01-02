@@ -2078,105 +2078,159 @@ pub async fn search(
     if request.project_id.is_some()
         && (search_assets || search_asset_artifacts || search_asset_research)
     {
-        if search_assets {
-            let rows = sqlx::query(
-                "SELECT j.id,j.asset_project_id,j.job_type,j.title,j.brief,j.status,j.result_json,
-                        p.target_project_id
-                 FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
-                 WHERE (lower(j.title) LIKE ? OR lower(j.brief) LIKE ? OR lower(COALESCE(j.result_json,'')) LIKE ?)
-                   AND (? IS NULL OR p.target_project_id=?)
-                 ORDER BY j.updated_at_unix DESC LIMIT ?",
-            )
-            .bind(&pattern)
-            .bind(&pattern)
-            .bind(&pattern)
-            .bind(request.project_id.as_deref())
-            .bind(request.project_id.as_deref())
-            .bind(limit as i64)
-            .fetch_all(&state.agent_db)
-            .await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            searched.push("asset".into());
-            for row in rows {
-                let brief: String = row.try_get("brief").unwrap_or_default();
-                let result: Option<String> = row.try_get("result_json").unwrap_or(None);
-                let snippet = if brief.to_lowercase().contains(&query.to_lowercase()) {
-                    brief
-                } else {
-                    result.unwrap_or_default()
-                };
-                hits.push(json!({
-                    "source_kind":"asset_job",
-                    "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
-                    "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
-                    "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
-                    "job_type":row.try_get::<String,_>("job_type").unwrap_or_default(),
-                    "title":row.try_get::<String,_>("title").unwrap_or_default(),
-                    "status":row.try_get::<String,_>("status").unwrap_or_default(),
-                    "snippet":snippet.chars().take(1200).collect::<String>()
-                }));
+        if postgres_navigation_enabled() {
+            let pool = &state.postgres.as_ref().ok_or_else(||error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is unavailable",
+            ))?.agent;
+            if search_assets {
+                let rows = sqlx::query(
+                    "SELECT j.id,j.asset_project_id,j.job_type,j.title,j.brief,j.status,j.result_json,
+                            p.target_project_id
+                     FROM agent.asset_jobs j JOIN agent.asset_projects p ON p.id=j.asset_project_id
+                     WHERE (lower(j.title) LIKE $1 OR lower(j.brief) LIKE $1 OR lower(COALESCE(j.result_json::text,'')) LIKE $1)
+                       AND ($2::TEXT IS NULL OR p.target_project_id=$2)
+                     ORDER BY j.updated_at_unix DESC LIMIT $3",
+                ).bind(&pattern).bind(request.project_id.as_deref()).bind(limit as i64)
+                 .fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                searched.push("asset".into());
+                for row in rows {
+                    let brief:String=row.try_get("brief").unwrap_or_default();
+                    let result:Option<Value>=row.try_get("result_json").unwrap_or(None);
+                    let result_text=result.map(|value|value.to_string()).unwrap_or_default();
+                    let snippet=if brief.to_lowercase().contains(&query.to_lowercase()){brief}else{result_text};
+                    hits.push(json!({
+                        "source_kind":"asset_job",
+                        "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
+                        "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
+                        "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
+                        "job_type":row.try_get::<String,_>("job_type").unwrap_or_default(),
+                        "title":row.try_get::<String,_>("title").unwrap_or_default(),
+                        "status":row.try_get::<String,_>("status").unwrap_or_default(),
+                        "snippet":snippet.chars().take(1200).collect::<String>()
+                    }));
+                }
             }
-        }
-
-        // Research jobs are a separate adapter collection. Search them even when
-        // the project has no matching Asset Job rows.
-        if search_asset_artifacts {
-            let artifact_rows = sqlx::query(
-                "SELECT a.id,a.asset_project_id,a.job_id,a.filename,a.content_type,a.size_bytes,
-                        p.target_project_id
-                 FROM asset_artifacts a JOIN asset_projects p ON p.id=a.asset_project_id
-                 WHERE (lower(a.filename) LIKE ? OR lower(a.content_type) LIKE ?)
-                   AND (? IS NULL OR p.target_project_id=?)
-                 ORDER BY a.created_at_unix DESC LIMIT ?",
-            )
-            .bind(&pattern)
-            .bind(&pattern)
-            .bind(request.project_id.as_deref())
-            .bind(request.project_id.as_deref())
-            .bind(limit as i64)
-            .fetch_all(&state.agent_db)
-            .await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            for row in artifact_rows {
-                hits.push(json!({
-                    "source_kind":"asset_artifact",
-                    "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
-                    "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
-                    "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
-                    "job_id":row.try_get::<String,_>("job_id").unwrap_or_default(),
-                    "title":row.try_get::<String,_>("filename").unwrap_or_default(),
-                    "content_type":row.try_get::<String,_>("content_type").unwrap_or_default(),
-                    "size_bytes":row.try_get::<i64,_>("size_bytes").unwrap_or_default()
-                }));
+            if search_asset_artifacts {
+                let rows=sqlx::query(
+                    "SELECT a.id,a.asset_project_id,a.job_id,a.filename,a.content_type,a.size_bytes,p.target_project_id
+                     FROM agent.asset_artifacts a JOIN agent.asset_projects p ON p.id=a.asset_project_id
+                     WHERE (lower(a.filename) LIKE $1 OR lower(a.content_type) LIKE $1)
+                       AND ($2::TEXT IS NULL OR p.target_project_id=$2)
+                     ORDER BY a.created_at_unix DESC LIMIT $3",
+                ).bind(&pattern).bind(request.project_id.as_deref()).bind(limit as i64)
+                 .fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                for row in rows {
+                    hits.push(json!({
+                        "source_kind":"asset_artifact",
+                        "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
+                        "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
+                        "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
+                        "job_id":row.try_get::<String,_>("job_id").unwrap_or_default(),
+                        "title":row.try_get::<String,_>("filename").unwrap_or_default(),
+                        "content_type":row.try_get::<String,_>("content_type").unwrap_or_default(),
+                        "size_bytes":row.try_get::<i64,_>("size_bytes").unwrap_or_default()
+                    }));
+                }
             }
-        }
-
-        if search_asset_research {
-            let research_rows = sqlx::query(
-                "SELECT r.id,r.asset_project_id,r.query,r.status,r.error,r.created_at_unix,p.target_project_id
-                 FROM asset_research_jobs r JOIN asset_projects p ON p.id=r.asset_project_id
-                 WHERE lower(r.query) LIKE ? AND (? IS NULL OR p.target_project_id=?)
-                 ORDER BY r.created_at_unix DESC LIMIT ?",
-            )
-            .bind(&pattern)
-            .bind(request.project_id.as_deref())
-            .bind(request.project_id.as_deref())
-            .bind(limit as i64)
-            .fetch_all(&state.agent_db)
-            .await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            searched.push("asset_research".into());
-            for row in research_rows {
-                hits.push(json!({
-                    "source_kind":"asset_research_job",
-                    "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
-                    "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
-                    "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
-                    "query":row.try_get::<String,_>("query").unwrap_or_default(),
-                    "status":row.try_get::<String,_>("status").unwrap_or_default(),
-                    "error":row.try_get::<Option<String>,_>("error").unwrap_or(None),
-                    "created_at_unix":row.try_get::<i64,_>("created_at_unix").unwrap_or_default()
-                }));
+            if search_asset_research {
+                let rows=sqlx::query(
+                    "SELECT r.id,r.asset_project_id,r.query,r.status,r.error,r.created_at_unix,p.target_project_id
+                     FROM agent.asset_research_jobs r JOIN agent.asset_projects p ON p.id=r.asset_project_id
+                     WHERE lower(r.query) LIKE $1 AND ($2::TEXT IS NULL OR p.target_project_id=$2)
+                     ORDER BY r.created_at_unix DESC LIMIT $3",
+                ).bind(&pattern).bind(request.project_id.as_deref()).bind(limit as i64)
+                 .fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                searched.push("asset_research".into());
+                for row in rows {
+                    hits.push(json!({
+                        "source_kind":"asset_research_job",
+                        "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
+                        "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
+                        "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
+                        "query":row.try_get::<String,_>("query").unwrap_or_default(),
+                        "status":row.try_get::<String,_>("status").unwrap_or_default(),
+                        "error":row.try_get::<Option<String>,_>("error").unwrap_or(None),
+                        "created_at_unix":row.try_get::<i64,_>("created_at_unix").unwrap_or_default()
+                    }));
+                }
+            }
+        } else {
+            if search_assets {
+                let rows = sqlx::query(
+                    "SELECT j.id,j.asset_project_id,j.job_type,j.title,j.brief,j.status,j.result_json,
+                            p.target_project_id
+                     FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id
+                     WHERE (lower(j.title) LIKE ? OR lower(j.brief) LIKE ? OR lower(COALESCE(j.result_json,'')) LIKE ?)
+                       AND (? IS NULL OR p.target_project_id=?)
+                     ORDER BY j.updated_at_unix DESC LIMIT ?",
+                )
+                .bind(&pattern).bind(&pattern).bind(&pattern)
+                .bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+                .bind(limit as i64).fetch_all(&state.agent_db).await
+                .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                searched.push("asset".into());
+                for row in rows {
+                    let brief:String=row.try_get("brief").unwrap_or_default();
+                    let result:Option<String>=row.try_get("result_json").unwrap_or(None);
+                    let snippet=if brief.to_lowercase().contains(&query.to_lowercase()){brief}else{result.unwrap_or_default()};
+                    hits.push(json!({
+                        "source_kind":"asset_job",
+                        "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
+                        "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
+                        "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
+                        "job_type":row.try_get::<String,_>("job_type").unwrap_or_default(),
+                        "title":row.try_get::<String,_>("title").unwrap_or_default(),
+                        "status":row.try_get::<String,_>("status").unwrap_or_default(),
+                        "snippet":snippet.chars().take(1200).collect::<String>()
+                    }));
+                }
+            }
+            if search_asset_artifacts {
+                let rows=sqlx::query(
+                    "SELECT a.id,a.asset_project_id,a.job_id,a.filename,a.content_type,a.size_bytes,p.target_project_id
+                     FROM asset_artifacts a JOIN asset_projects p ON p.id=a.asset_project_id
+                     WHERE (lower(a.filename) LIKE ? OR lower(a.content_type) LIKE ?)
+                       AND (? IS NULL OR p.target_project_id=?)
+                     ORDER BY a.created_at_unix DESC LIMIT ?",
+                ).bind(&pattern).bind(&pattern).bind(request.project_id.as_deref())
+                 .bind(request.project_id.as_deref()).bind(limit as i64).fetch_all(&state.agent_db).await
+                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                for row in rows {
+                    hits.push(json!({
+                        "source_kind":"asset_artifact",
+                        "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
+                        "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
+                        "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
+                        "job_id":row.try_get::<String,_>("job_id").unwrap_or_default(),
+                        "title":row.try_get::<String,_>("filename").unwrap_or_default(),
+                        "content_type":row.try_get::<String,_>("content_type").unwrap_or_default(),
+                        "size_bytes":row.try_get::<i64,_>("size_bytes").unwrap_or_default()
+                    }));
+                }
+            }
+            if search_asset_research {
+                let rows=sqlx::query(
+                    "SELECT r.id,r.asset_project_id,r.query,r.status,r.error,r.created_at_unix,p.target_project_id
+                     FROM asset_research_jobs r JOIN asset_projects p ON p.id=r.asset_project_id
+                     WHERE lower(r.query) LIKE ? AND (? IS NULL OR p.target_project_id=?)
+                     ORDER BY r.created_at_unix DESC LIMIT ?",
+                ).bind(&pattern).bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
+                 .bind(limit as i64).fetch_all(&state.agent_db).await
+                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                searched.push("asset_research".into());
+                for row in rows {
+                    hits.push(json!({
+                        "source_kind":"asset_research_job",
+                        "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
+                        "namespace":row.try_get::<String,_>("asset_project_id").unwrap_or_default(),
+                        "project_id":row.try_get::<Option<String>,_>("target_project_id").unwrap_or(None),
+                        "query":row.try_get::<String,_>("query").unwrap_or_default(),
+                        "status":row.try_get::<String,_>("status").unwrap_or_default(),
+                        "error":row.try_get::<Option<String>,_>("error").unwrap_or(None),
+                        "created_at_unix":row.try_get::<i64,_>("created_at_unix").unwrap_or_default()
+                    }));
+                }
             }
         }
     }
