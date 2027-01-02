@@ -293,20 +293,19 @@ pub async fn consolidate_memories(
     State(state): State<Arc<AppState>>,
     Json(request): Json<MemoryConsolidationRequest>,
 ) -> ApiResult {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Cognitive Memory operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
-    }
-    let limit = request.limit.unwrap_or(256).clamp(1, 500);
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let limit=request.limit.unwrap_or(256).clamp(1,500);
     validate_consolidation_cursor(
         request.after_created_at.as_deref(),
         request.after_id.as_deref(),
     )
     .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
-    let command = MemoryConsolidationCommand {
-        limit,
-        after_created_at: request.after_created_at,
-        after_id: request.after_id,
-    };
+    let command=MemoryConsolidationCommand{limit,after_created_at:request.after_created_at,after_id:request.after_id};
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
+        let value=consolidate_memories_postgres(pool,&command).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(value));
+    }
     let task_id = Uuid::new_v4().to_string();
     let created_at_unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -359,6 +358,81 @@ pub struct MemoryConsolidationCommand {
     pub limit: usize,
     pub after_created_at: Option<String>,
     pub after_id: Option<String>,
+}
+
+pub async fn consolidate_memories_postgres(
+    pool:&sqlx::PgPool,
+    command:&MemoryConsolidationCommand
+)->Result<Value,String>{
+    let limit=command.limit.clamp(1,500);
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let rows=sqlx::query("SELECT experience.id,experience.created_at::text AS created_at,experience.category,experience.situation,experience.decision,experience.rationale,experience.outcome,experience.tags_json,experience.confidence,experience.source_run_id,experience.verification_run_id,experience.artifact_path,experience.artifact_sha256,experience.verifier_identity,experience.verified_at_unix,experience.verification_status,COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) AS lifecycle_state,GREATEST(0,EXTRACT(EPOCH FROM (now()-experience.created_at))/86400.0) AS age_days FROM agent.cognitive_experiences experience LEFT JOIN LATERAL(SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') AND ($1::timestamptz IS NULL OR experience.created_at<$1::timestamptz OR (experience.created_at=$1::timestamptz AND experience.id<$2)) ORDER BY experience.created_at DESC,experience.id DESC LIMIT $3")
+        .bind(command.after_created_at.as_deref()).bind(command.after_id.as_deref()).bind((limit+1) as i64)
+        .fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+    let has_more=rows.len()>limit;
+    let next_cursor=rows.get(limit.saturating_sub(1)).map(|r|json!({"after_created_at":r.get::<String,_>("created_at"),"after_id":r.get::<String,_>("id")}));
+    let rows=rows.into_iter().take(limit).collect::<Vec<_>>();
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let mut counts=std::collections::BTreeMap::<String,usize>::new();
+    let mut processed_ids=Vec::with_capacity(rows.len());
+    for row in rows{
+        let id:String=row.get("id");let category:String=row.get("category");
+        let situation:String=row.get("situation");let decision:String=row.get("decision");
+        let rationale:String=row.get("rationale");let outcome:String=row.get("outcome");
+        let tags:Value=row.get("tags_json");let confidence=normalize_memory_confidence(row.get("confidence"));
+        let source_run_id:Option<String>=row.get("source_run_id");let verification_run_id:Option<String>=row.get("verification_run_id");
+        let artifact_path:Option<String>=row.get("artifact_path");let artifact_sha256:String=row.get("artifact_sha256");
+        let verifier_identity:String=row.get("verifier_identity");let verified_at_unix:Option<i64>=row.get("verified_at_unix");
+        let verification_status:String=row.get("verification_status");let lifecycle_state:String=row.get("lifecycle_state");
+        let age_days:f64=row.get("age_days");
+        let outcome_class=experience_outcome_class_with_provenance(ExperienceOutcomeProvenance{
+            outcome:&outcome,source_run_id:source_run_id.as_deref(),verification_run_id:verification_run_id.as_deref(),
+            artifact_path:artifact_path.as_deref(),artifact_sha256:&artifact_sha256,verifier_identity:&verifier_identity,
+            verified_at_unix,verification_status:&verification_status
+        });
+        let tier=memory_tier_for_lifecycle(&lifecycle_state,&category,&tags.to_string(),confidence,outcome_class,age_days);
+        let retention_score=memory_retention_score(tier,confidence,outcome_class,age_days);
+        let root_id=format!("tier-root:{tier}");
+        sqlx::query("INSERT INTO agent.cognitive_memory_nodes(id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix) VALUES($1,'tier_root',NULL,NULL,$2,'',0.5,'unknown','{}'::jsonb,$3,$3) ON CONFLICT(id) DO NOTHING")
+            .bind(&root_id).bind(tier).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        let category_key=memory_category_key(&category);let category_node_id=format!("category:{tier}:{category_key}");
+        let category_content=json!({"kind":"category_cluster","category":category,"tier":tier,"consolidation":"deterministic_category_partition"});
+        sqlx::query("INSERT INTO agent.cognitive_memory_nodes(id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix) VALUES($1,'tier_root',$2,NULL,$3,$4,0.5,'aggregate',$5,$6,$6) ON CONFLICT(id) DO UPDATE SET tier=EXCLUDED.tier,category=EXCLUDED.category,content_json=EXCLUDED.content_json,updated_at_unix=EXCLUDED.updated_at_unix")
+            .bind(&category_node_id).bind(&root_id).bind(tier).bind(&category).bind(&category_content).bind(now)
+            .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        let representation=match tier{
+            "procedural"=>json!({"kind":"procedure","preconditions":situation,"steps":decision,"rationale":rationale,"verification":outcome}),
+            "semantic"=>json!({"kind":"semantic_fact","concept":category,"statement":decision,"context":situation,"supporting_rationale":rationale}),
+            _=>json!({"kind":"episode","situation":situation,"decision":decision,"rationale":rationale,"outcome":outcome})
+        };
+        let content=json!({"representation":representation,"tags":tags,"lifecycle_state":lifecycle_state,
+            "reuse_policy":if lifecycle_state=="archived"{"archived_reference_only"}else{experience_reuse_policy(outcome_class)},
+            "consolidation_action":consolidation_action(tier),
+            "retention":{"score":retention_score,"age_days":age_days.max(0.0),"algorithm":"confidence_evidence_weighted_exponential_decay_v1",
+            "note":"Prioritization metadata only; it does not alter verification provenance or memory tier"}});
+        sqlx::query("INSERT INTO agent.cognitive_memory_nodes(id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix) VALUES($1,'experience',$2,$3,$4,$5,$6,$7,$8,$9,$9) ON CONFLICT(source_experience_id) DO UPDATE SET parent_id=EXCLUDED.parent_id,tier=EXCLUDED.tier,category=EXCLUDED.category,confidence=EXCLUDED.confidence,outcome_class=EXCLUDED.outcome_class,content_json=EXCLUDED.content_json,updated_at_unix=EXCLUDED.updated_at_unix")
+            .bind(Uuid::new_v4().to_string()).bind(&category_node_id).bind(&id).bind(tier).bind(&category).bind(confidence.clamp(0.0,1.0)).bind(outcome_class).bind(&content).bind(now)
+            .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        processed_ids.push(id);*counts.entry(tier.to_string()).or_default()+=1;
+    }
+    for category_node_id in sqlx::query_scalar::<_,String>("SELECT id FROM agent.cognitive_memory_nodes WHERE node_kind='tier_root' AND parent_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes memory JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL(SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE memory.parent_id=agent.cognitive_memory_nodes.id AND memory.node_kind='experience' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived'))").fetch_all(&mut *tx).await.map_err(|e|e.to_string())?{
+        sqlx::query("DELETE FROM agent.cognitive_memory_nodes WHERE id=$1").bind(category_node_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    }
+    let tiers_removed=sqlx::query("DELETE FROM agent.cognitive_memory_nodes root WHERE root.node_kind='tier_root' AND root.parent_id IS NULL AND NOT EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes category WHERE category.parent_id=root.id)")
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?.rows_affected();
+    let mut pruned_memories=0i64;
+    if !processed_ids.is_empty(){
+        let deleted=sqlx::query("DELETE FROM agent.cognitive_memory_nodes memory WHERE memory.node_kind='experience' AND memory.source_experience_id=ANY($1::text[]) AND NOT EXISTS(SELECT 1 FROM agent.cognitive_experiences experience LEFT JOIN LATERAL(SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE experience.id=memory.source_experience_id AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived'))")
+            .bind(&processed_ids).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        pruned_memories=deleted.rows_affected() as i64;
+    }
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(json!({"consolidated":counts.values().sum::<usize>(),"similarity_pairs_created":0,
+        "pruned_projection":{"memories":pruned_memories,"categories":0,"tiers":tiers_removed},
+        "similarity_policy":"Similarity edge generation remains a separate PostgreSQL projection worker; no semantic embedding merge is performed.",
+        "tiers":counts,"limit":limit,"has_more":has_more,"next_cursor":if has_more{next_cursor}else{None},
+        "cursor_order":"created_at DESC,id DESC","storage":"postgresql",
+        "promotion_policy":"semantic/procedural tiers require verified-success provenance; other experiences remain episodic or working memory"}))
 }
 
 pub async fn consolidate_memories_in_transaction(
