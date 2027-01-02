@@ -4334,6 +4334,17 @@ fn valid_evidence_outbox_payload(event_type: &str, payload: &Value) -> bool {
                     == Some(if event_type.ends_with(".answered") { "answered" } else { "failed" })
                 && payload.get("owner_fencing_token").and_then(Value::as_i64).is_some_and(|value| value > 0)
         }
+        "evidence.retrieval_run.metadata_updated" => {
+            outbox_non_empty_string(payload, "retrieval_run_id")
+                && outbox_non_empty_string(payload, "query_execution_id")
+                && payload.get("metadata_revision").and_then(Value::as_str) == Some("follow_up_v1")
+        }
+        "evidence.query_execution.message_linked" => {
+            outbox_non_empty_string(payload, "query_execution_id")
+                && outbox_non_empty_string(payload, "retrieval_run_id")
+                && outbox_non_empty_string(payload, "message_id")
+                && payload.get("status").and_then(Value::as_str) == Some("linked")
+        }
         _ => false,
     }
 }
@@ -12568,17 +12579,22 @@ async fn chat(
             });
             if let Some(run_id) = retrieval_run_id.as_deref() {
                 let query_id = query_execution_id.clone().unwrap_or_default();
-                let update_result: Result<(), String> = {
-                    match state.postgres.as_ref() {
-                        Some(pools) => sqlx::query(
-                            "UPDATE evidence.retrieval_runs SET metadata_json=$1 WHERE id=$2 AND query_execution_id=$3"
-                        ).bind(metadata.clone()).bind(run_id).bind(&query_id).execute(&pools.evidence).await
-                         .map(|result| {
-                             if result.rows_affected() == 1 { () }
-                             else { eprintln!("RetrievalRun follow-up metadata update skipped: row not found or ownership mismatch"); }
-                         }).map_err(|error| error.to_string()),
-                        None => Err("PostgreSQL Evidence pool is unavailable".to_owned()),
-                    }
+                let update_result: Result<(), String> = match state.postgres.as_ref() {
+                    Some(pools) => crate::postgres::pg_update_retrieval_run_metadata(
+                        &pools.evidence,
+                        run_id,
+                        &query_id,
+                        metadata,
+                    )
+                    .await
+                    .and_then(|updated| {
+                        if updated {
+                            Ok(())
+                        } else {
+                            Err("RetrievalRun follow-up metadata update found no matching row".to_owned())
+                        }
+                    }),
+                    None => Err("PostgreSQL Evidence pool is unavailable".to_owned()),
                 };
                 if let Err(error) = update_result {
                     eprintln!("RetrievalRun follow-up metadata update failed: {error}");
