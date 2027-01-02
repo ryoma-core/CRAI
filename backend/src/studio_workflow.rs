@@ -2075,6 +2075,7 @@ async fn claim_ready_tasks_impl(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
     let resource_parallelism = requested.min(GLOBAL_MAX_PARALLEL_AGENT_TASKS);
+    let resource_decision = "postgres_global_single_flight";
     let claim_result = claim_ready_tasks_postgres(
         agent_pool,
         &project_id,
