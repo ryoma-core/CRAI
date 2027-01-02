@@ -6113,8 +6113,171 @@ pub async fn verify_user_and_evidence_identity_parity(
             return Err(format!("POSTGRES_PARITY_FAILED: {}", report.join("; ")));
         }
     }
+    let parent_report = verify_evidence_parent_content_parity(sqlite, evidence_pool).await?;
+    report.extend(parent_report);
     let child_report = verify_evidence_child_content_parity(sqlite, evidence_pool).await?;
     report.extend(child_report);
+    Ok(report)
+}
+
+/// Verify the complete parent Evidence payloads before an operator-controlled cutover.
+/// SQLite timestamps are normalized to Unix seconds and JSON columns are parsed
+/// into JSON values so PostgreSQL JSONB formatting does not affect parity.
+async fn verify_evidence_parent_content_parity(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+) -> Result<Vec<String>, String> {
+    use sqlx::Row;
+    use std::collections::HashMap;
+
+    let mut report = Vec::with_capacity(2);
+    let mut offset = 0_i64;
+    let mut verified = 0_i64;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id, json_object(
+                'parent_execution_id', parent_execution_id,
+                'schema_version', schema_version,
+                'query_text', query_text,
+                'normalized_query', normalized_query,
+                'planner_version', planner_version,
+                'normalizer_version', normalizer_version,
+                'decomposed', json(CASE WHEN decomposed != 0 THEN 'true' ELSE 'false' END),
+                'planned_queries_json', json(planned_queries_json),
+                'project_id', project_id,
+                'status', status,
+                'outcome_json', CASE WHEN outcome_json IS NULL THEN NULL ELSE json(outcome_json) END,
+                'message_id', message_id,
+                'created_epoch', CAST(strftime('%s', created_at) AS INTEGER),
+                'completed_epoch', CASE WHEN completed_at IS NULL THEN NULL ELSE CAST(strftime('%s', completed_at) AS INTEGER) END,
+                'retrieval_started_epoch', CASE WHEN retrieval_started_at IS NULL THEN NULL ELSE CAST(strftime('%s', retrieval_started_at) AS INTEGER) END,
+                'retrieval_completed_epoch', CASE WHEN retrieval_completed_at IS NULL THEN NULL ELSE CAST(strftime('%s', retrieval_completed_at) AS INTEGER) END,
+                'generation_started_epoch', CASE WHEN generation_started_at IS NULL THEN NULL ELSE CAST(strftime('%s', generation_started_at) AS INTEGER) END,
+                'generation_completed_epoch', CASE WHEN generation_completed_at IS NULL THEN NULL ELSE CAST(strftime('%s', generation_completed_at) AS INTEGER) END,
+                'review_completed_epoch', CASE WHEN review_completed_at IS NULL THEN NULL ELSE CAST(strftime('%s', review_completed_at) AS INTEGER) END,
+                'backend_instance_id', backend_instance_id,
+                'owner_instance_id', owner_instance_id,
+                'owner_fencing_token', owner_fencing_token,
+                'lease_expires_epoch', CASE WHEN lease_expires_at IS NULL THEN NULL ELSE CAST(strftime('%s', lease_expires_at) AS INTEGER) END
+             ) AS payload
+             FROM query_executions ORDER BY id LIMIT 500 OFFSET ?",
+        ).bind(offset).fetch_all(sqlite).await.map_err(|e| format!("query_executions source page: {e}"))?;
+        if rows.is_empty() { break; }
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut source = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let payload: String = row.try_get("payload").map_err(|e| e.to_string())?;
+            let value: serde_json::Value = serde_json::from_str(&payload)
+                .map_err(|e| format!("query_executions SQLite JSON id={id}: {e}"))?;
+            ids.push(id.clone());
+            source.insert(id, value);
+        }
+        let rows = sqlx::query(
+            "SELECT id, jsonb_build_object(
+                'parent_execution_id', parent_execution_id,
+                'schema_version', schema_version,
+                'query_text', query_text,
+                'normalized_query', normalized_query,
+                'planner_version', planner_version,
+                'normalizer_version', normalizer_version,
+                'decomposed', decomposed,
+                'planned_queries_json', planned_queries_json,
+                'project_id', project_id,
+                'status', status,
+                'outcome_json', outcome_json,
+                'message_id', message_id,
+                'created_epoch', EXTRACT(EPOCH FROM created_at)::BIGINT,
+                'completed_epoch', CASE WHEN completed_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM completed_at)::BIGINT END,
+                'retrieval_started_epoch', CASE WHEN retrieval_started_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM retrieval_started_at)::BIGINT END,
+                'retrieval_completed_epoch', CASE WHEN retrieval_completed_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM retrieval_completed_at)::BIGINT END,
+                'generation_started_epoch', CASE WHEN generation_started_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM generation_started_at)::BIGINT END,
+                'generation_completed_epoch', CASE WHEN generation_completed_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM generation_completed_at)::BIGINT END,
+                'review_completed_epoch', CASE WHEN review_completed_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM review_completed_at)::BIGINT END,
+                'backend_instance_id', backend_instance_id,
+                'owner_instance_id', owner_instance_id,
+                'owner_fencing_token', owner_fencing_token,
+                'lease_expires_epoch', CASE WHEN lease_expires_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM lease_expires_at)::BIGINT END
+             ) AS payload
+             FROM evidence.query_executions WHERE id = ANY($1)",
+        ).bind(&ids).fetch_all(postgres).await.map_err(|e| format!("query_executions target page: {e}"))?;
+        let mut target = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let value: serde_json::Value = row.try_get("payload").map_err(|e| format!("query_executions PostgreSQL JSON id={id}: {e}"))?;
+            target.insert(id, value);
+        }
+        for (id, expected) in source {
+            let actual = target.remove(&id).ok_or_else(|| format!("POSTGRES_CONTENT_PARITY_FAILED: query_executions missing id={id}"))?;
+            if actual != expected {
+                return Err(format!("POSTGRES_CONTENT_PARITY_FAILED: query_executions content mismatch id={id}"));
+            }
+            verified += 1;
+        }
+        offset += 500;
+    }
+    report.push(format!("evidence.query_executions: content_verified={verified}"));
+
+    offset = 0;
+    verified = 0;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id, json_object(
+                'parent_execution_id', parent_execution_id,
+                'query_execution_id', query_execution_id,
+                'schema_version', schema_version,
+                'generation_id', generation_id,
+                'strategy', strategy,
+                'top_k', top_k,
+                'status', status,
+                'metadata_json', json(metadata_json),
+                'message_id', message_id,
+                'created_epoch', CAST(strftime('%s', created_at) AS INTEGER)
+             ) AS payload
+             FROM retrieval_runs ORDER BY id LIMIT 500 OFFSET ?",
+        ).bind(offset).fetch_all(sqlite).await.map_err(|e| format!("retrieval_runs source page: {e}"))?;
+        if rows.is_empty() { break; }
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut source = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let payload: String = row.try_get("payload").map_err(|e| e.to_string())?;
+            let value: serde_json::Value = serde_json::from_str(&payload)
+                .map_err(|e| format!("retrieval_runs SQLite JSON id={id}: {e}"))?;
+            ids.push(id.clone());
+            source.insert(id, value);
+        }
+        let rows = sqlx::query(
+            "SELECT id, jsonb_build_object(
+                'parent_execution_id', parent_execution_id,
+                'query_execution_id', query_execution_id,
+                'schema_version', schema_version,
+                'generation_id', generation_id,
+                'strategy', strategy,
+                'top_k', top_k,
+                'status', status,
+                'metadata_json', metadata_json,
+                'message_id', message_id,
+                'created_epoch', EXTRACT(EPOCH FROM created_at)::BIGINT
+             ) AS payload
+             FROM evidence.retrieval_runs WHERE id = ANY($1)",
+        ).bind(&ids).fetch_all(postgres).await.map_err(|e| format!("retrieval_runs target page: {e}"))?;
+        let mut target = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let value: serde_json::Value = row.try_get("payload").map_err(|e| format!("retrieval_runs PostgreSQL JSON id={id}: {e}"))?;
+            target.insert(id, value);
+        }
+        for (id, expected) in source {
+            let actual = target.remove(&id).ok_or_else(|| format!("POSTGRES_CONTENT_PARITY_FAILED: retrieval_runs missing id={id}"))?;
+            if actual != expected {
+                return Err(format!("POSTGRES_CONTENT_PARITY_FAILED: retrieval_runs content mismatch id={id}"));
+            }
+            verified += 1;
+        }
+        offset += 500;
+    }
+    report.push(format!("evidence.retrieval_runs: content_verified={verified}"));
     Ok(report)
 }
 
