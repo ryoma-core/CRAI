@@ -1226,11 +1226,14 @@ pub async fn heartbeat_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
-    let timestamp = now();
-    Ok(Json(
-        json!({"device_id":device_id,"asset_project_id":project_id,"status":"online","server_time_unix":timestamp}),
-    ))
+    let (device_id, project_id) = authenticate_agent_postgres(&state, &headers).await?;
+    Ok(Json(json!({
+        "device_id": device_id,
+        "asset_project_id": project_id,
+        "status": "online",
+        "storage": "postgresql",
+        "server_time_unix": now()
+    })))
 }
 
 async fn renew_agent_job_lease_queued(
@@ -1284,32 +1287,44 @@ pub async fn heartbeat_job(
     Path(job_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
+    let (device_id, project_id) = authenticate_agent_postgres(&state, &headers).await?;
     let timestamp = now();
-    let renewed = renew_agent_job_lease_queued(
-        &state.agent_writer,
-        &device_id,
-        &project_id,
-        &job_id,
-        timestamp,
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is required for Job leases"))?
+        .agent;
+    let changed = sqlx::query(
+        "UPDATE agent.asset_jobs
+         SET updated_at_unix=$1
+         WHERE id=$2 AND asset_project_id=$3 AND agent_id=$4
+           AND status='running' AND updated_at_unix>$5",
     )
+    .bind(timestamp)
+    .bind(&job_id)
+    .bind(&project_id)
+    .bind(&device_id)
+    .bind(timestamp.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS))
+    .execute(pool)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if !renewed {
+    if changed.rows_affected() != 1 {
         return Err(err(
             StatusCode::CONFLICT,
             "Active job lease is no longer owned by this Agent",
         ));
     }
     Ok(Json(json!({
-        "device_id":device_id,
-        "asset_project_id":project_id,
-        "job_id":job_id,
-        "status":"running",
-        "lease_renewed":true,
-        "server_time_unix":timestamp
+        "device_id": device_id,
+        "asset_project_id": project_id,
+        "job_id": job_id,
+        "status": "running",
+        "lease_renewed": true,
+        "storage": "postgresql",
+        "server_time_unix": timestamp
     })))
 }
+
 pub async fn request_directory_registration(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -4005,27 +4020,198 @@ pub async fn next_job(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
-    let command = ClaimAssetJobCommand {
-        device_id,
-        asset_project_id: project_id,
-        timestamp_unix: now(),
-    };
-    let task = crate::workspace::workspace_writer_task("asset.agent.job.claim");
-    let ticket = state
-        .agent_writer
-        .submit_claim_asset_job_task(&task, command)
+    let (device_id, project_id) = authenticate_agent_postgres(&state, &headers).await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is required for Job claims"))?
+        .agent;
+    let timestamp = now();
+    let mut tx = pool
+        .begin()
         .await
-        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_AGENT_REVOKED") {
-            StatusCode::UNAUTHORIZED
-        } else {
-            StatusCode::INTERNAL_SERVER_ERROR
-        };
-        err(status, error)
-    })?;
-    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM agent.asset_agents
+            WHERE id=$1 AND asset_project_id=$2 AND status IN ('paired','online')
+        )",
+    )
+    .bind(&device_id)
+    .bind(&project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if !active {
+        return Err(err(StatusCode::UNAUTHORIZED, "ASSET_AGENT_REVOKED: Agent has been revoked"));
+    }
+
+    // Recover expired leases and publish the recovery events atomically.
+    let expired = sqlx::query(
+        "UPDATE agent.asset_jobs
+         SET status='queued',agent_id=NULL,updated_at_unix=$1
+         WHERE asset_project_id=$2 AND status='running'
+           AND updated_at_unix <= $3
+         RETURNING id,agent_id",
+    )
+    .bind(timestamp)
+    .bind(&project_id)
+    .bind(timestamp.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    for row in expired {
+        let expired_job_id: String = row.get("id");
+        let previous_agent_id: Option<String> = row.get("agent_id");
+        let event_id = format!("{expired_job_id}:lease-expired:{}", timestamp);
+        let payload = json!({
+            "asset_project_id": project_id,
+            "job_id": expired_job_id,
+            "previous_agent_id": previous_agent_id,
+            "recovered_at_unix": timestamp,
+            "status": "queued"
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_job",
+            &expired_job_id,
+            "asset.job.lease_expired",
+            &payload,
+            &event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+
+    // Serialize global admission so two projects cannot both pass the single-slot cap.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('asset-global-job-admission',0))")
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let diagnoses: Vec<Value> = sqlx::query_scalar(
+        "SELECT DISTINCT ON(project_id) metrics_json->'diagnosis'
+         FROM agent.engineering_resource_samples
+         WHERE observed_at_unix >= $1
+           AND metrics_json->'diagnosis'->>'status' IN ('normal','warning','critical')
+         ORDER BY project_id,observed_at_unix DESC,id DESC",
+    )
+    .bind(timestamp.saturating_sub(120))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if diagnoses.iter().any(host_resource_pressure_blocks_asset_dispatch) {
+        tx.commit()
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        return Ok(Json(json!({
+            "job": null,
+            "deferred": true,
+            "reason": "host_resource_pressure",
+            "retry_after_seconds": 15,
+            "in_flight_jobs_terminated": false,
+            "storage": "postgresql"
+        })));
+    }
+
+    let active_jobs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent.asset_jobs
+         WHERE status='running'
+           AND updated_at_unix > $1",
+    )
+    .bind(timestamp.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if !global_asset_slot_available(active_jobs) {
+        tx.commit()
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        return Ok(Json(json!({
+            "job": null,
+            "deferred": true,
+            "reason": "global_asset_concurrency_limit",
+            "active_asset_jobs": active_jobs,
+            "max_active_asset_jobs": MAX_GLOBAL_ACTIVE_ASSET_JOBS,
+            "retry_after_seconds": 15,
+            "storage": "postgresql"
+        })));
+    }
+
+    let row = sqlx::query(
+        "SELECT id,title,brief,job_type,parameters_json,priority,created_at_unix
+         FROM agent.asset_jobs
+         WHERE asset_project_id=$1 AND status='queued'
+         ORDER BY
+            (priority + LEAST(100,GREATEST(0,($2-created_at_unix)/300))) DESC,
+            created_at_unix ASC,id ASC
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED",
+    )
+    .bind(&project_id)
+    .bind(timestamp)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let response = if let Some(row) = row {
+        let id: String = row.get("id");
+        let changed = sqlx::query(
+            "UPDATE agent.asset_jobs
+             SET status='running',agent_id=$1,updated_at_unix=$2
+             WHERE id=$3 AND asset_project_id=$4 AND status='queued'",
+        )
+        .bind(&device_id)
+        .bind(timestamp)
+        .bind(&id)
+        .bind(&project_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if changed.rows_affected() != 1 {
+            return Err(err(StatusCode::CONFLICT, "Asset Job claim changed concurrently"));
+        }
+        let event_id = format!("{id}:claimed:{device_id}:{timestamp}");
+        let payload = json!({
+            "asset_project_id": project_id,
+            "job_id": id,
+            "agent_id": device_id,
+            "status": "running",
+            "claimed_at_unix": timestamp
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_job",
+            &id,
+            "asset.job.claimed",
+            &payload,
+            &event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let parameters: Value = row.get("parameters_json");
+        json!({
+            "job": {
+                "id": id,
+                "title": row.get::<String,_>("title"),
+                "brief": row.get::<String,_>("brief"),
+                "job_type": row.get::<String,_>("job_type"),
+                "parameters": parameters
+            },
+            "storage": "postgresql"
+        })
+    } else {
+        json!({"job":null,"storage":"postgresql"})
+    };
+    tx.commit()
+        .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(response))
 }
