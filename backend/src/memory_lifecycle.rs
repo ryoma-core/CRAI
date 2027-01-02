@@ -549,6 +549,40 @@ pub async fn reconcile_terminal_runs_queued(
     Ok(result.rows_affected)
 }
 
+pub fn spawn_cleanup_worker_postgres(pool: sqlx::PgPool) {
+    tokio::spawn(async move {
+        let mut ticker = interval(Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs().min(i64::MAX as u64) as i64)
+                .unwrap_or_default();
+            let cleanup = sqlx::query(
+                "DELETE FROM user_domain.working_memory_entries entry
+                 WHERE entry.expires_at_unix <= $1
+                    OR EXISTS (
+                        SELECT 1 FROM evidence.query_executions execution
+                        WHERE execution.id = entry.run_id
+                          AND execution.status IN ('answered', 'interrupted', 'failed')
+                    )",
+            )
+            .bind(now)
+            .execute(&pool)
+            .await;
+            match cleanup {
+                Ok(result) if result.rows_affected() > 0 => eprintln!(
+                    "Working Memory PostgreSQL recovery reclaimed {} terminal/expired run(s).",
+                    result.rows_affected()
+                ),
+                Ok(_) => {}
+                Err(error) => eprintln!("Working Memory PostgreSQL cleanup deferred: {error}"),
+            }
+        }
+    });
+}
+
 pub fn spawn_cleanup_worker_queued(
     writer:crate::sqlite_writer::SqliteWriteQueue,
     pool:SqlitePool,
