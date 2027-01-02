@@ -15716,26 +15716,23 @@ pub(crate) async fn resume_run_impl(
         if should_repair {
             let (fingerprint, summary) = repair_error_fingerprint(&results, rejected_patch);
             let (strategy_id, strategy_text) = repair_strategy_for_failure(failure_class);
-            let prior_strategy_context = load_repair_strategy_context(
-                state.agent_db.clone(),
-                project_id.clone(),
-                failure_class.to_owned(),
-            )
-            .await;
-            let claimed = claim_repair_attempt_queued(
-                &state.agent_writer,
-                ClaimAgentRepairAttemptCommand {
-                    project_id: project_id.clone(),
-                    run_id: run_id.clone(),
-                    error_fingerprint: fingerprint.clone(),
-                    error_summary: summary.clone(),
-                    failure_class: failure_class.to_owned(),
-                    strategy_id: strategy_id.to_owned(),
-                    strategy_text: strategy_text.to_owned(),
-                },
-            )
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            let prior_strategy_context=if postgres_agent_writes {
+                let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+                crate::postgres::pg_load_agent_repair_strategy_context(pool,&project_id,failure_class).await
+            }else{
+                load_repair_strategy_context(state.agent_db.clone(),project_id.clone(),failure_class.to_owned()).await
+            };
+            let claimed=if postgres_agent_writes {
+                let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+                crate::postgres::pg_claim_agent_repair_attempt(pool,&project_id,&run_id,&fingerprint,&summary,failure_class,strategy_id,strategy_text,now_unix()).await
+                    .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            }else{
+                claim_repair_attempt_queued(&state.agent_writer,ClaimAgentRepairAttemptCommand{
+                    project_id:project_id.clone(),run_id:run_id.clone(),error_fingerprint:fingerprint.clone(),
+                    error_summary:summary.clone(),failure_class:failure_class.to_owned(),
+                    strategy_id:strategy_id.to_owned(),strategy_text:strategy_text.to_owned(),
+                }).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            };
             if !claimed {
                 execution_error = Some("The identical repair failure was already attempted, the three-attempt budget is exhausted, or the run stopped accepting repair work".into());
             } else {
