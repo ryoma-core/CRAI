@@ -5168,45 +5168,46 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
                 .get("batch_id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "Patch Batch response did not contain batch_id".to_string())?;
-            let mut linked_connection = state
-                .agent_db
-                .acquire()
-                .await
-                .map_err(|error| error.to_string())?;
-            let linked = sqlx::query(
-                "INSERT OR IGNORE INTO agent_run_patch_batches
-                 (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
-                 VALUES(?,?,?,?,?,?)",
-            )
-            .bind(run_id.clone())
-            .bind(project_id.clone())
-            .bind(batch_id.to_owned())
-            .bind(action_round as i64)
-            .bind(action_index as i64)
-            .bind(now_unix())
-            .execute(&mut *linked_connection)
-            .await
-            .map_err(|error| {
-                format!("Patch Batch exists but Agent Run linkage could not be persisted: {error}")
-            })?;
-            drop(linked_connection);
-            if linked.rows_affected() == 0 {
-                let mut existing_run_connection = state
-                    .agent_db
-                    .acquire()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let existing_run: Option<String> = sqlx::query_scalar(
-                    "SELECT run_id FROM agent_run_patch_batches WHERE batch_id=? AND project_id=?",
-                )
-                .bind(batch_id.to_owned())
-                .bind(project_id.clone())
-                .fetch_optional(&mut *existing_run_connection)
-                .await
-                .map_err(|error| error.to_string())?;
-                drop(existing_run_connection);
-                if existing_run.as_deref() != Some(run_id.as_str()) {
-                    return Err("Patch Batch is already linked to a different Agent Run".into());
+            if let Some(pools) = state.postgres.as_ref() {
+                let linked = sqlx::query(
+                    "INSERT INTO agent.agent_run_patch_batches
+                     (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
+                     VALUES($1,$2,$3,$4,$5,$6)
+                     ON CONFLICT DO NOTHING"
+                ).bind(run_id).bind(project_id).bind(batch_id)
+                 .bind(action_round as i32).bind(action_index as i32).bind(now_unix())
+                 .execute(&pools.agent).await
+                 .map_err(|error|format!("Patch Batch exists but PostgreSQL Agent Run linkage could not be persisted: {error}"))?;
+                if linked.rows_affected()==0 {
+                    let existing_run:Option<String>=sqlx::query_scalar(
+                        "SELECT run_id FROM agent.agent_run_patch_batches WHERE batch_id=$1 AND project_id=$2"
+                    ).bind(batch_id).bind(project_id).fetch_optional(&pools.agent).await
+                     .map_err(|error|error.to_string())?;
+                    if existing_run.as_deref()!=Some(run_id.as_str()) {
+                        return Err("Patch Batch is already linked to a different Agent Run".into());
+                    }
+                }
+            } else {
+                let mut linked_connection = state.agent_db.acquire().await.map_err(|error|error.to_string())?;
+                let linked = sqlx::query(
+                    "INSERT OR IGNORE INTO agent_run_patch_batches
+                     (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
+                     VALUES(?,?,?,?,?,?)"
+                ).bind(run_id.clone()).bind(project_id.clone()).bind(batch_id.to_owned())
+                 .bind(action_round as i64).bind(action_index as i64).bind(now_unix())
+                 .execute(&mut *linked_connection).await
+                 .map_err(|error|format!("Patch Batch exists but Agent Run linkage could not be persisted: {error}"))?;
+                drop(linked_connection);
+                if linked.rows_affected()==0 {
+                    let mut existing_run_connection=state.agent_db.acquire().await.map_err(|error|error.to_string())?;
+                    let existing_run:Option<String>=sqlx::query_scalar(
+                        "SELECT run_id FROM agent_run_patch_batches WHERE batch_id=? AND project_id=?"
+                    ).bind(batch_id.to_owned()).bind(project_id.clone())
+                     .fetch_optional(&mut *existing_run_connection).await.map_err(|error|error.to_string())?;
+                    drop(existing_run_connection);
+                    if existing_run.as_deref()!=Some(run_id.as_str()) {
+                        return Err("Patch Batch is already linked to a different Agent Run".into());
+                    }
                 }
             }
             Ok(value)
