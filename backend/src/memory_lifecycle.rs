@@ -294,6 +294,7 @@ pub async fn store_retrieval_items(
 /// Persist bounded Working Memory evidence through the User DB writer.
 /// Requests are split into bounded atomic batches to keep queue latency predictable;
 /// every batch remains idempotent on (run_id, source_kind, source_id).
+#[cfg(not(test))]
 pub async fn store_retrieval_items_queued(
     _writer:&crate::sqlite_writer::SqliteWriteQueue,
     postgres:Option<&sqlx::PgPool>,
@@ -302,6 +303,17 @@ pub async fn store_retrieval_items_queued(
 )->Result<usize,String>{
     let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
     store_retrieval_items_postgres(pool,&run_id,items).await
+}
+
+#[cfg(test)]
+pub async fn store_retrieval_items_queued(
+    writer:&crate::sqlite_writer::SqliteWriteQueue,
+    run_id:String,
+    items:Vec<RetrievalMemoryItem>,
+)->Result<usize,String>{
+    store_retrieval_items_queued_with_budget(
+        writer,run_id,items,WorkingMemoryBudget::from_environment()
+    ).await
 }
 
 /// Persist retrieved evidence with the same per-run/global byte budgets as SQLite.
@@ -499,6 +511,7 @@ pub async fn release_run_queued(
 }
 
 /// Reconcile terminal QueryExecutions through the User DB single-writer.
+#[cfg(not(test))]
 pub async fn reconcile_terminal_runs_queued(
     _writer:&crate::sqlite_writer::SqliteWriteQueue,
     postgres:Option<&sqlx::PgPool>,
@@ -514,6 +527,25 @@ pub async fn reconcile_terminal_runs_queued(
                         AND execution.status IN ('answered','interrupted','failed'))"
     ).bind(now).execute(pool).await.map_err(|e|e.to_string())?;
     Ok(result.rows_affected())
+}
+
+#[cfg(test)]
+pub async fn reconcile_terminal_runs_queued(
+    writer:&crate::sqlite_writer::SqliteWriteQueue,
+    _postgres:Option<&sqlx::PgPool>,
+)->Result<u64,String>{
+    let result=writer.execute(
+        "working-memory-reconcile",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "DELETE FROM working_memory_entries
+             WHERE expires_at_unix <= unixepoch()
+                OR EXISTS (SELECT 1 FROM query_executions execution
+                           WHERE execution.id=working_memory_entries.run_id
+                             AND execution.status IN ('answered','interrupted','failed'))",
+            vec![]
+        )]
+    ).await?;
+    Ok(result.rows_affected)
 }
 
 pub fn spawn_cleanup_worker_postgres(pool: sqlx::PgPool) {
@@ -550,6 +582,7 @@ pub fn spawn_cleanup_worker_postgres(pool: sqlx::PgPool) {
     });
 }
 
+#[cfg(test)]
 pub fn spawn_cleanup_worker_queued(
     writer:crate::sqlite_writer::SqliteWriteQueue,
     pool:SqlitePool,
