@@ -302,7 +302,6 @@ impl AgentRole {
 }
 
 async fn build_agent_role_state_context(
-    _pool: sqlx::SqlitePool,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
@@ -7184,7 +7183,6 @@ async fn run_tool_followup_inner(
         state.embedding_provider.clone(),
     );
     let role_state_future = build_agent_role_state_context(
-        state.agent_db.clone(),
         state.postgres.as_ref(),
         project_id.to_owned(),
         run_id.to_owned(),
@@ -7194,7 +7192,7 @@ async fn run_tool_followup_inner(
         active_task_id.clone(),
     );
     let bus_context_future = build_agent_message_bus_context(
-        state.agent_db.clone(),
+        state.postgres.as_ref(),
         project_id.to_owned(),
         run_id.to_owned(),
         active_task_id.clone(),
