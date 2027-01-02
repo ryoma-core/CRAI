@@ -14778,41 +14778,33 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
 
 pub async fn cancel_run(
     State(state): State<Arc<AppState>>,
-    Path((project_id, run_id)): Path<(String, String)>,
+    Path((project_id,run_id)): Path<(String,String)>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let now = now_unix();
-    let updated = request_agent_run_cancel_queued(&state.agent_writer, state.postgres.as_ref(), &project_id, &run_id, now)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if updated {
-        return Ok(Json(
-            json!({"run_id":run_id,"status":"running","cancel_requested":true}),
-        ));
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?
+        .agent;
+    let now=now_unix();
+    let requested=crate::postgres::pg_request_agent_run_cancel(
+        pool,&project_id,&run_id,now
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if requested.0 {
+        return Ok(Json(json!({
+            "run_id":run_id,"status":requested.1,"cancel_requested":true,
+            "duplicate":requested.2.is_some_and(|timestamp|timestamp!=now)
+        })));
     }
-    let (status,requested)=if std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
-        let run=crate::postgres::pg_get_agent_run(pool,&run_id,&project_id).await
-            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Agent Run not found"))?;
-        let requested=crate::postgres::pg_agent_run_cancel_requested(pool,&project_id,&run_id).await
-            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        (run.status,requested)
-    }else{
-        let row=sqlx::query("SELECT status,cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?")
-            .bind(run_id.clone()).bind(project_id.clone()).fetch_optional(&state.agent_db).await
-            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Agent Run not found"))?;
-        (row.get::<String,_>("status"),row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some())
-    };
-    if requested {
-        return Ok(Json(json!({"run_id":run_id,"status":status,"cancel_requested":true,"duplicate":true})));
+    let run=crate::postgres::pg_get_agent_run(pool,&run_id,&project_id).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Agent Run not found"))?;
+    let already_requested=crate::postgres::pg_agent_run_cancel_requested(pool,&project_id,&run_id).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if already_requested {
+        return Ok(Json(json!({
+            "run_id":run_id,"status":run.status,"cancel_requested":true,"duplicate":true
+        })));
     }
-    Err(api_error(
-        StatusCode::CONFLICT,
-        "Only a running Agent Run can be cancelled",
-    ))
+    Err(api_error(StatusCode::CONFLICT,"Only a running Agent Run can be cancelled"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
