@@ -121,7 +121,7 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    const REQUIRED_MIGRATION_VERSION: i64 = 82;
+    const REQUIRED_MIGRATION_VERSION: i64 = 83;
     if migration_version < REQUIRED_MIGRATION_VERSION {
         return Err(format!(
             "PostgreSQL migration version {migration_version} is below required version {REQUIRED_MIGRATION_VERSION} (latest required PostgreSQL domain and Outbox recovery schema)"
@@ -164,6 +164,7 @@ async fn verify_postgres_foundation(
         ("agent", "asset_conversation_messages"),
         ("agent", "agent_execution_spans"),
         ("agent", "agent_task_dispatches"),
+        ("agent", "execution_workspace_bindings"),
         ("evidence", "query_executions"),
         ("evidence", "retrieval_runs"),
         ("evidence", "retrieval_channel_hits"),
@@ -13494,4 +13495,111 @@ mod tests {
         assert_eq!(options["strict"], false);
         assert_eq!(options["without_rowid"], false);
     }
+}
+
+
+/// Durable control-plane binding from one Agent execution identity to its
+/// shared ephemeral Elasticsearch workspace. Workspace content is never stored here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgAgentWorkspaceBinding {
+    pub execution_id: String,
+    pub root_execution_id: String,
+    pub workspace_id: String,
+    pub project_id: String,
+    pub agent_run_id: Option<String>,
+    pub task_id: Option<String>,
+    pub parent_execution_id: Option<String>,
+    pub binding_role: String,
+    pub lifecycle_state: String,
+    pub lease_epoch: i64,
+}
+
+pub async fn pg_bind_agent_execution_workspace(
+    pool: &PgPool,
+    execution_id: &str,
+    root_execution_id: &str,
+    workspace_id: &str,
+    project_id: &str,
+    agent_run_id: Option<&str>,
+    task_id: Option<&str>,
+    parent_execution_id: Option<&str>,
+    binding_role: &str,
+) -> Result<(), String> {
+    for (name, value) in [
+        ("execution_id", execution_id),
+        ("root_execution_id", root_execution_id),
+        ("workspace_id", workspace_id),
+        ("project_id", project_id),
+    ] {
+        if value.trim().is_empty() || value.len() > 512 {
+            return Err(format!("Invalid Agent workspace {name}"));
+        }
+    }
+    if !matches!(binding_role, "root" | "child" | "background") {
+        return Err("Invalid Agent workspace binding role".into());
+    }
+    let result = sqlx::query(
+        r#"INSERT INTO agent.execution_workspace_bindings
+           (execution_id,root_execution_id,workspace_id,project_id,agent_run_id,task_id,
+            parent_execution_id,binding_role,lifecycle_state,lease_epoch,created_at,updated_at)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,'active',1,now(),now())
+           ON CONFLICT(execution_id) DO UPDATE SET updated_at=now()
+           WHERE agent.execution_workspace_bindings.root_execution_id=EXCLUDED.root_execution_id
+             AND agent.execution_workspace_bindings.workspace_id=EXCLUDED.workspace_id
+             AND agent.execution_workspace_bindings.project_id=EXCLUDED.project_id
+             AND agent.execution_workspace_bindings.agent_run_id IS NOT DISTINCT FROM EXCLUDED.agent_run_id
+             AND agent.execution_workspace_bindings.task_id IS NOT DISTINCT FROM EXCLUDED.task_id
+             AND agent.execution_workspace_bindings.parent_execution_id IS NOT DISTINCT FROM EXCLUDED.parent_execution_id
+             AND agent.execution_workspace_bindings.binding_role=EXCLUDED.binding_role
+             AND agent.execution_workspace_bindings.lifecycle_state='active'"#,
+    )
+    .bind(execution_id)
+    .bind(root_execution_id)
+    .bind(workspace_id)
+    .bind(project_id)
+    .bind(agent_run_id)
+    .bind(task_id)
+    .bind(parent_execution_id)
+    .bind(binding_role)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("Persist Agent execution workspace binding: {error}"))?;
+    if result.rows_affected() != 1 {
+        return Err(format!(
+            "Agent execution {execution_id} is already bound to a different or non-active workspace"
+        ));
+    }
+    Ok(())
+}
+
+pub async fn pg_get_agent_execution_workspace_binding(
+    pool: &PgPool,
+    execution_id: &str,
+) -> Result<Option<PgAgentWorkspaceBinding>, String> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        r#"SELECT execution_id,root_execution_id,workspace_id,project_id,agent_run_id,task_id,
+                  parent_execution_id,binding_role,lifecycle_state,lease_epoch
+           FROM agent.execution_workspace_bindings
+           WHERE execution_id=$1"#,
+    )
+    .bind(execution_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("Read Agent execution workspace binding: {error}"))?;
+    row.map(|row| {
+        Ok(PgAgentWorkspaceBinding {
+            execution_id: row.try_get("execution_id").map_err(|e| e.to_string())?,
+            root_execution_id: row.try_get("root_execution_id").map_err(|e| e.to_string())?,
+            workspace_id: row.try_get("workspace_id").map_err(|e| e.to_string())?,
+            project_id: row.try_get("project_id").map_err(|e| e.to_string())?,
+            agent_run_id: row.try_get("agent_run_id").map_err(|e| e.to_string())?,
+            task_id: row.try_get("task_id").map_err(|e| e.to_string())?,
+            parent_execution_id: row.try_get("parent_execution_id").map_err(|e| e.to_string())?,
+            binding_role: row.try_get("binding_role").map_err(|e| e.to_string())?,
+            lifecycle_state: row.try_get("lifecycle_state").map_err(|e| e.to_string())?,
+            lease_epoch: row.try_get("lease_epoch").map_err(|e| e.to_string())?,
+        })
+    })
+    .transpose()
 }
