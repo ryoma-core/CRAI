@@ -582,6 +582,34 @@ pub async fn pg_domain_outbox_health_report(
     }))
 }
 
+/// Fail-closed cutover gate for transactional outbox domains.
+/// A domain is ready only when no pending, leased, expired, exhausted,
+/// dead-lettered, incomplete, or unexpected deliveries remain.
+pub async fn pg_assert_domain_outbox_cutover_ready(
+    pool: &PgPool,
+) -> Result<serde_json::Value, String> {
+    let mut reports = Vec::new();
+    let mut blocked = Vec::new();
+    for domain in ["user", "agent", "asset", "runtime", "evidence", "knowledge", "telemetry"] {
+        let report = pg_domain_outbox_health_report(pool, domain).await?;
+        let pending = report.get("pending").and_then(serde_json::Value::as_i64).unwrap_or(-1);
+        let leased = report.get("leased").and_then(serde_json::Value::as_i64).unwrap_or(-1);
+        let expired = report.get("expired_leases").and_then(serde_json::Value::as_i64).unwrap_or(-1);
+        let exhausted = report.get("exhausted_not_dead_lettered").and_then(serde_json::Value::as_i64).unwrap_or(-1);
+        let dead = report.get("dead_lettered").and_then(serde_json::Value::as_i64).unwrap_or(-1);
+        let incomplete = report.get("incomplete_consumer_delivery").and_then(serde_json::Value::as_i64).unwrap_or(-1);
+        let unexpected = report.get("unexpected_consumer_delivery").and_then(serde_json::Value::as_i64).unwrap_or(-1);
+        let ready = [pending, leased, expired, exhausted, dead, incomplete, unexpected].iter().all(|v| *v == 0);
+        if !ready { blocked.push(domain); }
+        reports.push(report);
+    }
+    Ok(serde_json::json!({
+        "ready":blocked.is_empty(),
+        "blocked_domains":blocked,
+        "domains":reports
+    }))
+}
+
 /// Release a failed delivery only when the caller still owns the exact lease generation.
 pub async fn pg_nack_domain_outbox(
     pool: &PgPool,
