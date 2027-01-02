@@ -1165,49 +1165,24 @@ mod crai_path_tests {
     }
 }
 
-async fn append_ledger_event_via_writer(
-    writer: &sqlite_writer::SqliteWriteQueue,
+async fn append_ledger_event_postgres(
+    state: &AppState,
     project_id: &str,
-    requester_id: &str,
     event: cross_system_ledger::EventIngestRequest,
 ) -> Result<Value, String> {
-    let now_ms = std::time::SystemTime::now()
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||"PostgreSQL Runtime ledger repository is unavailable".to_owned())?
+        .runtime;
+    let received_at_unix=std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?
-        .as_millis()
-        .min(i64::MAX as u128) as i64;
-    let received_at_unix = now_ms / 1000;
-    let task = task_protocol::TaskEnvelope {
-        protocol_version: task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
-        task_id: Uuid::new_v4().to_string(),
-        correlation_id: Uuid::new_v4().to_string(),
-        requester_id: requester_id.to_owned(),
-        target_id: "sqlite_writer.agent".to_owned(),
-        task_type: "sqlite_writer".to_owned(),
-        operation: "cross_system_ledger.append".to_owned(),
-        payload: Some(json!({ "project_id": project_id })),
-        payload_ref: None,
-        status: task_protocol::TaskStatus::Pending,
-        created_at_unix_ms: now_ms,
-        deadline_at_unix_ms: now_ms.saturating_add(120_000),
-        attempt: 1,
-        max_attempts: 3,
-        lease_owner: None,
-        lease_expires_at_unix_ms: None,
-        error: None,
-        cancel_requested_at_unix_ms: None,
-        acknowledged_at_unix_ms: None,
-    };
-    task.validate()?;
-    let ticket = writer
-        .submit_ledger_event_task(&task, project_id.to_owned(), event, received_at_unix)
-        .await?;
-    let result = ticket.wait().await?;
-    let encoded = result
-        .returned_text
-        .ok_or_else(|| "SQLite Writer completed ledger task without an event result".to_string())?;
-    serde_json::from_str(&encoded)
-        .map_err(|error| format!("SQLite Writer returned invalid ledger result: {error}"))
+        .map_err(|error|format!("System clock is before UNIX epoch: {error}"))?
+        .as_secs().min(i64::MAX as u64) as i64;
+    let mut tx=pool.begin().await.map_err(|error|format!("Cross-system ledger transaction could not start: {error}"))?;
+    let result=postgres_integrity::append_cross_system_event(
+        &mut tx,project_id,event,received_at_unix
+    ).await?;
+    tx.commit().await.map_err(|error|format!("Cross-system ledger transaction commit failed: {error}"))?;
+    Ok(result)
 }
 
 #[tokio::main]
@@ -9820,10 +9795,9 @@ async fn chat(
             )
             .await?;
 
-            let ledger_event = append_ledger_event_via_writer(
-                &state.agent_writer,
+            let ledger_event = append_ledger_event_postgres(
+                &state,
                 &project_id,
-                "system:query-planner",
                 cross_system_ledger::EventIngestRequest {
                     source: "knowledge".into(),
                     event_type: "knowledge.query_execution.planned".into(),
@@ -10726,10 +10700,9 @@ async fn chat(
                     Json(json!({ "error": "Query execution ledger event ID was not persisted" })),
                 )
             })?;
-            append_ledger_event_via_writer(
-                &state.agent_writer,
+            append_ledger_event_postgres(
+                &state,
                 &project_id,
-                "system:retrieval-engine",
                 cross_system_ledger::EventIngestRequest {
                     source: "knowledge".into(),
                     event_type: "knowledge.retrieval.completed".into(),
