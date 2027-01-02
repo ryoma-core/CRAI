@@ -7,7 +7,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
-use sqlx::{PgConnection, Row, SqliteConnection, SqlitePool};
+use sqlx::{PgConnection, PgPool, Row, SqliteConnection, SqlitePool};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
