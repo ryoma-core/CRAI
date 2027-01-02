@@ -12685,12 +12685,17 @@ pub(crate) async fn link_agent_run_span_in_writer_transaction(
 
 async fn link_agent_run_span_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
     dispatch_id: String,
     lease_owner: String,
     lease_epoch: i64,
 ) -> Result<bool, String> {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for span linking".to_owned())?.agent;
+        return crate::postgres::pg_link_agent_run_span(pool,&project_id,&run_id,&dispatch_id,&lease_owner,lease_epoch).await;
+    }
     let command = LinkAgentRunSpanCommand {
         project_id,
         run_id,
@@ -12933,6 +12938,7 @@ pub async fn process_chat_response(
     ) {
         let linked = link_agent_run_span_queued(
             &state.agent_writer,
+            state.postgres.as_ref(),
             project_id.clone(),
             run_id.clone(),
             dispatch_id,
