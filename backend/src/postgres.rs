@@ -3510,6 +3510,91 @@ pub struct PgDomainTableChecksum {
 fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
+/// Derive cutover required-table inventories exclusively from reviewed,
+/// completed migration mappings whose source fingerprints match the latest
+/// SQLite inventory. No table ownership or target mapping is inferred.
+pub async fn pg_configure_reviewed_domain_cutover_requirements(
+    pool: &PgPool,
+    minimum_rollback_seconds: i64,
+) -> Result<serde_json::Value, String> {
+    if minimum_rollback_seconds < 3600 || minimum_rollback_seconds > 2_592_000 {
+        return Err("Reviewed cutover requirements need a rollback window between 1 hour and 30 days".into());
+    }
+    let rows = sqlx::query(
+        "SELECT r.source_database,r.source_table,r.target_schema,r.target_table,r.status,
+                r.source_fingerprint
+         FROM runtime.migration_table_runs r
+         JOIN runtime.sqlite_table_contract_reviews review
+           ON review.source_database=r.source_database AND review.table_name=r.source_table
+         JOIN runtime.sqlite_source_catalog catalog
+           ON catalog.source_database=r.source_database
+          AND catalog.table_name=r.source_table
+          AND catalog.schema_fingerprint=r.source_fingerprint
+         WHERE r.import_mode IN ('copy','rebuild')
+           AND review.ownership_status='reviewed'
+         ORDER BY r.target_schema,r.target_table,r.source_database,r.source_table"
+    ).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    use sqlx::Row;
+    if rows.is_empty() {
+        return Err("REVIEWED_CUTOVER_INVENTORY_EMPTY".into());
+    }
+    let mut grouped: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    let mut targets = std::collections::BTreeSet::new();
+    let mut source_mappings = Vec::with_capacity(rows.len());
+    for row in rows {
+        let source_database: String = row.try_get("source_database").map_err(|e|e.to_string())?;
+        let source_table: String = row.try_get("source_table").map_err(|e|e.to_string())?;
+        let schema: String = row.try_get("target_schema").map_err(|e|e.to_string())?;
+        let target_table: String = row.try_get("target_table").map_err(|e|e.to_string())?;
+        let status: String = row.try_get("status").map_err(|e|e.to_string())?;
+        let domain = match schema.as_str() {
+            "user_domain" => "user",
+            "agent" => "agent",
+            "runtime" => "runtime",
+            "evidence" => "evidence",
+            "knowledge" => "knowledge",
+            "telemetry" => "telemetry",
+            _ => return Err(format!("REVIEWED_CUTOVER_SCHEMA_UNSUPPORTED: {schema}")),
+        };
+        if !matches!(source_database.as_str(), "user" | "agent") {
+            return Err(format!("REVIEWED_CUTOVER_SOURCE_UNSUPPORTED: {source_database}"));
+        }
+        if status != "completed" {
+            return Err(format!("REVIEWED_CUTOVER_IMPORT_INCOMPLETE: {source_database}.{source_table} -> {schema}.{target_table} status={status}"));
+        }
+        if source_table.trim().is_empty() || target_table.trim().is_empty() {
+            return Err("REVIEWED_CUTOVER_MAPPING_HAS_EMPTY_TABLE_NAME".into());
+        }
+        if !targets.insert((schema.clone(), target_table.clone())) {
+            return Err(format!("REVIEWED_CUTOVER_DUPLICATE_TARGET: {schema}.{target_table}"));
+        }
+        grouped.entry(domain.to_owned()).or_default().insert(target_table.clone());
+        source_mappings.push(serde_json::json!({
+            "source_database":source_database,"source_table":source_table,
+            "target_schema":schema,"target_table":target_table,"domain":domain
+        }));
+    }
+    let mut configured = Vec::new();
+    for (domain, tables) in grouped {
+        if tables.is_empty() || tables.len() > 512 {
+            return Err(format!("REVIEWED_CUTOVER_TABLE_COUNT_INVALID: {domain}"));
+        }
+        let required: Vec<String> = tables.into_iter().collect();
+        pg_set_domain_cutover_requirements(pool, &domain, &required, minimum_rollback_seconds).await?;
+        configured.push(serde_json::json!({
+            "domain":domain,"required_table_count":required.len(),
+            "required_tables":required,"minimum_rollback_seconds":minimum_rollback_seconds
+        }));
+    }
+    Ok(serde_json::json!({
+        "configured_domain_count":configured.len(),
+        "domains":configured,
+        "reviewed_mappings":source_mappings,
+        "note":"Inventories include only current-fingerprint reviewed mappings with completed imports; this does not approve freeze or cutover."
+    }))
+}
+
 pub async fn pg_set_domain_cutover_requirements(
     pool: &PgPool,
     domain: &str,
