@@ -4116,7 +4116,7 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
 fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
     tokio::spawn(async move {
         let worker = format!("crai-agent-outbox-{}", Uuid::new_v4());
-        let consumer = "crai-elasticsearch-agent-v1";
+        let consumer = "crai-postgres-agent-event-confirm-v1";
         let Some(pools) = state.postgres.as_ref() else {
             eprintln!("Agent Outbox consumer disabled: PostgreSQL is not configured");
             return;
@@ -4135,7 +4135,6 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                         let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
                         let schema_version = event.get("schema_version").and_then(Value::as_i64).unwrap_or(0);
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
-                        let message_id = payload.get("message_id").and_then(Value::as_str).unwrap_or_default();
                         let lease_lost = Arc::new(AtomicBool::new(false));
                         let lease_lost_signal = lease_lost.clone();
                         let lease_pool=pool.clone();
@@ -4161,33 +4160,19 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                             Err(format!("Malformed or unsupported Agent outbox event: {event_type}"))
                         } else {
                             match event_type {
-                                "agent.message_published" => {
-                                    state.workspace_manager.project_agent_message(message_id, &payload).await
-                                }
-                                "agent.run.started" => {
-                                    let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or_default();
-                                    state.workspace_manager.project_agent_run_started(run_id, &payload).await
-                                }
-                                "agent.run.finalized" => {
-                                    let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or_default();
-                                    state.workspace_manager.project_agent_run_finalized(run_id, &payload).await
-                                }
-                                "agent.run.stale_recovered" => {
-                                    let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or_default();
-                                    state.workspace_manager.project_agent_run_finalized(run_id, &payload).await
-                                }
-                                "agent.dispatch.stale_failed" | "agent.dispatch.expired" => {
-                                    let dispatch_id = payload.get("dispatch_id").and_then(Value::as_str).unwrap_or_default();
-                                    state.workspace_manager.project_agent_dispatch_event(dispatch_id, event_type, &payload).await
-                                }
-                                "agent.action_checkpointed" => {
-                                    let checkpoint_id = payload.get("checkpoint_id").and_then(Value::as_str).unwrap_or_default();
-                                    state.workspace_manager.project_agent_checkpoint(checkpoint_id, &payload).await
-                                }
-                                "agent.round_planned" => {
-                                    let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or_default();
-                                    let action_round = payload.get("action_round").and_then(Value::as_i64).unwrap_or(0);
-                                    state.workspace_manager.project_agent_round_plan(run_id, action_round, &payload).await
+                                // Agent messages, runs, dispatches and checkpoints are
+                                // durable PostgreSQL records. Do not mirror them into a
+                                // permanent Elasticsearch index; ES is reserved for the
+                                // execution-scoped retrieval workspace.
+                                "agent.message_published"
+                                | "agent.run.started"
+                                | "agent.run.finalized"
+                                | "agent.run.stale_recovered"
+                                | "agent.dispatch.stale_failed"
+                                | "agent.dispatch.expired"
+                                | "agent.action_checkpointed"
+                                | "agent.round_planned" => {
+                                    Ok(format!("runtime.domain_outbox/{event_id}"))
                                 }
                                 "workspace.project.archive_upsert" => {
                                     match state.postgres.as_ref() {
@@ -4302,7 +4287,7 @@ fn valid_asset_outbox_payload(event_type: &str, payload: &Value) -> bool {
 fn spawn_asset_outbox_consumer(state: Arc<AppState>) {
     tokio::spawn(async move {
         let worker = format!("crai-asset-outbox-{}", Uuid::new_v4());
-        let consumer = "crai-elasticsearch-asset-v1";
+        let consumer = "crai-postgres-asset-event-confirm-v1";
         let Some(pools) = state.postgres.as_ref() else {
             eprintln!("Asset Outbox consumer disabled: PostgreSQL is not configured");
             return;
@@ -4344,7 +4329,10 @@ fn spawn_asset_outbox_consumer(state: Arc<AppState>) {
                         {
                             Err(format!("Malformed or unsupported Asset outbox event: {event_type}"))
                         } else {
-                            state.workspace_manager.project_asset_job_event(&event_id, &event_type, &payload).await
+                            // Asset lifecycle state and artifacts are PostgreSQL-owned.
+                            // Keep the durable event in PostgreSQL; do not create a
+                            // permanent Elasticsearch lifecycle projection.
+                            Ok(format!("runtime.domain_outbox/{event_id}"))
                         };
                         heartbeat.abort();
                         if lease_lost.load(Ordering::Acquire) {
