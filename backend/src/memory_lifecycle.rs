@@ -404,9 +404,16 @@ pub async fn load_retrieval_items(
 
 /// Queue the terminal cleanup mutation through the User DB single-writer.
 pub async fn release_run_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
-    run_id: String,
-) -> Result<u64, String> {
+    writer:&crate::sqlite_writer::SqliteWriteQueue,
+    run_id:String,
+    postgres:Option<&sqlx::PgPool>,
+)->Result<u64,String>{
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
+        let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
+        let result=sqlx::query("DELETE FROM user_domain.working_memory_entries WHERE run_id=$1")
+            .bind(run_id).execute(pool).await.map_err(|e|e.to_string())?;
+        return Ok(result.rows_affected());
+    }
     let result = writer
         .execute(
             "working-memory-release",
@@ -421,8 +428,16 @@ pub async fn release_run_queued(
 
 /// Reconcile terminal QueryExecutions through the User DB single-writer.
 pub async fn reconcile_terminal_runs_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
-) -> Result<u64, String> {
+    writer:&crate::sqlite_writer::SqliteWriteQueue,
+    postgres:Option<&sqlx::PgPool>,
+)->Result<u64,String>{
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
+        let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
+        let now=unix_time();
+        let result=sqlx::query("DELETE FROM user_domain.working_memory_entries entry WHERE entry.expires_at_unix<=$1 OR EXISTS(SELECT 1 FROM evidence.query_executions execution WHERE execution.id=entry.run_id AND execution.status IN ('answered','interrupted','failed'))")
+            .bind(now).execute(pool).await.map_err(|e|e.to_string())?;
+        return Ok(result.rows_affected());
+    }
     let result = writer
         .execute(
             "working-memory-reconcile",
@@ -442,15 +457,16 @@ pub async fn reconcile_terminal_runs_queued(
 }
 
 pub fn spawn_cleanup_worker_queued(
-    writer: crate::sqlite_writer::SqliteWriteQueue,
-    pool: SqlitePool,
-) {
+    writer:crate::sqlite_writer::SqliteWriteQueue,
+    pool:SqlitePool,
+    postgres:Option<sqlx::PgPool>,
+){
     tokio::spawn(async move {
         let mut ticker = interval(Duration::from_secs(60));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
-            match reconcile_terminal_runs_queued(&writer).await {
+            match reconcile_terminal_runs_queued(&writer,postgres.as_ref()).await {
                 Ok(reclaimed) if reclaimed > 0 => {
                     eprintln!("Working Memory recovery reclaimed {reclaimed} terminal run(s).");
                 }
@@ -771,7 +787,7 @@ mod tests {
         .await
         .unwrap();
 
-        let reclaimed = reconcile_terminal_runs_queued(&writer).await.unwrap();
+        let reclaimed = reconcile_terminal_runs_queued(&writer,None).await.unwrap();
         assert_eq!(reclaimed, 1);
 
         let remaining: Vec<String> =
