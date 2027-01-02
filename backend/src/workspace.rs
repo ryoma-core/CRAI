@@ -3189,23 +3189,15 @@ pub async fn rollback_patch_batch(
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let batch = if let Some(pools)=state.postgres.as_ref() {
-        sqlx::query(
-            "SELECT b.status,p.root_path,r.status AS rollback_status
-             FROM agent.project_patch_batches b JOIN agent.projects p ON p.id=b.project_id
-             LEFT JOIN agent.project_patch_batch_rollbacks r ON r.batch_id=b.id
-             WHERE b.id=$1 AND b.project_id=$2"
-        ).bind(&batch_id).bind(&project_id).fetch_optional(&pools.agent).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    } else {
-        sqlx::query(
-            "SELECT b.status,p.root_path,r.status AS rollback_status
-             FROM project_patch_batches b JOIN projects p ON p.id=b.project_id
-             LEFT JOIN project_patch_batch_rollbacks r ON r.batch_id=b.id
-             WHERE b.id=? AND b.project_id=?"
-        ).bind(&batch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    }.ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?;
+    let batch=sqlx::query(
+        "SELECT b.status,p.root_path,r.status AS rollback_status
+         FROM agent.project_patch_batches b JOIN agent.projects p ON p.id=b.project_id
+         LEFT JOIN agent.project_patch_batch_rollbacks r ON r.batch_id=b.id
+         WHERE b.id=$1 AND b.project_id=$2"
+    ).bind(&batch_id).bind(&project_id).fetch_optional(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
 
     let status: String = batch.get("status");
     let rollback_status: Option<String> = batch.get("rollback_status");
@@ -3225,24 +3217,14 @@ pub async fn rollback_patch_batch(
     let root: Option<String> = batch.get("root_path");
     let root =
         root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
-    let rows=if let Some(pools)=state.postgres.as_ref() {
-        sqlx::query(
-            "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.applied_sha256,
-                    p.original_content,p.proposed_content,p.status
-             FROM agent.project_patch_batch_items i
-             JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
-             WHERE i.batch_id=$1 ORDER BY i.ordinal"
-        ).bind(&batch_id).fetch_all(&pools.agent).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    } else {
-        sqlx::query(
-            "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.applied_sha256,
-                    p.original_content,p.proposed_content,p.status
-             FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id=i.proposal_id
-             WHERE i.batch_id=? ORDER BY i.ordinal"
-        ).bind(&batch_id).fetch_all(&state.agent_db).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    };
+    let rows=sqlx::query(
+        "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.applied_sha256,
+                p.original_content,p.proposed_content,p.status
+         FROM agent.project_patch_batch_items i
+         JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
+         WHERE i.batch_id=$1 ORDER BY i.ordinal"
+    ).bind(&batch_id).fetch_all(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
 
     if rows.is_empty() || rows.len() > 20 {
         return Err(api_error(
@@ -3473,20 +3455,7 @@ pub async fn rollback_patch_batch(
         ));
     }
 
-    let command = PatchBatchRollbackCommand {
-        project_id: project_id.clone(),
-        batch_id: batch_id.clone(),
-        patches: files
-            .iter()
-            .map(|item| PatchBatchRollbackRecord {
-                id: item.id.clone(),
-                path: item.path.clone(),
-                applied_hash: item.applied_hash.clone(),
-                original_hash: item.original_hash.clone(),
-            })
-            .collect(),
-    };
-    if let Some(pools)=state.postgres.as_ref() {
+    {
         let mut tx=pools.agent.begin().await
             .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let mut failure:Option<String>=None;
@@ -3514,10 +3483,18 @@ pub async fn rollback_patch_batch(
         }
         if failure.is_none() {
             let paths:Vec<&str>=files.iter().map(|item|item.path.as_str()).collect();
+            let payload=json!({"batch_id":batch_id,"file_count":files.len(),"paths":paths,"status":"rolled_back"});
             if let Err(e)=crate::postgres_integrity::append_project_audit(
                 &mut *tx,&project_id,"patch_batch.rolled_back",Some(&batch_id),"local_user",
-                json!({"file_count":files.len(),"paths":paths}),chrono::Utc::now().timestamp()
+                payload.clone(),chrono::Utc::now().timestamp()
             ).await { failure=Some(e.to_string()); }
+            if failure.is_none(){
+                let event_id=Uuid::new_v4().to_string();
+                if let Err(e)=crate::postgres::pg_enqueue_domain_outbox(
+                    &mut tx,&event_id,"agent","patch_batch",&batch_id,
+                    "agent.patch_batch.rolled_back",&payload,&event_id,chrono::Utc::now().timestamp()
+                ).await {failure=Some(e);}
+            }
         }
         if let Some(error)=failure {
             let _=tx.rollback().await;
@@ -3544,72 +3521,7 @@ pub async fn rollback_patch_batch(
             "audit_recorded":true,"idempotent_replay":false
         })));
     }
-    let task = workspace_writer_task("workspace.patch_batch.rollback");
-    let writer_result = match state
-        .agent_writer
-        .submit_patch_batch_rollback_task(&task, command)
-        .await
-    {
-        Ok(ticket) => ticket
-            .wait()
-            .await
-            .map(|result| result.returned_text.unwrap_or_else(|| "{}".into())),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = writer_result {
-        // A Writer commit error can be ambiguous. Read the durable marker before
-        // compensating files, so a committed rollback is never undone blindly.
-        let committed = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM project_patch_batch_rollbacks
-             WHERE batch_id=? AND project_id=? AND status='rolled_back'",
-        )
-        .bind(&batch_id)
-        .bind(&project_id)
-        .fetch_one(&state.agent_db)
-        .await
-        .unwrap_or(0)
-            > 0;
-        if !committed {
-            let mut compensation_errors = Vec::new();
-            for restored_index in restored.iter().rev() {
-                let item = &files[*restored_index];
-                match tokio::fs::read(&item.file).await {
-                    Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
-                        if let Err(restore_error) =
-                            atomic_replace(&item.file, item.proposed.as_bytes()).await
-                        {
-                            compensation_errors.push(format!("{}: {}", item.path, restore_error));
-                        }
-                    }
-                    Ok(current) if patch_engine::sha256_hex(&current) == item.applied_hash => {}
-                    _ => compensation_errors.push(format!(
-                        "{}: content changed; compensation refused",
-                        item.path
-                    )),
-                }
-            }
-            for held in &locked {
-                release_patch_lock(&state, held).await;
-            }
-            let suffix = if compensation_errors.is_empty() {
-                String::new()
-            } else {
-                format!("; compensation issues: {}", compensation_errors.join(", "))
-            };
-            return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Rollback state commit failed: {error}{suffix}"),
-            ));
-        }
-    }
-    for held in &locked {
-        release_patch_lock(&state, held).await;
-    }
-    Ok(Json(
-        json!({"batch_id":batch_id,"status":"rolled_back","file_count":files.len(),"audit_recorded":true,"idempotent_replay":false}),
-    ))
 }
-
 pub async fn approve_patch_batch(
     State(state):State<Arc<AppState>>,
     Path((project_id,batch_id)):Path<(String,String)>,
