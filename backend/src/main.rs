@@ -1277,7 +1277,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
     if let Some(postgres_pools) = postgres_pool.as_ref() {
-        println!("CRAI PostgreSQL foundation verified (repository migration 0069); SQLite remains active only for domains not yet cut over.");
+        println!("CRAI PostgreSQL foundation verified (repository migration 0070); SQLite remains active only for domains not yet cut over.");
         postgres::inventory_sqlite_schema(postgres_pools, &databases.user, &databases.agent)
             .await?;
         for source_database in ["user", "agent"] {
@@ -1431,7 +1431,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         asset_research::recover_interrupted_jobs(&agent_writer).await?;
     }
-    match memory_lifecycle::reconcile_terminal_runs_queued(&user_writer).await {
+    match memory_lifecycle::reconcile_terminal_runs_queued(&user_writer,postgres_pool.as_ref().map(|p|&p.user)).await {
         Ok(reclaimed) if reclaimed > 0 => {
             println!("Working Memory recovery: {reclaimed} terminal run(s) reclaimed.");
         }
@@ -1686,7 +1686,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     spawn_agent_outbox_consumer(state.clone());
     spawn_knowledge_outbox_consumer(state.clone());
     spawn_asset_outbox_consumer(state.clone());
-    memory_lifecycle::spawn_cleanup_worker_queued(state.user_writer.clone(), state.user_db.clone());
+    memory_lifecycle::spawn_cleanup_worker_queued(state.user_writer.clone(),state.user_db.clone(),state.postgres.as_ref().map(|p|p.user.clone()));
     engineering_intelligence::spawn_experience_evaluation_worker(
         state.agent_db.clone(),
         state.agent_writer.clone(),
@@ -13629,7 +13629,7 @@ async fn chat(
             guard.disarm();
         }
         if let Err(error) =
-            memory_lifecycle::release_run_queued(&state.user_writer, query_execution_id.clone())
+            memory_lifecycle::release_run_queued(&state.user_writer,query_execution_id.clone(),state.postgres.as_ref().map(|p|&p.user))
                 .await
         {
             eprintln!("Working Memory cleanup deferred for {query_execution_id}: {error}");
