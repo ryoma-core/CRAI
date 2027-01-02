@@ -3952,6 +3952,7 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                         let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
                         let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or(0);
                         let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
+                        let schema_version = event.get("schema_version").and_then(Value::as_i64).unwrap_or(0);
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
                         let source_id = payload.get("source_id").and_then(Value::as_str).unwrap_or_default();
                         let version_id = payload.get("source_version_id").and_then(Value::as_str).unwrap_or_default();
@@ -4040,6 +4041,7 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                         let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
                         let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or(0);
                         let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
+                        let schema_version = event.get("schema_version").and_then(Value::as_i64).unwrap_or(0);
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
                         let message_id = payload.get("message_id").and_then(Value::as_str).unwrap_or_default();
                         let lease_pool=pool.clone();
@@ -4218,6 +4220,7 @@ fn spawn_asset_outbox_consumer(state: Arc<AppState>) {
                         let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
                         let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or(0);
                         let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        let schema_version = event.get("schema_version").and_then(Value::as_i64).unwrap_or(0);
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
                         let lease_pool = pool.clone();
                         let lease_event_id = event_id.clone();
@@ -4235,6 +4238,7 @@ fn spawn_asset_outbox_consumer(state: Arc<AppState>) {
                             }
                         });
                         let result = if event_id.is_empty() || generation < 1
+                            || schema_version != 1
                             || !valid_asset_outbox_payload(&event_type, &payload)
                         {
                             Err(format!("Malformed or unsupported Asset outbox event: {event_type}"))
