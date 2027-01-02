@@ -1995,13 +1995,28 @@ pub async fn update_project_task(
 pub async fn list_projects(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
+    if let Some(pools) = state.postgres.as_ref() {
+        let rows = sqlx::query(
+            "SELECT id,name,description,root_path,created_at::text AS created_at,
+                    updated_at::text AS updated_at
+             FROM agent.projects ORDER BY updated_at DESC"
+        ).fetch_all(&pools.agent).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let items = rows.into_iter().map(|row| json!({
+            "id": row.get::<String,_>("id"),
+            "name": row.get::<String,_>("name"),
+            "description": row.get::<Option<String>,_>("description"),
+            "root_path": row.get::<Option<String>,_>("root_path"),
+            "created_at": row.get::<String,_>("created_at"),
+            "updated_at": row.get::<String,_>("updated_at")
+        })).collect();
+        return Ok(Json(items));
+    }
     let rows = sqlx::query(
         "SELECT id, name, description, root_path, created_at, updated_at
          FROM projects ORDER BY updated_at DESC",
-    )
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    ).fetch_all(&state.agent_db).await
+     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let items = rows
         .into_iter()
@@ -2068,31 +2083,45 @@ pub async fn connect_project(
     let root_path = canonical_path.to_string_lossy().to_string();
     let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
 
-    let project_exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if project_exists == 0 {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
-    }
-    let duplicate = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM projects WHERE root_path = ? AND id <> ?",
-    )
-    .bind(&root_path)
-    .bind(&id)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if duplicate > 0 {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "This directory is already registered to another project",
-        ));
-    }
-    state
-        .agent_writer
-        .execute(
+    let project_name: String = if let Some(pools) = state.postgres.as_ref() {
+        let mut tx = pools.agent.begin().await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let project = sqlx::query("SELECT name FROM agent.projects WHERE id=$1 FOR UPDATE")
+            .bind(&id).fetch_optional(&mut *tx).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+        let duplicate: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.projects WHERE root_path=$1 AND id<>$2)"
+        ).bind(&root_path).bind(&id).fetch_one(&mut *tx).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if duplicate {
+            return Err(api_error(StatusCode::CONFLICT,
+                "This directory is already registered to another project"));
+        }
+        sqlx::query("UPDATE agent.projects SET root_path=$1,updated_at=now() WHERE id=$2")
+            .bind(&root_path).bind(&id).execute(&mut *tx).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let name: String = project.get("name");
+        tx.commit().await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        name
+    } else {
+        let project_exists = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM projects WHERE id = ?"
+        ).bind(&id).fetch_one(&state.agent_db).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if project_exists == 0 {
+            return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+        }
+        let duplicate = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM projects WHERE root_path = ? AND id <> ?"
+        ).bind(&root_path).bind(&id).fetch_one(&state.agent_db).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if duplicate > 0 {
+            return Err(api_error(StatusCode::CONFLICT,
+                "This directory is already registered to another project"));
+        }
+        state.agent_writer.execute(
             "workspace.connect_project_root",
             vec![crate::sqlite_writer::WriteStatement::new(
                 "UPDATE projects SET root_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -2100,20 +2129,12 @@ pub async fn connect_project(
                     crate::sqlite_writer::SqliteValue::Text(root_path.clone()),
                     crate::sqlite_writer::SqliteValue::Text(id.clone()),
                 ],
-            )
-            .expect_rows_affected(1)],
-        )
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    // Every connected project must have exactly one durable, project-owned
-    // archive conversation. The lifecycle lock makes this check-and-create
-    // sequence idempotent across concurrent connect requests.
-    let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            ).expect_rows_affected(1)],
+        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        sqlx::query_scalar("SELECT name FROM projects WHERE id = ?")
+            .bind(&id).fetch_one(&state.agent_db).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    };
     let existing_conversation: Option<String> = sqlx::query_scalar(
         "SELECT id FROM conversations WHERE project_id = ? ORDER BY created_at ASC, id ASC LIMIT 1",
     )
