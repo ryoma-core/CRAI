@@ -292,7 +292,7 @@ pub async fn pg_enqueue_domain_outbox(
     // The consumer contract is inserted in the caller's aggregate transaction.
     let consumer = match domain {
         "agent" => Some("crai-elasticsearch-agent-v1"),
-        "knowledge" => Some("crai-elasticsearch-knowledge-v1"),
+        "knowledge" => Some("crai-postgres-knowledge-confirm-v1"),
         "asset" => Some("crai-elasticsearch-asset-v1"),
         _ => None,
     };
