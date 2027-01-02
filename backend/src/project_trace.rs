@@ -812,6 +812,39 @@ async fn project_trace_postgres(
         }));
     }
 
+    let scan_rows=sqlx::query(
+        "SELECT id,root_path,scanned_at_unix,total_files,total_bytes,hashed_files,skipped_hash_files,scan_errors,truncated
+         FROM agent.workspace_scan_runs WHERE project_id=$1 AND persistence_status='complete'
+         ORDER BY scanned_at_unix DESC,id DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in scan_rows {
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("scanned_at_unix"),
+            "kind":"workspace_scan","root_path":bounded_preview(&row.get::<String,_>("root_path"),1024),
+            "total_files":row.get::<i64,_>("total_files"),"total_bytes":row.get::<i64,_>("total_bytes"),
+            "hashed_files":row.get::<i64,_>("hashed_files"),"skipped_hash_files":row.get::<i64,_>("skipped_hash_files"),
+            "scan_errors":row.get::<i64,_>("scan_errors"),"truncated":row.get::<bool,_>("truncated"),
+            "replay":{"available":false,"reason":"A workspace scan is an observation; rerunning it requires a new scan request"}
+        }));
+    }
+    let snapshot_rows=sqlx::query(
+        "SELECT id,name,description,root_path,created_at_unix,file_count,total_bytes,manifest_sha256,status
+         FROM agent.snapshots WHERE project_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in snapshot_rows {
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
+            "kind":"project_snapshot","name":row.get::<String,_>("name"),
+            "description":row.get::<Option<String>,_>("description"),
+            "root_path":bounded_preview(&row.get::<String,_>("root_path"),1024),
+            "file_count":row.get::<i64,_>("file_count"),"total_bytes":row.get::<i64,_>("total_bytes"),
+            "manifest_sha256":row.get::<String,_>("manifest_sha256"),"status":row.get::<String,_>("status"),
+            "replay":{"available":false,"reason":"Snapshots are immutable recovery points and are never restored by timeline playback"}
+        }));
+    }
+
     let repair_attempt_rows=sqlx::query(
         "SELECT id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix
          FROM agent.agent_run_repair_attempts WHERE project_id=$1
@@ -876,10 +909,10 @@ async fn project_trace_postgres(
         "storage":"postgresql",
         "sources":["project_execution_audit","cross_system_events","query_executions","retrieval_runs",
             "agent_runs","agent_run_role_states","agent_task_dispatches","asset_jobs","asset_promotions",
-            "agent_run_repair_attempts","agent_repair_runs","agent_experiences"],
+            "agent_run_repair_attempts","agent_repair_runs","agent_experiences","workspace_scan_runs","snapshots"],
         "coverage":{
-            "postgresql_sources":12,
-            "sqlite_only_sources":["project_patch_batches","workspace_scan_runs","snapshots","cognitive_experiences"],
+            "postgresql_sources":14,
+            "sqlite_only_sources":["project_patch_batches","cognitive_experiences"],
             "complete":false
         },
         "events":events,
