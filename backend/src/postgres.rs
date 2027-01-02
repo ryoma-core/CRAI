@@ -4069,6 +4069,20 @@ pub async fn pg_commit_knowledge_artifact(
        .bind(&claim.id).bind(&persisted_id).bind(&claim.claim_text).bind(&claim.evidence_reference).bind(artifact.created_at_unix)
        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
     }
+    let event_id=format!("knowledge-artifact:{persisted_id}:committed");
+    let payload=serde_json::json!({
+        "artifact_id":persisted_id,
+        "source_version_id":artifact.source_version_id,
+        "artifact_type":artifact.artifact_type,
+        "content_sha256":artifact.content_sha256,
+        "term_count":terms.len(),
+        "claim_count":claims.len(),
+        "created_at_unix":artifact.created_at_unix
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,&event_id,"knowledge","artifact",&persisted_id,
+        "knowledge.artifact.committed",&payload,&event_id,artifact.created_at_unix
+    ).await.map_err(|e|format!("Knowledge artifact Outbox enqueue failed: {e}"))?;
     tx.commit().await.map_err(|e|e.to_string())?;
     Ok(persisted_id)
 }
