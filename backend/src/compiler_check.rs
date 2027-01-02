@@ -1700,12 +1700,10 @@ async fn create_check_inner(
     project_id: String,
     payload: Option<Json<CreateCheckRequest>>,
 ) -> ApiResult {
-    ensure_schema(&state.agent_db).await.map_err(|_| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Compiler check schema is unavailable",
-        )
-    })?;
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if !postgres_enabled {
+        ensure_schema(&state.agent_db).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Compiler check schema is unavailable"))?;
+    }
 
     let requested_command = payload.as_ref().and_then(|value| value.command.as_deref());
     let Some((command_display, command_args, is_test)) = requested_command_spec(requested_command)
@@ -1752,13 +1750,12 @@ async fn create_check_inner(
     };
 
     let check_id = Uuid::new_v4().to_string();
-    let project_root = authorize_and_record_start(
-        state.clone(),
-        project_id.clone(),
-        check_id.clone(),
-        command_display.clone(),
-    )
-    .await?;
+    let project_root=if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Compiler Check repository is unavailable"))?.agent;
+        authorize_and_record_start_postgres(pool,project_id.clone(),check_id.clone(),command_display.clone()).await?
+    }else{
+        authorize_and_record_start(state.clone(),project_id.clone(),check_id.clone(),command_display.clone()).await?
+    };
     crate::cross_system_ledger::global_policy::evaluate_non_job_execution(
         "compiler_check",
         if is_test { "cargo_test" } else { "cargo_check" },
@@ -1817,9 +1814,7 @@ async fn create_check_inner(
     let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
     let finished_at_unix = now_unix();
 
-    if persist_check_result_queued(
-        &state.agent_writer,
-        PersistCompilerCheckResultCommand {
+    let persist_command=PersistCompilerCheckResultCommand {
             project_id: project_id.clone(),
             check_id: check_id.clone(),
             command_display: command_display.clone(),
@@ -1837,20 +1832,21 @@ async fn create_check_inner(
             started_at_unix,
             finished_at_unix,
             duration_ms,
-        },
-    )
-    .await
-    .is_err()
-    {
+        };
+    let persist_result=if postgres_enabled {
+        match state.postgres.as_ref(){
+            Some(pools)=>persist_compiler_check_result_postgres(&pools.agent,persist_command).await.map(|_|()),
+            None=>Err("PostgreSQL Compiler Check repository is unavailable".to_owned())
+        }
+    }else{
+        persist_check_result_queued(&state.agent_writer,persist_command).await
+    };
+    if persist_result.is_err(){
         drop(permit);
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Compiler result and completion audit could not be committed atomically",
-                "check_id": check_id,
-                "execution_started_audit_recorded": true
-            })),
-        ));
+        return Err((StatusCode::INTERNAL_SERVER_ERROR,Json(json!({
+            "error":"Compiler result and completion audit could not be committed atomically",
+            "check_id":check_id,"execution_started_audit_recorded":true
+        }))));
     }
 
     drop(permit);
