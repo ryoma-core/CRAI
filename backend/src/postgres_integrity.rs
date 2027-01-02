@@ -151,11 +151,12 @@ pub async fn append_cross_system_event(
             occurred_at_unix,payload_json,evidence_refs_json,payload_sha256,
             payload_canonical_json,evidence_refs_canonical_json,
             previous_hash,event_hash,received_at_unix
-         ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$9,$10,$12,$13,$14)"
+         ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$12,$13,$14,$15,$16)"
     )
     .bind(&id).bind(project_id).bind(&source).bind(&event_type).bind(&external_event_id)
     .bind(&correlation_id).bind(&actor).bind(occurred_at_unix).bind(&payload_json)
-    .bind(&evidence_refs_json).bind(&payload_sha256).bind(&previous_hash).bind(&hash)
+    .bind(&evidence_refs_json).bind(&payload_sha256).bind(&payload_json)
+    .bind(&evidence_refs_json).bind(&previous_hash).bind(&hash)
     .bind(received_at_unix).execute(&mut *conn).await
     .map_err(|e| format!("Cross-system event insert failed: {e}"))?;
     Ok(json!({"id":id,"event_hash":hash,"previous_hash":previous_hash,
