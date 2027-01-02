@@ -334,3 +334,14 @@ A consolidated Windows CI run is requested for the current PostgreSQL cutover ch
 - Project deletion now invokes the PostgreSQL Snapshot orphan-blob collector instead of the SQLite Writer-backed collector.
 - SQLite Snapshot collector helpers remain in the module for legacy/test cleanup and have not yet been removed. Workspace Project/Patch Batch/Task APIs still contain other SQLite Writer/Pool references.
 - Snapshot file creation and PostgreSQL metadata commit remain a cross-resource lifecycle: failed metadata commits can leave unreferenced blobs, which the PostgreSQL collector reclaims on a later maintenance pass. This path has not yet been exercised against a live PostgreSQL instance.
+
+## 2027-01-02 follow-up: Workspace Project, Task and Patch Batch cutover
+
+- Workspace Project create/connect/update/delete handlers now use PostgreSQL directly; their handler-level SQLite repository and Writer fallback paths were removed. Project create/connect continue to use the Agent Outbox as the durable cross-domain archive-conversation synchronization path.
+- Project Task list/create and ready-task dependency/lease diagnostics now query PostgreSQL directly. Task creation appends project audit and Outbox events in the same transaction.
+- Patch Proposal apply/rollback/recovery and lock acquisition/release now use PostgreSQL; Patch Proposal create/approve/reject/apply/rollback/recovery mutations append Outbox events with their PostgreSQL state changes.
+- Patch Batch create/list/detail/approve/apply/rollback now use PostgreSQL rather than the SQLite Writer. Create/approve/apply/rollback persist Outbox events transactionally. PostgreSQL workspace impact analysis was ported from the former SQLite-only analysis and is now used during Patch Batch creation.
+- Snapshot create/list/detail/restore and post-project-delete blob reclamation now use PostgreSQL metadata; Snapshot creation also writes its Outbox event transactionally.
+- `workspace.rs` no longer references `AppState.agent_db` or `AppState.agent_writer` in active HTTP handlers. SQLite transaction helper types and compatibility/test functions remain in the module and require a separate isolation/removal pass.
+- Startup still initializes SQLite databases and Writer queues for legacy migration/preflight and other background code. Do not remove those startup resources until every remaining module has been audited and any one-time migration tooling is isolated from normal runtime.
+- No Rust compile/test or live PostgreSQL verification is claimed for these changes.
