@@ -6,7 +6,7 @@ use axum::{
 use quote::ToTokens;
 use serde::Serialize;
 use serde_json::{json, Value};
-use sqlx::{Row, SqlitePool};
+use sqlx::{PgPool, Row};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -1098,117 +1098,63 @@ pub async fn search_project_symbols(
         return Ok(json!({"status":"skipped","reason":"no_searchable_terms","results":[]}));
     }
 
-    let scan_id: Option<String> = {
-        let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
-        sqlx::query_scalar(
-            "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1",
-        )
-        .bind(project_id)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|error| error.to_string())?
-    };
-    let Some(scan_id) = scan_id else {
+    let scan_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM agent.workspace_scan_runs WHERE project_id=$1
+         ORDER BY scanned_at_unix DESC,id DESC LIMIT 1"
+    ).bind(project_id).fetch_optional(&pool).await.map_err(|error|error.to_string())?;
+    let Some(scan_id)=scan_id else {
         return Ok(json!({"status":"unavailable","reason":"project_not_scanned","results":[]}));
     };
+    let rows=sqlx::query(
+        "SELECT path,analysis_json FROM agent.workspace_semantic_files
+         WHERE scan_id=$1 AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000"
+    ).bind(&scan_id).fetch_all(&pool).await.map_err(|error|error.to_string())?;
 
-    let rows = {
-        let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
-        sqlx::query(
-            "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000",
-        )
-        .bind(scan_id.clone())
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(|error| error.to_string())?
-    };
-
-    let mut matches = Vec::new();
-    let mut malformed_records = 0usize;
+    let mut matches=Vec::new();
+    let mut malformed_records=0usize;
     for row in rows {
-        let path: String = row.get("path");
-        let raw: String = row.get("analysis_json");
-        let value: Value = match serde_json::from_str(&raw) {
-            Ok(value) => value,
-            Err(_) => {
-                malformed_records += 1;
-                continue;
-            }
-        };
-        let Some(symbols) = value.get("symbols").and_then(Value::as_array) else {
-            continue;
-        };
+        let path:String=row.get("path");
+        let value:Value=row.try_get("analysis_json").map_err(|error|error.to_string())?;
+        let Some(symbols)=value.get("symbols").and_then(Value::as_array) else { continue; };
         for symbol in symbols {
-            let name = symbol
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let qualified = symbol
-                .get("qualified_name")
-                .and_then(Value::as_str)
-                .unwrap_or(name);
-            let name_lower = name.to_lowercase();
-            let qualified_lower = qualified.to_lowercase();
-            let score = query_terms
-                .iter()
-                .map(|term| {
-                    if name_lower == *term || qualified_lower == *term {
-                        4
-                    } else if name_lower.starts_with(term) || qualified_lower.starts_with(term) {
-                        3
-                    } else if name_lower.contains(term) || qualified_lower.contains(term) {
-                        2
-                    } else {
-                        0
-                    }
-                })
-                .sum::<i32>();
-            if score > 0 {
-                matches.push((score, path.clone(), symbol.clone()));
-            }
+            let name=symbol.get("name").and_then(Value::as_str).unwrap_or_default();
+            let qualified=symbol.get("qualified_name").and_then(Value::as_str).unwrap_or(name);
+            let name_lower=name.to_lowercase();
+            let qualified_lower=qualified.to_lowercase();
+            let score=query_terms.iter().map(|term|{
+                if name_lower==*term||qualified_lower==*term {4}
+                else if name_lower.starts_with(term)||qualified_lower.starts_with(term){3}
+                else if name_lower.contains(term)||qualified_lower.contains(term){2}
+                else {0}
+            }).sum::<i32>();
+            if score>0 { matches.push((score,path.clone(),symbol.clone())); }
         }
     }
-    matches.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| left.1.cmp(&right.1))
-            .then_with(|| {
-                left.2["qualified_name"]
-                    .as_str()
-                    .cmp(&right.2["qualified_name"].as_str())
-            })
-    });
-    matches.truncate(limit.clamp(1, 30));
-    let results = matches
-        .into_iter()
-        .map(|(score, path, symbol)| {
-            json!({
-                "path": path,
-                "score": score,
-                "symbol": symbol
-            })
-        })
-        .collect::<Vec<_>>();
+    matches.sort_by(|left,right|right.0.cmp(&left.0)
+        .then_with(||left.1.cmp(&right.1))
+        .then_with(||left.2["qualified_name"].as_str().cmp(&right.2["qualified_name"].as_str())));
+    matches.truncate(limit.clamp(1,30));
+    let results=matches.into_iter().map(|(score,path,symbol)|json!({
+        "path":path,"score":score,"symbol":symbol
+    })).collect::<Vec<_>>();
     Ok(json!({
-        "status":"executed",
-        "scan_id":scan_id,
-        "result_count":results.len(),
-        "malformed_records":malformed_records,
-        "ranking":"exact_then_prefix_then_substring",
-        "results":results
+        "status":"executed","scan_id":scan_id,"result_count":results.len(),
+        "malformed_records":malformed_records,"ranking":"exact_then_prefix_then_substring",
+        "results":results,"storage":"postgresql"
     }))
 }
-
 pub async fn analyze_project(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Agent workspace repository is unavailable"}))
+    ))?.agent;
     let scan_id: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1",
-    ).bind(&project_id).fetch_optional(&state.agent_db).await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":e.to_string()}))))?;
+        "SELECT id FROM agent.workspace_scan_runs WHERE project_id=$1 ORDER BY scanned_at_unix DESC,id DESC LIMIT 1"
+    ).bind(&project_id).fetch_optional(pool).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
     let scan_id = scan_id.ok_or_else(|| {
         (
             StatusCode::NOT_FOUND,
@@ -1216,9 +1162,9 @@ pub async fn analyze_project(
         )
     })?;
     let rows = sqlx::query(
-        "SELECT path,analysis_json FROM workspace_semantic_files WHERE scan_id=? AND language='rust' AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000",
-    ).bind(&scan_id).fetch_all(&state.agent_db).await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":e.to_string()}))))?;
+        "SELECT path,analysis_json FROM agent.workspace_semantic_files WHERE scan_id=$1 AND language='rust' AND analysis_json IS NOT NULL ORDER BY path LIMIT 5000"
+    ).bind(&scan_id).fetch_all(pool).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
     let mut files = Vec::new();
     let mut data_flow_edges = Vec::new();
     let mut taint_findings = Vec::new();
@@ -1236,11 +1182,9 @@ pub async fn analyze_project(
     let mut malformed = 0usize;
     for row in rows {
         let path: String = row.get("path");
-        let raw: String = row.get("analysis_json");
-        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-            malformed += 1;
-            continue;
-        };
+        let value: Value = row.try_get("analysis_json").map_err(|error|(
+            StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":error.to_string()}))
+        ))?;
         if let Some(program) = value.get("program_analysis") {
             if let Some(edges) = program.get("data_flow_edges").and_then(Value::as_array) {
                 data_flow_edges.extend(edges.iter().cloned().map(|mut edge| {
