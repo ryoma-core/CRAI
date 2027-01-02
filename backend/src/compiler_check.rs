@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 #[cfg(test)]
 use sqlx::Connection;
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{PgPool, Row, SqliteConnection, SqlitePool};
 use std::{
     collections::HashMap,
     env,
@@ -555,6 +555,104 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
     })?;
 
     Ok(json!({"authorized":true,"canonical_root":canonical_root.to_string_lossy()}))
+}
+
+async fn authorize_and_record_start_postgres(
+    pool:&PgPool,project_id:String,check_id:String,command_display:String
+)->Result<PathBuf,ApiError>{
+    let mut tx=pool.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let project=sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1 FOR SHARE")
+        .bind(&project_id).fetch_optional(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let Some(project)=project else{
+        crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"compiler_check.denied",Some(&check_id),"system:compiler-check",json!({"reason":"project_not_found","command":command_display}),now_unix()).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));
+    };
+    let root_path:Option<String>=project.get("root_path");
+    let Some(root_path)=root_path else{
+        crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"compiler_check.denied",Some(&check_id),"system:compiler-check",json!({"reason":"project_root_missing","command":command_display}),now_unix()).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Err(api_error(StatusCode::CONFLICT,"Project directory is not connected"));
+    };
+    let canonical_root=tokio::fs::canonicalize(&root_path).await.map_err(|_|api_error(StatusCode::CONFLICT,"Connected project directory is unavailable"))?;
+    if !tokio::fs::metadata(&canonical_root).await.is_ok_and(|m|m.is_dir()){
+        return Err(api_error(StatusCode::CONFLICT,"Connected project root is not a directory"));
+    }
+    let rows=sqlx::query("SELECT id,resource_scope,expires_at_unix,created_at_unix,one_time,consumed_at_unix,revoked_at_unix FROM agent.project_permission_grants WHERE project_id=$1 AND capability='process.execute' ORDER BY created_at_unix DESC,id DESC FOR UPDATE")
+        .bind(&project_id).fetch_all(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let grants:Vec<GrantCandidate>=rows.into_iter().map(|r|GrantCandidate{
+        id:r.get("id"),resource_scope:r.get("resource_scope"),expires_at_unix:r.get("expires_at_unix"),
+        created_at_unix:r.get("created_at_unix"),one_time:r.get("one_time"),
+        consumed_at_unix:r.get("consumed_at_unix"),revoked_at_unix:r.get("revoked_at_unix")
+    }).collect();
+    let grant=match evaluate_grants(&grants,now_unix()){
+        Ok(g)=>g.clone(),
+        Err(reason)=>{
+            crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"compiler_check.denied",Some(&check_id),"system:compiler-check",
+                json!({"reason":reason.as_str(),"required_capability":"process.execute","required_scope":"project","command":command_display}),now_unix())
+                .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            return Err(api_error(StatusCode::FORBIDDEN,format!("Compiler check denied: {}",reason.as_str())));
+        }
+    };
+    if grant.one_time{
+        let consumed=sqlx::query("UPDATE agent.project_permission_grants SET consumed_at_unix=$1 WHERE id=$2 AND project_id=$3 AND consumed_at_unix IS NULL AND revoked_at_unix IS NULL AND expires_at_unix>$1")
+            .bind(now_unix()).bind(&grant.id).bind(&project_id).execute(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if consumed.rows_affected()!=1{return Err(api_error(StatusCode::FORBIDDEN,"Compiler check denied: execution grant is no longer valid"));}
+    }
+    crate::postgres_integrity::append_project_audit(&mut tx,&project_id,
+        if command_display==CARGO_TEST_DISPLAY{"cargo_test.started"}else{"compiler_check.started"},
+        Some(&check_id),"system:compiler-check",
+        json!({"command":command_display,"working_directory":canonical_root.to_string_lossy(),"grant_id":grant.id,"warning":CODE_EXECUTION_WARNING}),now_unix())
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(canonical_root)
+}
+
+async fn persist_compiler_check_result_postgres(pool:&PgPool,command:PersistCompilerCheckResultCommand)->Result<usize,String>{
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let diagnostics=serde_json::from_str::<Value>(&command.diagnostics_json).unwrap_or(json!([]));
+    sqlx::query("INSERT INTO agent.compiler_checks(id,project_id,command,status,exit_code,timed_out,output_limited,stdout,stderr,diagnostics_json,malformed_json_lines,error_code,started_at_unix,finished_at_unix,duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)")
+        .bind(&command.check_id).bind(&command.project_id).bind(&command.command_display).bind(&command.status)
+        .bind(command.exit_code.map(i64::from)).bind(command.timed_out).bind(command.output_limited)
+        .bind(&command.stdout).bind(&command.stderr).bind(&diagnostics).bind(command.malformed_json_lines)
+        .bind(&command.error_code).bind(command.started_at_unix).bind(command.finished_at_unix).bind(command.duration_ms)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let links=sqlx::query("SELECT id,task_id,test_kind FROM agent.acceptance_test_links WHERE project_id=$1 AND test_ref=$2 AND (($3=TRUE AND test_kind IN ('cargo_test','integration_test')) OR ($3=FALSE AND test_kind='compiler_check')) ORDER BY task_id,criterion_id,id FOR UPDATE")
+        .bind(&command.project_id).bind(&command.command_display).bind(command.is_test)
+        .fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+    let mut attached=0usize;
+    for link in links{
+        let link_id:String=link.get("id");let task_id:String=link.get("task_id");let test_kind:String=link.get("test_kind");
+        let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM created_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'")
+            .bind(&command.project_id).bind(&task_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+        let fresh=latest_patch_at.is_none_or(|patched|command.started_at_unix>patched);
+        let succeeded=command.status=="succeeded"&&command.exit_code==Some(0)&&!command.timed_out&&!command.output_limited;
+        let evidence_status=if !fresh{"stale"}else if succeeded{"passed"}else{"failed"};
+        let evidence=json!({"check_id":command.check_id,"execution_kind":test_kind,"command":command.command_display,
+            "status":command.status,"exit_code":command.exit_code,"timed_out":command.timed_out,"output_limited":command.output_limited,
+            "started_at_unix":command.started_at_unix,"finished_at_unix":command.finished_at_unix,
+            "latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":fresh,"automatic_attachment":true});
+        let updated=sqlx::query("UPDATE agent.acceptance_test_links SET status=$1,compiler_check_id=$2,evidence_json=$3,updated_at_unix=$4 WHERE id=$5 AND project_id=$6 AND task_id=$7 AND test_kind=$8 AND test_ref=$9")
+            .bind(evidence_status).bind(&command.check_id).bind(&evidence).bind(command.finished_at_unix)
+            .bind(&link_id).bind(&command.project_id).bind(&task_id).bind(&test_kind).bind(&command.command_display)
+            .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if updated.rows_affected()==1{
+            attached+=1;
+            crate::postgres_integrity::append_project_audit(&mut tx,&command.project_id,"acceptance.evidence_auto_attached",Some(&link_id),"system:compiler-check",
+                json!({"task_id":task_id,"check_id":command.check_id,"status":evidence_status,"fresh_after_latest_patch":fresh,"automatic":true}),command.finished_at_unix)
+                .await.map_err(|e|e.to_string())?;
+        }
+    }
+    crate::postgres_integrity::append_project_audit(&mut tx,&command.project_id,
+        if command.command_display.contains(" --test "){"integration_test.completed"}else if command.is_test{"cargo_test.completed"}else{"compiler_check.completed"},
+        Some(&command.check_id),"system:compiler-check",
+        json!({"command":command.command_display,"status":command.status,"exit_code":command.exit_code,"timed_out":command.timed_out,
+            "output_limited":command.output_limited,"malformed_json_lines":command.malformed_json_lines,"duration_ms":command.duration_ms,
+            "error_code":command.error_code,"acceptance_evidence_auto_attached":attached}),command.finished_at_unix)
+        .await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(attached)
 }
 
 async fn authorize_and_record_start(
