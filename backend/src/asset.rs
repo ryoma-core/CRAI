@@ -636,6 +636,565 @@ async fn authenticate_agent_postgres(
     Ok((device_id, project_id))
 }
 
+#[derive(Deserialize)]
+pub struct CreateAssetProject {
+    name: String,
+    description: Option<String>,
+    target_project_id: Option<String>,
+}
+pub async fn create_project(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(p): Json<CreateAssetProject>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let name = p.name.trim();
+    if name.is_empty() || name.len() > 120 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Project name must contain 1 to 120 characters",
+        ));
+    }
+    let target_project_id = validate_target_project(&state, p.target_project_id).await?;
+    if let Some(project_id) = target_project_id.as_deref() {
+        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project")
+            .await?;
+    }
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for Asset Project creation",
+            )
+        })?
+        .agent;
+    let id = Uuid::new_v4().to_string();
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    sqlx::query(
+        "INSERT INTO agent.asset_projects(id,name,description,target_project_id)
+         VALUES($1,$2,$3,$4)",
+    )
+    .bind(&id)
+    .bind(name)
+    .bind(p.description.as_deref())
+    .bind(target_project_id.as_deref())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let event_id = format!("{id}:created");
+    let payload = json!({
+        "asset_project_id": id,
+        "name": name,
+        "target_project_id": target_project_id,
+        "project_type": "asset"
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_project",
+        &id,
+        "asset.project.created",
+        &payload,
+        &event_id,
+        now(),
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "id": id,
+        "name": name,
+        "target_project_id": target_project_id,
+        "project_type": "asset",
+        "agent_status": "not_paired"
+    })))
+}
+
+pub async fn list_projects(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for Asset Project listing",
+            )
+        })?
+        .agent;
+    let rows = sqlx::query(
+        "SELECT p.id,p.name,p.description,p.target_project_id,p.created_at,
+                g.display_label AS game_project_directory_label,
+                a.id AS agent_id,a.name AS agent_name,
+                CASE
+                    WHEN a.status='revoked' THEN 'revoked'
+                    WHEN a.last_seen_unix IS NULL
+                      OR a.last_seen_unix < (extract(epoch from now())::BIGINT - 30)
+                    THEN 'offline'
+                    ELSE a.status
+                END AS agent_status,
+                a.blender_version,a.last_seen_unix
+         FROM agent.asset_projects p
+         LEFT JOIN agent.asset_game_project_directories g
+           ON g.asset_project_id=p.id AND g.game_project_id=p.target_project_id
+         LEFT JOIN agent.asset_agents a ON a.asset_project_id=p.id
+         ORDER BY p.updated_at DESC",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<String,_>("id"),
+                "name": row.get::<String,_>("name"),
+                "description": row.get::<Option<String>,_>("description"),
+                "target_project_id": row.get::<Option<String>,_>("target_project_id"),
+                "created_at": row.get::<String,_>("created_at"),
+                "game_project_directory_label": row.get::<Option<String>,_>("game_project_directory_label"),
+                "agent": row.get::<Option<String>,_>("agent_id").map(|id| json!({
+                    "id": id,
+                    "name": row.get::<Option<String>,_>("agent_name"),
+                    "status": row.get::<Option<String>,_>("agent_status"),
+                    "blender_version": row.get::<Option<String>,_>("blender_version"),
+                    "last_seen_unix": row.get::<Option<i64>,_>("last_seen_unix")
+                }))
+            })
+        })
+        .collect();
+    Ok(Json(json!({"items":items,"storage":"postgresql"})))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateAssetProjectTarget {
+    target_project_id: Option<String>,
+}
+
+pub async fn update_target_project(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<UpdateAssetProjectTarget>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    let target_project_id = validate_target_project(&state, request.target_project_id).await?;
+    if let Some(project_id) = target_project_id.as_deref() {
+        crate::agent_control::require_permission(&state, project_id, "workspace.write", "project")
+            .await?;
+    }
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for Asset Project updates",
+            )
+        })?
+        .agent;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let changed = sqlx::query(
+        "UPDATE agent.asset_projects SET target_project_id=$1 WHERE id=$2",
+    )
+    .bind(target_project_id.as_deref())
+    .bind(&id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if changed.rows_affected() == 0 {
+        return Err(err(StatusCode::NOT_FOUND, "Asset Project was not found"));
+    }
+    let timestamp = now();
+    let event_id = format!("{id}:target-project:{timestamp}:{}", Uuid::new_v4());
+    let payload = json!({
+        "asset_project_id": id,
+        "target_project_id": target_project_id,
+        "linked": target_project_id.is_some()
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_project",
+        &id,
+        "asset.project.target_updated",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "asset_project_id": id,
+        "target_project_id": target_project_id,
+        "linked": target_project_id.is_some()
+    })))
+}
+
+pub async fn create_pairing_code(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::agent_control::require_control_auth(&headers)?;
+    require_asset_project_write_postgres(&state, &id).await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for pairing-code creation",
+            )
+        })?
+        .agent;
+    let code = Uuid::new_v4().simple().to_string()[..16].to_uppercase();
+    let timestamp = now();
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    sqlx::query(
+        "INSERT INTO agent.asset_pairing_codes
+         (code_hash,asset_project_id,expires_at_unix,created_at_unix)
+         VALUES($1,$2,$3,$4)",
+    )
+    .bind(hash(&code))
+    .bind(&id)
+    .bind(timestamp + 600)
+    .bind(timestamp)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let event_id = format!("{id}:pairing-code:{timestamp}:{}", Uuid::new_v4());
+    let payload = json!({"asset_project_id":id,"expires_at_unix":timestamp+600});
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_project",
+        &id,
+        "asset.agent.pairing_code.created",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "project_id": id,
+        "pairing_code": code,
+        "expires_in_seconds": 600
+    })))
+}
+
+
+#[derive(Deserialize)]
+pub struct EnrollRequest {
+    pairing_code: String,
+    name: String,
+    os: String,
+    blender_path: Option<String>,
+    blender_version: Option<String>,
+}
+/// Consumes one pairing code inside the caller's BEGIN IMMEDIATE transaction.
+/// The conditional update is retained as a second guard even though the immediate
+/// transaction serializes competing enrollments across backend processes.
+async fn consume_pairing_code(
+    conn: &mut SqliteConnection,
+    code_hash: &str,
+    timestamp: i64,
+) -> Result<Option<String>, sqlx::Error> {
+    let project_id = sqlx::query_scalar::<_, String>(
+        "SELECT asset_project_id FROM asset_pairing_codes
+         WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>?",
+    )
+    .bind(code_hash)
+    .bind(timestamp)
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    let Some(project_id) = project_id else {
+        return Ok(None);
+    };
+
+    let consumed = sqlx::query(
+        "UPDATE asset_pairing_codes SET consumed_at_unix=?
+         WHERE code_hash=? AND consumed_at_unix IS NULL AND expires_at_unix>?",
+    )
+    .bind(timestamp)
+    .bind(code_hash)
+    .bind(timestamp)
+    .execute(&mut *conn)
+    .await?;
+
+    if consumed.rows_affected() != 1 {
+        return Ok(None);
+    }
+    Ok(Some(project_id))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrollAssetAgentCommand {
+    pub pairing_code_hash: String,
+    pub device_id: String,
+    pub name: String,
+    pub os: String,
+    pub token_hash: String,
+    pub blender_path: Option<String>,
+    pub blender_version: Option<String>,
+    pub timestamp_unix: i64,
+}
+
+pub async fn enroll_asset_agent_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &EnrollAssetAgentCommand,
+) -> Result<Value, String> {
+    let project_id = consume_pairing_code(
+        connection,
+        &command.pairing_code_hash,
+        command.timestamp_unix,
+    )
+    .await
+    .map_err(|error| format!("Asset pairing-code consumption failed: {error}"))?
+    .ok_or_else(|| {
+        "ASSET_PAIRING_CODE_INVALID: Pairing code is invalid, expired, or already used".to_owned()
+    })?;
+    sqlx::query(
+        "INSERT INTO asset_agents
+         (id,asset_project_id,name,os,token_hash,blender_path,blender_version,last_seen_unix,created_at_unix)
+         VALUES(?,?,?,?,?,?,?,?,?)",
+    )
+    .bind(&command.device_id).bind(&project_id).bind(&command.name).bind(&command.os)
+    .bind(&command.token_hash).bind(&command.blender_path).bind(&command.blender_version)
+    .bind(command.timestamp_unix).bind(command.timestamp_unix)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Asset Agent enrollment insert failed: {error}"))?;
+    Ok(json!({"device_id":command.device_id,"asset_project_id":project_id,"status":"paired"}))
+}
+
+pub async fn enroll_agent(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<EnrollRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let code = p.pairing_code.trim().to_uppercase();
+    let name = p.name.trim();
+    let os = p.os.trim();
+    if code.len() != 16
+        || !code.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || name.is_empty()
+        || name.len() > 128
+        || name.chars().any(char::is_control)
+        || os.is_empty()
+        || os.len() > 64
+        || os.chars().any(char::is_control)
+        || p.blender_path
+            .as_deref()
+            .is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control))
+        || p.blender_version
+            .as_deref()
+            .is_some_and(|value| value.len() > 128 || value.chars().any(char::is_control))
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid enrollment payload"));
+    }
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for Agent enrollment",
+            )
+        })?
+        .agent;
+    let timestamp = now();
+    let device_id = Uuid::new_v4().to_string();
+    let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let pairing = sqlx::query(
+        "SELECT asset_project_id FROM agent.asset_pairing_codes
+         WHERE code_hash=$1 AND consumed_at_unix IS NULL AND expires_at_unix>$2
+         FOR UPDATE",
+    )
+    .bind(hash(&code))
+    .bind(timestamp)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "ASSET_PAIRING_CODE_INVALID"))?;
+    let project_id: String = pairing
+        .try_get("asset_project_id")
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let consumed = sqlx::query(
+        "UPDATE agent.asset_pairing_codes
+         SET consumed_at_unix=$1
+         WHERE code_hash=$2 AND consumed_at_unix IS NULL AND expires_at_unix>$1",
+    )
+    .bind(timestamp)
+    .bind(hash(&code))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if consumed.rows_affected() != 1 {
+        return Err(err(StatusCode::UNAUTHORIZED, "ASSET_PAIRING_CODE_INVALID"));
+    }
+    sqlx::query(
+        "INSERT INTO agent.asset_agents
+         (id,asset_project_id,name,os,token_hash,blender_path,blender_version,
+          status,last_seen_unix,created_at_unix)
+         VALUES($1,$2,$3,$4,$5,$6,$7,'paired',$8,$8)",
+    )
+    .bind(&device_id)
+    .bind(&project_id)
+    .bind(name)
+    .bind(os)
+    .bind(hash(&token))
+    .bind(p.blender_path.as_deref())
+    .bind(p.blender_version.as_deref())
+    .bind(timestamp)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let event_id = format!("{device_id}:enrolled");
+    let payload = json!({
+        "agent_id": device_id,
+        "asset_project_id": project_id,
+        "name": name,
+        "os": os,
+        "status": "paired"
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_agent",
+        &device_id,
+        "asset.agent.enrolled",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "device_id": device_id,
+        "asset_project_id": project_id,
+        "token": token,
+        "status": "paired"
+    })))
+}
+
+async fn authenticate_agent_postgres(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, String), (StatusCode, Json<Value>)> {
+    let token = agent_token(headers)?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for Agent authentication",
+            )
+        })?
+        .agent;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let row = sqlx::query(
+        "SELECT id,asset_project_id,status
+         FROM agent.asset_agents
+         WHERE token_hash=$1 AND status IN ('paired','online')
+         FOR UPDATE",
+    )
+    .bind(hash(&token))
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| {
+        err(
+            StatusCode::UNAUTHORIZED,
+            "Agent token is not recognized or has been revoked",
+        )
+    })?;
+    let device_id: String = row.get("id");
+    let project_id: String = row.get("asset_project_id");
+    let previous_status: String = row.get("status");
+    let timestamp = now();
+    let changed = sqlx::query(
+        "UPDATE agent.asset_agents
+         SET last_seen_unix=$1,status='online'
+         WHERE id=$2 AND status IN ('paired','online')",
+    )
+    .bind(timestamp)
+    .bind(&device_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if changed.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "Agent was revoked while authentication was in progress",
+        ));
+    }
+    if previous_status != "online" {
+        let event_id = format!("{device_id}:online:{timestamp}");
+        let payload = json!({
+            "agent_id": device_id,
+            "asset_project_id": project_id,
+            "previous_status": previous_status,
+            "status": "online",
+            "last_seen_unix": timestamp
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_agent",
+            &device_id,
+            "asset.agent.online",
+            &payload,
+            &event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok((device_id, project_id))
+}
+
 pub async fn heartbeat_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
