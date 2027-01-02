@@ -23,9 +23,9 @@
 
 User writes require User reads, but the remaining flags still permit mixed per-domain routing. This is a staged migration model, not the target single-authority model in the Architecture Constitution.
 
-### 3. Asset still contains SQLite production fallback paths
+### 3. Asset HTTP route migration is advanced; SQLite infrastructure residue remains
 
-`backend/src/asset.rs` contains many `postgres_asset_enabled()` branches with direct `state.agent_db` reads and `state.agent_writer` writes in the alternate branch. It also retains `SqliteConnection`-typed helpers. The presence of PostgreSQL SQL in a handler does not prove the handler is PostgreSQL-only.
+The current Asset HTTP route implementation no longer references `state.agent_db` or `state.agent_writer`, and the per-domain `postgres_asset_enabled()` selector has been removed. Project, Agent, Command, Artifact, and major Job lifecycle routes now use PostgreSQL. However, SQLite transaction helpers, test compatibility, and production AppState/database initialization remain and need a complete call-graph audit before global SQLite removal. Asset background workers and all recovery paths still require independent verification.
 
 ### 4. Navigation HTTP and catalog runtime paths are PostgreSQL-authoritative
 
@@ -145,6 +145,20 @@ The current `backend/src/asset.rs` HTTP route implementation contains no direct 
 
 The migration has not been applied to the user's local PostgreSQL database in this session. Build, tests, and CI are not verified; these changes must not be treated as a completed cutover until the full verification gates pass.
 
+### 10. Chat QueryExecution and RetrievalRun persistence are PostgreSQL-only
+
+The Chat execution lifecycle now uses PostgreSQL Evidence persistence without consulting `CRAI_POSTGRES_EVIDENCE_WRITES`:
+
+- QueryExecution creation uses `pg_create_query_execution` and receives the monotonic fencing token.
+- QueryExecution heartbeat guard uses the PostgreSQL guard implementation.
+- RetrievalRun and channel/fallback detail persistence use `pg_persist_retrieval_run`.
+- Retrieval follow-up metadata, generation/review completion timestamps, and QueryExecution completion no longer use the SQLite writer fallback.
+- Working Memory cleanup for a completed Chat execution deletes from the PostgreSQL User repository.
+- Chat archive fallback uses `cold_archive::search_archives_postgres`.
+- The Chat handler no longer references `state.user_db` or `state.user_writer`, and contains no Evidence/User PostgreSQL feature-flag selection.
+
+This is a bounded Chat workflow cutover, not a claim that every User/Evidence endpoint, worker, or repository is PostgreSQL-only. The handler still contains Agent SQLite-backed task/project context paths that are part of the remaining Agent/Studio workflow migration.
+
 ## Required migration sequence
 
 1. **Inventory and classify:** enumerate every production SQLite open/read/write, writer queue, schema initializer, background worker, and route. Mark each as domain persistence, immutable artifact/file access, legacy import-only, or test-only.
@@ -169,4 +183,5 @@ The migration has not been applied to the user's local PostgreSQL database in th
 
 ## Next implementation target
 
+Continue with the remaining User and Evidence domain paths outside Chat: QueryExecution recovery/lease workers, message/conversation persistence and message-to-execution linking, Evidence record and retrieval lifecycle APIs, Outbox consumers, and User Working Memory/Cold Archive workers. Then finish Knowledge lifecycle and Runtime/Telemetry persistence. Keep global PostgreSQL-required startup and SQLite infrastructure removal until every domain path and recovery worker is migrated. Run the final full CI only after those implementation slices and source audits are complete.
 Continue the remaining domain cutover in this order: User and Evidence production read/write paths and their workers; Knowledge lifecycle repositories and generation metadata; Runtime and Telemetry persistence; Outbox consumers and recovery; then remove SQLite production initialization, pools, and queues globally. Do not start the final full CI run until all source migration slices and verification fixes are complete.
