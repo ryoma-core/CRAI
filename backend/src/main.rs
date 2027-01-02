@@ -3551,6 +3551,210 @@ struct KnowledgeSourceAcquireRequest {
     candidate_id: Option<String>,
 }
 
+
+#[derive(Deserialize)]
+struct KnowledgeListQuery {
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct KnowledgeRefreshScheduleRequest {
+    interval_seconds: i64,
+    #[serde(default = "knowledge_refresh_enabled_default")]
+    enabled: bool,
+}
+
+fn knowledge_refresh_enabled_default() -> bool {
+    true
+}
+
+async fn list_knowledge_research_requests(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<KnowledgeListQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = &state.postgres.as_ref().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
+    ))?.knowledge;
+    let requests = crate::postgres::pg_list_knowledge_research_requests(
+        pool, query.limit.unwrap_or(100).clamp(1, 500),
+    ).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Knowledge research requests could not be listed","details":error})),
+    ))?;
+    Ok(Json(json!({"requests":requests,"storage":"postgresql"})))
+}
+
+async fn list_knowledge_research_candidates(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(request_id): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<KnowledgeListQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = &state.postgres.as_ref().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
+    ))?.knowledge;
+    let candidates = crate::postgres::pg_list_knowledge_research_candidates(
+        pool, &request_id, query.limit.unwrap_or(100).clamp(1, 500),
+    ).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Knowledge research candidates could not be listed","details":error})),
+    ))?;
+    Ok(Json(json!({"request_id":request_id,"candidates":candidates,"storage":"postgresql"})))
+}
+
+async fn list_knowledge_sources(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<KnowledgeListQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = &state.postgres.as_ref().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
+    ))?.knowledge;
+    let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, Option<String>, Option<String>, i64, Option<i64>)>(
+        "SELECT s.id,s.canonical_url,s.title,s.publisher,s.domain,s.document_type,s.created_at_unix,
+                (SELECT COUNT(*) FROM knowledge.source_versions v WHERE v.source_id=s.id)
+         FROM knowledge.sources s ORDER BY s.created_at_unix DESC,s.id DESC LIMIT $1"
+    ).bind(query.limit.unwrap_or(100).clamp(1,500)).fetch_all(pool).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Knowledge sources could not be listed","details":error.to_string()})),
+    ))?;
+    let sources: Vec<Value> = rows.into_iter().map(|(id,url,title,publisher,domain,document_type,created_at,versions)| json!({
+        "source_id":id,"url":url,"title":title,"publisher":publisher,"domain":domain,
+        "document_type":document_type,"created_at_unix":created_at,"version_count":versions.unwrap_or_default()
+    })).collect();
+    Ok(Json(json!({"sources":sources,"storage":"postgresql"})))
+}
+
+async fn list_knowledge_source_versions(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(source_id): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<KnowledgeListQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = &state.postgres.as_ref().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
+    ))?.knowledge;
+    let rows = sqlx::query_as::<_, (String, Option<String>, Option<String>, i64, Option<String>, String, String)>(
+        "SELECT id,version_label,content_type,acquired_at_unix,published_at,content_sha256,acquisition_status
+         FROM knowledge.source_versions WHERE source_id=$1
+         ORDER BY acquired_at_unix DESC,id DESC LIMIT $2"
+    ).bind(&source_id).bind(query.limit.unwrap_or(100).clamp(1,500)).fetch_all(pool).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Knowledge source versions could not be listed","details":error.to_string()})),
+    ))?;
+    let versions: Vec<Value> = rows.into_iter().map(|(id,label,content_type,acquired_at,published_at,sha256,status)| json!({
+        "version_id":id,"version_label":label,"content_type":content_type,
+        "acquired_at_unix":acquired_at,"published_at":published_at,
+        "content_sha256":sha256,"acquisition_status":status
+    })).collect();
+    Ok(Json(json!({"source_id":source_id,"versions":versions,"storage":"postgresql"})))
+}
+
+async fn refresh_knowledge_source(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(source_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = &state.postgres.as_ref().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
+    ))?.knowledge;
+    let source = sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(
+        "SELECT canonical_url,title,publisher,document_type FROM knowledge.sources WHERE id=$1"
+    ).bind(&source_id).fetch_optional(pool).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Knowledge source lookup failed","details":error.to_string()})),
+    ))?.ok_or_else(|| (
+        StatusCode::NOT_FOUND,
+        Json(json!({"error":"Knowledge source was not found","source_id":source_id})),
+    ))?;
+    let request = KnowledgeSourceAcquireRequest {
+        url: source.0,
+        title: source.1,
+        publisher: source.2,
+        document_type: source.3,
+        version_label: None,
+        published_at: None,
+        updated_at: None,
+        research_request_id: None,
+        candidate_id: None,
+    };
+    acquire_knowledge_source(State(state), Json(request)).await
+}
+
+async fn set_knowledge_refresh_schedule(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(source_id): axum::extract::Path<String>,
+    Json(request): Json<KnowledgeRefreshScheduleRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
+    let pool = &state.postgres.as_ref().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
+    ))?.knowledge;
+    if !(3600..=2592000).contains(&request.interval_seconds) {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({"error":"Refresh interval must be between 3600 and 2592000 seconds"}))));
+    }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge.sources WHERE id=$1)")
+        .bind(&source_id).fetch_one(pool).await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Knowledge source lookup failed","details":error.to_string()})),
+        ))?;
+    if !exists {
+        return Err((StatusCode::NOT_FOUND, Json(json!({"error":"Knowledge source was not found","source_id":source_id}))));
+    }
+    let now = unix_timestamp();
+    let next = now.saturating_add(request.interval_seconds);
+    let saved = crate::postgres::pg_upsert_knowledge_refresh_schedule(
+        pool,&source_id,request.interval_seconds,request.enabled,next,now,
+    ).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Knowledge refresh schedule could not be saved","details":error})),
+    ))?;
+    Ok(Json(json!({"source_id":source_id,"enabled":request.enabled,"interval_seconds":request.interval_seconds,"next_refresh_at_unix":next,"saved":saved})))
+}
+
+async fn delete_knowledge_refresh_schedule(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(source_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
+    let pool = &state.postgres.as_ref().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
+    ))?.knowledge;
+    let result = sqlx::query("DELETE FROM knowledge.refresh_schedules WHERE source_id=$1")
+        .bind(&source_id).execute(pool).await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Knowledge refresh schedule could not be deleted","details":error.to_string()})),
+        ))?;
+    Ok(Json(json!({"source_id":source_id,"deleted":result.rows_affected()==1})))
+}
+
+async fn list_knowledge_refresh_schedules(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<KnowledgeListQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = &state.postgres.as_ref().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
+    ))?.knowledge;
+    let rows = sqlx::query_as::<_, (String, String, Option<String>, bool, i64, i64, Option<i64>, Option<String>, i64)>(
+        "SELECT s.id,s.canonical_url,s.title,r.enabled,r.interval_seconds,r.next_refresh_at_unix,
+                r.last_refresh_at_unix,r.last_error,r.failure_count
+         FROM knowledge.refresh_schedules r JOIN knowledge.sources s ON s.id=r.source_id
+         ORDER BY r.next_refresh_at_unix,s.id LIMIT $1"
+    ).bind(query.limit.unwrap_or(100).clamp(1,500)).fetch_all(pool).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Knowledge refresh schedules could not be listed","details":error.to_string()})),
+    ))?;
+    let schedules: Vec<Value> = rows.into_iter().map(|(id,url,title,enabled,interval,next,last,error,failures)| json!({
+        "source_id":id,"url":url,"title":title,"enabled":enabled,"interval_seconds":interval,
+        "next_refresh_at_unix":next,"last_refresh_at_unix":last,"last_error":error,"failure_count":failures
+    })).collect();
+    Ok(Json(json!({"schedules":schedules,"storage":"postgresql"})))
+}
+
 #[derive(Deserialize)]
 struct KnowledgeWebSearchRequest {
     request_id: Option<String>,
