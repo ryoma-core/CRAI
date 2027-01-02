@@ -45,54 +45,11 @@ pub struct VectorBuildReport {
 }
 
 impl ElasticsearchVectorStore {
+    /// Persistent Elasticsearch vector indices are intentionally disabled.
+    /// CRAI keeps ANN vectors in immutable local HNSW artifacts; Elasticsearch
+    /// is reserved for execution-scoped Cognitive Workspace documents.
     pub fn from_env() -> Result<Option<Self>, String> {
-        let Some(endpoint) = env::var("CRAI_ELASTICSEARCH_URL")
-            .ok()
-            .map(|value| value.trim().trim_end_matches('/').to_string())
-            .filter(|value| !value.is_empty())
-        else {
-            return Ok(None);
-        };
-        if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
-            return Err("CRAI_ELASTICSEARCH_URL must use http:// or https://".into());
-        }
-        let prefix = env::var("CRAI_ELASTICSEARCH_VECTOR_INDEX_PREFIX")
-            .unwrap_or_else(|_| "crai-knowledge-v1".into())
-            .to_ascii_lowercase();
-        if prefix.is_empty()
-            || !prefix
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-        {
-            return Err(
-                "CRAI_ELASTICSEARCH_VECTOR_INDEX_PREFIX contains invalid characters".into(),
-            );
-        }
-        let timeout = env::var("CRAI_ELASTICSEARCH_VECTOR_TIMEOUT_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|v| (1..=300).contains(v))
-            .unwrap_or(120);
-        let batch_records = env::var("CRAI_ELASTICSEARCH_VECTOR_BATCH_RECORDS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|v| (1..=512).contains(v))
-            .unwrap_or(DEFAULT_BATCH_RECORDS);
-        let client = Client::builder()
-            .timeout(Duration::from_secs(timeout))
-            .pool_idle_timeout(Duration::from_secs(60))
-            .build()
-            .map_err(|e| format!("Elasticsearch vector client initialization failed: {e}"))?;
-        Ok(Some(Self {
-            client,
-            endpoint,
-            api_key: env::var("CRAI_ELASTICSEARCH_API_KEY").ok(),
-            username: env::var("CRAI_ELASTICSEARCH_USERNAME").ok(),
-            password: env::var("CRAI_ELASTICSEARCH_PASSWORD").ok(),
-            prefix,
-            batch_records,
-            slots: Arc::new(Semaphore::new(2)),
-        }))
+        Ok(None)
     }
 
     fn request(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
