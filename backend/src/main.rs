@@ -1285,6 +1285,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         
+        let databases = databases.as_ref().ok_or_else(|| {
+            std::io::Error::other("PostgreSQL User/Evidence import requires an explicitly initialized SQLite source snapshot")
+        })?;
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other(
                 "PostgreSQL import requires CRAI_POSTGRES_URL and verified domain pools",
@@ -1471,6 +1474,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         
+        let databases = databases.as_ref().ok_or_else(|| {
+            std::io::Error::other("PostgreSQL cutover inventory configuration requires an explicitly initialized SQLite source snapshot")
+        })?;
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other(
                 "Cutover inventory configuration requires verified PostgreSQL domain pools",
@@ -1520,6 +1526,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         
+        let databases = databases.as_ref().ok_or_else(|| {
+            std::io::Error::other("PostgreSQL mapped parity requires an explicitly initialized SQLite source snapshot")
+        })?;
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("Mapped parity requires verified PostgreSQL domain pools")
         })?;
@@ -1604,6 +1613,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         
+        let databases = databases.as_ref().ok_or_else(|| {
+            std::io::Error::other("PostgreSQL full reviewed import requires an explicitly initialized SQLite source snapshot")
+        })?;
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other(
                 "Full PostgreSQL import requires verified PostgreSQL domain pools",
@@ -1648,7 +1660,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("CRAI PostgreSQL full reviewed import finished. No SQLite source data was modified and no write routing was enabled.");
         return Ok(());
     }
-    println!("CRAI Runtime admission authority: PostgreSQL (shared priority queue and expiring leases).");
     println!("CRAI Runtime admission authority: PostgreSQL (shared priority queue and expiring leases).");
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
     println!(
@@ -1807,44 +1818,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "PostgreSQL Cold Archive recovered {recovered_archives} orphan archive file(s)."
             );
         }
-        for table in [
-            "cold_archives",
-            "cold_archive_conversations",
-            "cold_archive_terms",
-        ] {
-            let source_exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
-            )
-            .bind(table)
-            .fetch_one(&databases.user)
-            .await?;
-            let source_count: i64 = if source_exists {
-                let sql = format!("SELECT COUNT(*) FROM {table}");
-                sqlx::query_scalar(&sql).fetch_one(&databases.user).await?
-            } else {
-                0
-            };
-            let target_count: i64 =
-                sqlx::query_scalar(&format!("SELECT COUNT(*) FROM user_domain.{table}"))
-                    .fetch_one(&pools.user)
-                    .await?;
-            if source_count != target_count {
-                return Err(std::io::Error::other(format!(
-                    "Cold Archive PostgreSQL cutover blocked: {table} row count differs (SQLite={source_count}, PostgreSQL={target_count}). Complete and verify the reviewed import before enabling User writes."
-                )).into());
-            }
-        }
-        let parity = postgres::verify_cold_archive_catalog_parity(&databases.user, &pools.user)
-            .await
-            .map_err(|error| {
-                std::io::Error::other(format!(
-                    "Cold Archive PostgreSQL content parity failed: {error}"
-                ))
-            })?;
-        for item in parity {
-            println!("Cold Archive PostgreSQL parity: {item}");
-        }
-        println!("Cold Archive: PostgreSQL catalog content parity verified; SQLite initialization is skipped.");
     }
     let agent_postgres_pool = postgres_pool.as_ref().ok_or_else(|| {
         std::io::Error::other("PostgreSQL Agent pool is required for Asset Research recovery")
@@ -1881,27 +1854,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             reclaimed.rows_affected()
         );
     }
-
-    database::spawn_writer_telemetry(user_writer.clone(), agent_writer.clone());
-
-    // Fail startup unless both independent database journals are queryable.
-    // This catches schema/bootstrap regressions before the HTTP server accepts work.
-    let user_writer_metrics = user_writer.metrics().await.map_err(|error| {
-        std::io::Error::other(format!("User DB writer validation failed: {error}"))
-    })?;
-    let agent_writer_metrics = agent_writer.metrics().await.map_err(|error| {
-        std::io::Error::other(format!("Agent DB writer validation failed: {error}"))
-    })?;
-    if user_writer_metrics.database_name != "user" || agent_writer_metrics.database_name != "agent"
-    {
-        return Err(
-            std::io::Error::other("SQLite writer database identity validation failed").into(),
-        );
-    }
-    println!(
-        "SQLite writers initialized: User queue capacity={}, Agent queue capacity={}",
-        user_writer_metrics.queue_capacity, agent_writer_metrics.queue_capacity
-    );
 
     // Runtime URL
     let runtime_url =
