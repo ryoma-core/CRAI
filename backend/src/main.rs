@@ -14558,23 +14558,29 @@ async fn search_knowledge(
             Json(json!({"error":"query must be non-empty and top_k must be between 1 and 20"})),
         ));
     }
-    let indexed_chunks: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(CAST(json_extract(metadata_json,'$.chunk_count') AS INTEGER)),0)
-         FROM navigation_source_catalog WHERE source_kind='knowledge_item'",
-    )
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|error| {
-        (
+    let (indexed_chunks, retrieval_mode) = if postgres_knowledge_writes_enabled() {
+        let pool = &state.postgres.as_ref().ok_or_else(|| (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Navigation storage is enabled but unavailable"})),
+        ))?.agent;
+        let (_, chunks) = crate::postgres::pg_knowledge_navigation_index_status(pool)
+            .await.map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"PostgreSQL Navigation Item catalog count failed","details":error.to_string()})),
+            ))?;
+        (chunks, "postgresql_item_navigation_on_demand")
+    } else {
+        let chunks: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(CAST(json_extract(metadata_json,'$.chunk_count') AS INTEGER)),0)
+             FROM navigation_source_catalog WHERE source_kind='knowledge_item'",
+        ).fetch_one(&state.agent_db).await.map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(
-                json!({"error":"Navigation Item catalog count failed","details":error.to_string()}),
-            ),
-        )
-    })?;
-    let ranked = navigation::search_knowledge_chunk_refs(
-        &state.agent_db,
-        &state.knowledge_root,
+            Json(json!({"error":"Navigation Item catalog count failed","details":error.to_string()})),
+        ))?;
+        (chunks, "sqlite_item_navigation_on_demand")
+    };
+    let ranked = navigation::search_knowledge_chunk_refs_for_state(
+        &state,
         vec![query.clone()],
         None,
         request.top_k,
@@ -14586,9 +14592,8 @@ async fn search_knowledge(
             Json(json!({"error":"Navigation Item search failed","details":error})),
         )
     })?;
-    let results = navigation::load_knowledge_chunk_batch_bounded(
-        &state.agent_db,
-        &state.knowledge_root,
+    let results = navigation::load_knowledge_chunk_batch_for_state(
+        &state,
         &ranked,
         retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
     )
@@ -14611,7 +14616,7 @@ async fn search_knowledge(
         })
         .collect();
     Ok(Json(json!({
-        "query":query,"retrieval_mode":"sqlite_item_navigation_on_demand",
+        "query":query,"retrieval_mode":retrieval_mode,
         "indexed_chunks":indexed_chunks,"total_results":response_results.len(),
         "chunk_locator":"Generation/documents/{document_id}.jsonl + chunk_index",
         "results":response_results
