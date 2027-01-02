@@ -3571,15 +3571,6 @@ pub async fn next_job(
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    // Serialize the global Asset admission decision across projects and
-    // Backend instances. Locking only the selected job row is insufficient:
-    // two projects could otherwise both observe zero active jobs and claim
-    // separate jobs concurrently.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('crai-asset-global-admission',0))")
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS(
             SELECT 1 FROM agent.asset_agents
@@ -3636,7 +3627,7 @@ pub async fn next_job(
     }
 
     // Serialize global admission so two projects cannot both pass the single-slot cap.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('asset-global-job-admission',0))")
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('crai-asset-global-admission',0))")
         .execute(&mut *tx)
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
