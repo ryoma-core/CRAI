@@ -4917,7 +4917,7 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
                      (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
                      VALUES($1,$2,$3,$4,$5,$6)
                      ON CONFLICT DO NOTHING"
-                ).bind(run_id).bind(project_id).bind(batch_id)
+                ).bind(&run_id).bind(&project_id).bind(batch_id)
                  .bind(action_round as i32).bind(action_index as i32).bind(now_unix())
                  .execute(&pools.agent).await
                  .map_err(|error|format!("Patch Batch exists but PostgreSQL Agent Run linkage could not be persisted: {error}"))?;
@@ -14949,7 +14949,6 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         .await?;
     }
     require_execution_stage_budget(
-        state.agent_db.clone(),
         state.postgres.as_ref(),
         project_id.clone(),
         run_id.clone(),

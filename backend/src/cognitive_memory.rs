@@ -541,7 +541,7 @@ pub async fn consolidate_memories_in_transaction(
         let tier = memory_tier_for_lifecycle(
             &lifecycle_state,
             &category,
-            &tags,
+            &tags.join(","),
             confidence,
             outcome_class,
             age_days,
@@ -573,7 +573,7 @@ pub async fn consolidate_memories_in_transaction(
         ).bind(&category_node_id).bind(&root_id).bind(tier).bind(&category)
          .bind(category_content).bind(now).bind(now)
          .execute(&mut *connection).await.map_err(|error| format!("Cognitive memory tier consolidation write failed: {error}"))?;
-        let tags_value = serde_json::from_str::<Value>(&tags).unwrap_or(json!([]));
+        let tags_value = json!(tags);
         let representation = match tier {
             "procedural" => json!({
                 "kind":"procedure",
