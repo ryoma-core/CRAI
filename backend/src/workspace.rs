@@ -662,27 +662,47 @@ async fn acquire_patch_lock(
     operation: &str,
     expected_status: &str,
 ) -> Result<bool, (StatusCode, Json<Value>)> {
-    // Never expire locks implicitly: a slow but live patch operation must not be
-    // overlapped by another writer. Recovery is an explicit, hash-checked action.
-    let result = state
-        .agent_writer
-        .execute(
-            "workspace.acquire_patch_lock",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
+    if let Some(pools) = state.postgres.as_ref() {
+        let result = sqlx::query(
+            "INSERT INTO agent.project_patch_locks(proposal_id,project_id,operation)
+             SELECT id,project_id,$1 FROM agent.project_patch_proposals
+             WHERE id=$2 AND project_id=$3 AND status=$4
+             ON CONFLICT(proposal_id) DO NOTHING"
+        ).bind(operation).bind(patch_id).bind(project_id).bind(expected_status)
+         .execute(&pools.agent).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        return Ok(result.rows_affected()==1);
+    }
+    let result = state.agent_writer.execute(
+        "workspace.acquire_patch_lock",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
              SELECT id, project_id, ? FROM project_patch_proposals
              WHERE id = ? AND project_id = ? AND status = ?",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(operation.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(expected_status.to_owned()),
-                ],
-            )],
-        )
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(result.rows_affected == 1)
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(operation.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(expected_status.to_owned()),
+            ],
+        )],
+    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    Ok(result.rows_affected==1)
+}
+
+async fn release_patch_lock(state: &AppState, patch_id: &str) {
+    if let Some(pools)=state.postgres.as_ref() {
+        let _=sqlx::query("DELETE FROM agent.project_patch_locks WHERE proposal_id=$1")
+            .bind(patch_id).execute(&pools.agent).await;
+        return;
+    }
+    let _ = state.agent_writer.execute(
+        "workspace.release_patch_lock",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "DELETE FROM project_patch_locks WHERE proposal_id = ?",
+            vec![crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned())],
+        )],
+    ).await;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
