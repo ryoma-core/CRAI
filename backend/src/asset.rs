@@ -714,9 +714,8 @@ pub async fn enroll_agent(
     State(state): State<Arc<AppState>>,
     Json(p): Json<EnrollRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if postgres_asset_enabled() {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent enrollment is not yet migrated; request rejected to prevent SQLite writes in PostgreSQL mode"));
-    }
+    let postgres_mode=postgres_asset_enabled();
+
     let code = p.pairing_code.trim().to_uppercase();
     let name = p.name.trim();
     let os = p.os.trim();
@@ -740,36 +739,39 @@ pub async fn enroll_agent(
     let timestamp = now();
     let device_id = Uuid::new_v4().to_string();
     let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
-    let command = EnrollAssetAgentCommand {
-        pairing_code_hash: hash(&code),
-        device_id: device_id.clone(),
-        name: name.to_owned(),
-        os: os.to_owned(),
-        token_hash: hash(&token),
-        blender_path: p.blender_path,
-        blender_version: p.blender_version,
-        timestamp_unix: timestamp,
-    };
-    let task = crate::workspace::workspace_writer_task("asset.agent.enroll");
-    let ticket = state
-        .agent_writer
-        .submit_enroll_asset_agent_task(&task, command)
-        .await
-        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_PAIRING_CODE_INVALID") {
-            StatusCode::UNAUTHORIZED
-        } else {
-            StatusCode::INTERNAL_SERVER_ERROR
+    let project_id=if postgres_mode {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let pairing=sqlx::query("SELECT asset_project_id FROM agent.asset_pairing_codes WHERE code_hash=$1 AND consumed_at_unix IS NULL AND expires_at_unix>$2 FOR UPDATE")
+            .bind(hash(&code)).bind(timestamp).fetch_optional(&mut *tx).await
+            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||err(StatusCode::UNAUTHORIZED,"ASSET_PAIRING_CODE_INVALID"))?;
+        let project_id:String=pairing.try_get("asset_project_id").map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let consumed=sqlx::query("UPDATE agent.asset_pairing_codes SET consumed_at_unix=$1 WHERE code_hash=$2 AND consumed_at_unix IS NULL AND expires_at_unix>$1")
+            .bind(timestamp).bind(hash(&code)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if consumed.rows_affected()!=1 { return Err(err(StatusCode::UNAUTHORIZED,"ASSET_PAIRING_CODE_INVALID")); }
+        sqlx::query("INSERT INTO agent.asset_agents(id,asset_project_id,name,os,token_hash,blender_path,blender_version,status,last_seen_unix,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,'paired',$8,$8)")
+            .bind(&device_id).bind(&project_id).bind(name).bind(os).bind(hash(&token))
+            .bind(p.blender_path.as_deref()).bind(p.blender_version.as_deref()).bind(timestamp)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        json!(project_id)
+    } else {
+        let command=EnrollAssetAgentCommand {
+            pairing_code_hash:hash(&code),device_id:device_id.clone(),name:name.to_owned(),os:os.to_owned(),
+            token_hash:hash(&token),blender_path:p.blender_path,blender_version:p.blender_version,timestamp_unix:timestamp
         };
-        err(status, error)
-    })?;
-    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let project_id = response
-        .get("asset_project_id")
-        .cloned()
-        .unwrap_or(Value::Null);
+        let task=crate::workspace::workspace_writer_task("asset.agent.enroll");
+        let ticket=state.agent_writer.submit_enroll_asset_agent_task(&task,command).await
+            .map_err(|error|err(StatusCode::SERVICE_UNAVAILABLE,error))?;
+        let result=ticket.wait().await.map_err(|error|{
+            let status=if error.contains("ASSET_PAIRING_CODE_INVALID"){StatusCode::UNAUTHORIZED}else{StatusCode::INTERNAL_SERVER_ERROR};
+            err(status,error)
+        })?;
+        let response:Value=serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        response.get("asset_project_id").cloned().unwrap_or(Value::Null)
+    };
     Ok(Json(json!({
         "device_id":device_id,
         "asset_project_id":project_id,
@@ -867,77 +869,53 @@ pub async fn heartbeat_job(
     })))
 }
 pub async fn request_directory_registration(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
+    State(state): State<Arc<AppState>>, Path(id): Path<String>, headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _target_project_id = require_asset_project_write(&state, &id).await?;
-    let timestamp = now();
-    let command_id = Uuid::new_v4().to_string();
-    let result = state.agent_writer.execute(
-        "asset.request_directory_registration",
-        vec![crate::sqlite_writer::WriteStatement::new(
+    let _target_project_id=require_asset_project_write(&state,&id).await?;
+    let timestamp=now(); let command_id=Uuid::new_v4().to_string();
+    let affected=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("INSERT INTO agent.asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) SELECT $1,$2,id,'select_directory','{}'::jsonb,$3 FROM agent.asset_agents WHERE asset_project_id=$2 AND status IN ('paired','online') AND last_seen_unix >= $4 ORDER BY last_seen_unix DESC,id LIMIT 1")
+            .bind(&command_id).bind(&id).bind(timestamp).bind(timestamp.saturating_sub(30)).execute(pool).await
+            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.rows_affected()
+    } else {
+        state.agent_writer.execute("asset.request_directory_registration",vec![crate::sqlite_writer::WriteStatement::new(
             "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) SELECT ?, ?, id, 'select_directory', '{}', ? FROM asset_agents WHERE asset_project_id=? AND status IN ('paired','online') AND last_seen_unix>=? ORDER BY last_seen_unix DESC,id LIMIT 1",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(command_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp.saturating_sub(30)),
-            ],
-        ).expect_rows_affected(1)],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if result.rows_affected != 1 {
-        return Err(err(StatusCode::CONFLICT, "No paired Asset Agent is online"));
-    }
+            vec![crate::sqlite_writer::SqliteValue::Text(command_id.clone()),crate::sqlite_writer::SqliteValue::Text(id.clone()),crate::sqlite_writer::SqliteValue::Integer(timestamp),crate::sqlite_writer::SqliteValue::Text(id.clone()),crate::sqlite_writer::SqliteValue::Integer(timestamp.saturating_sub(30))]
+        ).expect_rows_affected(1)]).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.rows_affected
+    };
+    if affected!=1 { return Err(err(StatusCode::CONFLICT,"No paired Asset Agent is online")); }
     Ok(Json(json!({"command_id":command_id,"status":"pending"})))
 }
+
 pub async fn request_game_project_directory_registration(
-    State(state): State<Arc<AppState>>,
-    Path(asset_project_id): Path<String>,
-    headers: HeaderMap,
+    State(state): State<Arc<AppState>>, Path(asset_project_id): Path<String>, headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _linked_project = require_asset_project_write(&state, &asset_project_id).await?;
-    let row = sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?")
-        .bind(&asset_project_id)
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
-    let game_project_id: Option<String> = row.get("target_project_id");
-    let game_project_id = game_project_id
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| {
-            err(
-                StatusCode::CONFLICT,
-                "Link a Game Project before registering its local directory",
-            )
-        })?;
-    let timestamp = now();
-    let command_id = Uuid::new_v4().to_string();
-    let payload = json!({"game_project_id":game_project_id});
-    let result = state.agent_writer.execute(
-        "asset.request_game_project_directory_registration",
-        vec![crate::sqlite_writer::WriteStatement::new(
+    let _linked_project=require_asset_project_write(&state,&asset_project_id).await?;
+    let row=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("SELECT target_project_id FROM agent.asset_projects WHERE id=$1").bind(&asset_project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?").bind(&asset_project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    }.ok_or_else(||err(StatusCode::NOT_FOUND,"Asset Project was not found"))?;
+    let game_project_id:Option<String>=row.try_get("target_project_id").map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let game_project_id=game_project_id.filter(|v|!v.trim().is_empty()).ok_or_else(||err(StatusCode::CONFLICT,"Link a Game Project before registering its local directory"))?;
+    let timestamp=now(); let command_id=Uuid::new_v4().to_string(); let payload=json!({"game_project_id":game_project_id});
+    let affected=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("INSERT INTO agent.asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) SELECT $1,$2,id,'select_game_project_directory',$3,$4 FROM agent.asset_agents WHERE asset_project_id=$2 AND status IN ('paired','online') AND last_seen_unix >= $5 ORDER BY last_seen_unix DESC,id LIMIT 1")
+            .bind(&command_id).bind(&asset_project_id).bind(payload.to_string()).bind(timestamp).bind(timestamp.saturating_sub(30)).execute(pool).await
+            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.rows_affected()
+    } else {
+        state.agent_writer.execute("asset.request_game_project_directory_registration",vec![crate::sqlite_writer::WriteStatement::new(
             "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix) SELECT ?, ?, id, 'select_game_project_directory', ?, ? FROM asset_agents WHERE asset_project_id=? AND status IN ('paired','online') AND last_seen_unix>=? ORDER BY last_seen_unix DESC,id LIMIT 1",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(command_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(payload.to_string()),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp.saturating_sub(30)),
-            ],
-        ).expect_rows_affected(1)],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if result.rows_affected != 1 {
-        return Err(err(StatusCode::CONFLICT, "No paired Asset Agent is online"));
-    }
-    Ok(Json(
-        json!({"command_id":command_id,"status":"pending","game_project_id":game_project_id}),
-    ))
+            vec![crate::sqlite_writer::SqliteValue::Text(command_id.clone()),crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),crate::sqlite_writer::SqliteValue::Text(payload.to_string()),crate::sqlite_writer::SqliteValue::Integer(timestamp),crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),crate::sqlite_writer::SqliteValue::Integer(timestamp.saturating_sub(30))]
+        ).expect_rows_affected(1)]).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.rows_affected
+    };
+    if affected!=1 { return Err(err(StatusCode::CONFLICT,"No paired Asset Agent is online")); }
+    Ok(Json(json!({"command_id":command_id,"status":"pending","game_project_id":game_project_id})))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

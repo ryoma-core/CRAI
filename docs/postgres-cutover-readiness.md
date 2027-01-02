@@ -903,3 +903,8 @@ Migration 0044 adds agent.asset_pairing_codes with expiry/consumption fields, a 
 ## PostgreSQL pairing-code issuance and enrollment safety
 
 Pairing-code issuance now writes to agent.asset_pairing_codes in PostgreSQL mode, with the existing SQLite writer retained only in SQLite mode. Agent enrollment still uses a SQLite writer task whose BEGIN IMMEDIATE transaction atomically consumes a pairing code and inserts the Agent. Until an equivalent PostgreSQL transaction is implemented, enrollment explicitly returns HTTP 503 in PostgreSQL mode rather than silently mutating SQLite. Existing agents can authenticate and refresh last-seen state through PostgreSQL.
+
+
+## PostgreSQL Asset Agent enrollment and directory command foundation
+
+Asset Agent enrollment now consumes a valid, unconsumed pairing code and inserts the Agent/token hash inside one PostgreSQL transaction in PostgreSQL mode. The SQLite writer task remains the SQLite-mode path. Migration 0045 adds the PostgreSQL Agent command queue with pending/claim/result lifecycle fields and guards. Directory registration requests now insert commands into the PostgreSQL queue in PostgreSQL mode and select only recently active paired Agents. Command polling/claim/ack handlers and job dispatch/lease still require migration before the Agent command plane is fully cut over.
