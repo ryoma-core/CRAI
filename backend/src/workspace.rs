@@ -4490,7 +4490,7 @@ pub async fn rollback_patch_batch(
                 )
                 .await
                 {
-                    failure = Some(e);
+                    failure = Some(e.to_string());
                 }
             }
         }
@@ -4961,7 +4961,7 @@ pub async fn apply_patch_batch(
                 )
                 .await
                 {
-                    commit_error = Some(error);
+                    commit_error = Some(error.to_string());
                 }
             }
         }

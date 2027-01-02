@@ -13650,7 +13650,7 @@ async fn chat(
                 Json(json!({"error":"QueryExecution lease lost before completion"})),
             ));
         };
-        body["database_write_request_id"] = json!(write_result.request_id);
+        body["database_write_request_id"] = json!(query_execution_id);
         if let Some(guard) = query_execution_guard.as_mut() {
             guard.disarm();
         }
