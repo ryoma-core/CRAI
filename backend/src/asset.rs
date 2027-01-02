@@ -3392,17 +3392,7 @@ pub async fn list_jobs(
             )
         })?
         .agent;
-    let target_project_id: Option<String> =
-        sqlx::query_scalar("SELECT target_project_id FROM agent.asset_projects WHERE id=$1")
-            .bind(&id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
-    if let Some(project_id) = target_project_id.as_deref() {
-        crate::agent_control::require_permission(&state, project_id, "workspace.read", "project")
-            .await?;
-    }
+    require_asset_project_read_postgres(&state, &id).await?;
 
     let rows = sqlx::query(
         "SELECT j.id,j.title,j.brief,j.status,j.job_type,j.priority,j.parent_job_id,
