@@ -10949,11 +10949,9 @@ async fn chat(
         let query_count = queries.len();
 
         let execution_owner_id = Uuid::new_v4().to_string();
-        let use_postgres_evidence=std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES").is_ok_and(|v|
-            matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
         let execution_id=query_execution_id.as_deref().expect("QueryExecution ID was initialized");
         let project_id=payload.get("project_id").and_then(Value::as_str);
-        let fencing_token=if use_postgres_evidence {
+        let fencing_token={
             let pool=&state.postgres.as_ref().ok_or_else(||(
                 StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Evidence pool is unavailable"}))
             ))?.evidence;
@@ -10963,29 +10961,11 @@ async fn chat(
             ).await.map_err(|error|(
                 StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL QueryExecution persistence failed","details":error.to_string()}))
             ))?
-        } else {
-            database::create_query_execution_queued(
-                state.user_writer.clone(),
-                database::CreateQueryExecutionInput{
-                    id:execution_id.to_owned(),parent_execution_id:parent_execution_id.clone(),
-                    query_text:query.clone(),planner_version:"query-planner/1.0.0".to_owned(),
-                    decomposed:query_decomposed,planned_queries:queries.clone(),
-                    project_id:project_id.map(str::to_owned),
-                    backend_instance_id:state.backend_instance_id.clone(),
-                    owner_instance_id:execution_owner_id.clone(),
-                }
-            ).await.map_err(|error|(
-                StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"QueryExecution persistence failed","details":error.to_string()}))
-            ))?
         };
-        query_execution_guard=Some(if use_postgres_evidence{
+        query_execution_guard=Some({
             let pool=&state.postgres.as_ref().expect("PostgreSQL Evidence pool checked").evidence;
             database::QueryExecutionGuard::new_postgres(
                 pool,execution_id,&state.backend_instance_id,execution_owner_id,fencing_token
-            )
-        }else{
-            database::QueryExecutionGuard::new(
-                &state.user_writer,execution_id,&state.backend_instance_id,execution_owner_id,fencing_token
             )
         });
         cognitive_workspace_lease = match state
@@ -11952,8 +11932,7 @@ async fn chat(
             },
             "returned_candidates": returned_candidate_metadata
         }));
-        if std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES").is_ok_and(|v|
-            matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        {
             let pool=&state.postgres.as_ref().ok_or_else(||(
                 StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Evidence pool is unavailable"}))
             ))?.evidence;
@@ -11976,57 +11955,6 @@ async fn chat(
                     "stage":"retrieval_run_persist","request_id":parent_execution_id,"details":error
                 })))
             })?;
-        } else {
-        database::persist_retrieval_run_queued(
-            state.user_writer.clone(),
-            database::PersistRetrievalRunInput {
-                id: retrieval_run_id
-                    .clone()
-                    .expect("RetrievalRun ID was initialized"),
-                parent_execution_id: parent_execution_id.clone(),
-                query_execution_id: query_execution_id
-                    .clone()
-                    .expect("QueryExecution ID was initialized"),
-                generation_id: active_generation_id.clone(),
-                strategy: "multi_query_hybrid_rrf".to_owned(),
-                top_k: retrieval_top_k,
-                metadata: retrieval_run_metadata
-                    .clone()
-                    .expect("RetrievalRun metadata was initialized"),
-                backend_instance_id: state.backend_instance_id.clone(),
-                owner_instance_id: query_execution_guard
-                    .as_ref()
-                    .expect("QueryExecution guard must exist")
-                    .owner_instance_id()
-                    .to_owned(),
-                fencing_token: query_execution_guard
-                    .as_ref()
-                    .expect("QueryExecution guard must exist")
-                    .fencing_token(),
-            },
-        )
-        .await
-        .map_err(|error| {
-            eprintln!(
-                "CRAI_RETRIEVAL_PERSISTENCE_FAILURE request_id={} parent_execution_id={} query_execution_id={} retrieval_run_id={} error={error}",
-                parent_execution_id,
-                parent_execution_id,
-                query_execution_id.as_deref().unwrap_or("missing"),
-                retrieval_run_id.as_deref().unwrap_or("missing")
-            );
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "error": "RetrievalRun persistence failed",
-                    "stage": "retrieval_run_persist",
-                    "request_id": parent_execution_id,
-                    "parent_execution_id": parent_execution_id,
-                    "query_execution_id": query_execution_id,
-                    "retrieval_run_id": retrieval_run_id,
-                    "details": error.to_string()
-                })),
-            )
-        })?;
         }
         if let Some(project_id) = payload
             .get("project_id")
@@ -12553,8 +12481,7 @@ async fn chat(
             });
             if let Some(run_id) = retrieval_run_id.as_deref() {
                 let query_id = query_execution_id.clone().unwrap_or_default();
-                let update_result: Result<(), String> = if std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES").is_ok_and(|value|
-                    matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+                let update_result: Result<(), String> = {
                     match state.postgres.as_ref() {
                         Some(pools) => sqlx::query(
                             "UPDATE evidence.retrieval_runs SET metadata_json=$1 WHERE id=$2 AND query_execution_id=$3"
@@ -12565,18 +12492,6 @@ async fn chat(
                          }).map_err(|error| error.to_string()),
                         None => Err("PostgreSQL Evidence pool is unavailable".to_owned()),
                     }
-                } else {
-                    state.user_writer.execute(
-                        "knowledge.update_retrieval_follow_up_metadata",
-                        vec![sqlite_writer::WriteStatement::new(
-                            "UPDATE retrieval_runs SET metadata_json=? WHERE id=? AND query_execution_id=?",
-                            vec![
-                                sqlite_writer::SqliteValue::Text(metadata.to_string()),
-                                sqlite_writer::SqliteValue::Text(run_id.to_owned()),
-                                sqlite_writer::SqliteValue::Text(query_id),
-                            ],
-                        )],
-                    ).await.map(|_| ()).map_err(|error| error.to_string())
                 };
                 if let Err(error) = update_result {
                     eprintln!("RetrievalRun follow-up metadata update failed: {error}");
@@ -13779,8 +13694,7 @@ async fn chat(
         // owns a heartbeat task and must not be borrowed across this await.
         let guard_owner = guard.owner_instance_id().to_owned();
         let guard_token = guard.fencing_token();
-        let completion_update: Result<(), String> = if std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES").is_ok_and(|value|
-            matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let completion_update: Result<(), String> = {
             match state.postgres.as_ref() {
                 Some(pools) => sqlx::query(
                     "UPDATE evidence.query_executions SET generation_completed_at=now()
@@ -13792,19 +13706,6 @@ async fn chat(
                  .map_err(|error| error.to_string()),
                 None => Err("PostgreSQL Evidence pool is unavailable".to_owned()),
             }
-        } else {
-            state.user_writer.execute(
-                "query_execution.mark_generation_completed",
-                vec![sqlite_writer::WriteStatement::new(
-                    "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'",
-                    vec![
-                        sqlite_writer::SqliteValue::Text(execution_id.clone()),
-                        sqlite_writer::SqliteValue::Text(state.backend_instance_id.clone()),
-                        sqlite_writer::SqliteValue::Text(guard_owner),
-                        sqlite_writer::SqliteValue::Integer(guard_token),
-                    ],
-                )],
-            ).await.map(|_| ()).map_err(|error| error.to_string())
         };
         if let Err(error) = completion_update {
             eprintln!("Failed to persist generation completion timestamp for {execution_id}: {error}");
@@ -13933,8 +13834,7 @@ async fn chat(
     {
         let guard_owner = guard.owner_instance_id().to_owned();
         let guard_token = guard.fencing_token();
-        let review_update: Result<(), String> = if std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES").is_ok_and(|value|
-            matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let review_update: Result<(), String> = {
             match state.postgres.as_ref() {
                 Some(pools) => sqlx::query(
                     "UPDATE evidence.query_executions SET review_completed_at=now()
@@ -13946,19 +13846,6 @@ async fn chat(
                  .map_err(|error| error.to_string()),
                 None => Err("PostgreSQL Evidence pool is unavailable".to_owned()),
             }
-        } else {
-            state.user_writer.execute(
-                "query_execution.mark_review_completed",
-                vec![sqlite_writer::WriteStatement::new(
-                    "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'",
-                    vec![
-                        sqlite_writer::SqliteValue::Text(execution_id.clone()),
-                        sqlite_writer::SqliteValue::Text(state.backend_instance_id.clone()),
-                        sqlite_writer::SqliteValue::Text(guard_owner),
-                        sqlite_writer::SqliteValue::Integer(guard_token),
-                    ],
-                )],
-            ).await.map(|_| ()).map_err(|error| error.to_string())
         };
         if let Err(error) = review_update {
             eprintln!("Failed to persist reviewer completion timestamp for {execution_id}: {error}");
@@ -14222,8 +14109,7 @@ async fn chat(
             "evidence_contract_validation":evidence_contract_validation,
             "evidence_envelope":body.get("crai_evidence_flow")
         });
-        let write_result=if std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES").is_ok_and(|v|
-            matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let write_result={
             let pool=&state.postgres.as_ref().ok_or_else(||(
                 StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Evidence pool is unavailable"}))
             ))?.evidence;
@@ -14234,16 +14120,6 @@ async fn chat(
             ).await.map_err(|error|(
                 StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL QueryExecution completion failed","details":error.to_string()}))
             ))?
-        } else {
-            database::complete_query_execution(
-                state.user_writer.clone(),query_execution_id.clone(),completion_outcome,
-                state.backend_instance_id.clone(),
-                query_execution_guard.as_ref().expect("QueryExecution guard must exist").owner_instance_id().to_owned(),
-                query_execution_guard.as_ref().expect("QueryExecution guard must exist").fencing_token()
-            ).await.map_err(|error|{
-                eprintln!("CRAI_QUERY_EXECUTION completion_persistence_failed parent_execution_id={} query_execution_id={} error={}",parent_execution_id,query_execution_id,error);
-                (StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"QueryExecution completion persistence failed","details":error.to_string()})))
-            })?
         };
         if !write_result {
             return Err((StatusCode::CONFLICT,Json(json!({"error":"QueryExecution lease lost before completion"}))));
