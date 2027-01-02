@@ -19,8 +19,8 @@ pub struct AnnArtifactManifest {
     pub embedding_model_id: String,
     pub dimensions: usize,
     pub vector_count: usize,
-    /// Legacy manifest fields. Retained for reading existing artifacts only;
-    /// CRAI no longer computes or validates corpus/payload checksums.
+    /// SHA-256 of the exact ordered source embedding JSONL bytes used to build the graph.
+    /// Required compatibility fingerprint; legacy artifacts without it are rejected.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source_embedding_sha256: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -38,6 +38,10 @@ pub struct AnnArtifactExpectation<'a> {
     pub dimensions: usize,
     pub vector_count: usize,
     pub source_embedding_sha256: &'a str,
+}
+
+fn is_sha256_hex(value:&str)->bool{
+    value.len()==64&&value.bytes().all(|byte|byte.is_ascii_hexdigit())
 }
 
 impl AnnArtifactManifest {
@@ -72,7 +76,15 @@ impl AnnArtifactManifest {
                 expected.vector_count, self.vector_count
             ));
         }
-        // Legacy checksum fields are deliberately ignored.
+        if !is_sha256_hex(&self.source_embedding_sha256) {
+            return Err("ANN artifact source embedding fingerprint is missing or malformed".into());
+        }
+        if !is_sha256_hex(expected.source_embedding_sha256) {
+            return Err("Expected source embedding fingerprint is missing or malformed".into());
+        }
+        if !self.source_embedding_sha256.eq_ignore_ascii_case(expected.source_embedding_sha256) {
+            return Err("ANN artifact source embedding fingerprint mismatch".into());
+        }
         if self.parameters.is_empty() {
             return Err("ANN artifact parameters must be explicit and versioned".into());
         }
@@ -128,6 +140,7 @@ impl AnnArtifactManifest {
             || self.embedding_model_id.trim().is_empty()
             || self.dimensions == 0
             || self.vector_count == 0
+            || !is_sha256_hex(&self.source_embedding_sha256)
             || self.parameters.is_empty()
         {
             return Err("ANN manifest contains missing or invalid provenance fields".into());
@@ -227,13 +240,16 @@ mod tests {
     }
 
     #[test]
-    fn accepts_legacy_manifests_without_checksum_metadata() {
+    fn rejects_legacy_manifests_without_source_fingerprint() {
         let mut m = manifest();
         m.source_embedding_sha256.clear();
         m.graph_sha256.clear();
         m.data_sha256.clear();
-        assert!(m.validate_shape().is_ok());
-        assert!(m.validate(&expected()).is_ok());
+        assert!(m.validate_shape().is_err());
+        assert!(m.validate(&expected()).is_err());
+        m.source_embedding_sha256 = "not-a-checksum".into();
+        assert!(m.validate_shape().is_err());
+        m.source_embedding_sha256 = "a".repeat(64);
         m.graph_sha256 = "not-a-checksum".into();
         m.data_sha256 = "also-not-a-checksum".into();
         assert!(m.validate(&expected()).is_ok());
