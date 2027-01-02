@@ -2182,6 +2182,26 @@ pub async fn update_project(
     }
 
     let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
+    if let Some(pools) = state.postgres.as_ref() {
+        let row = sqlx::query(
+            "UPDATE agent.projects
+             SET name=$1, description=$2, updated_at=now()
+             WHERE id=$3
+             RETURNING id,name,description,root_path,created_at::text AS created_at,
+                       updated_at::text AS updated_at"
+        ).bind(name).bind(payload.description.as_deref()).bind(&id)
+         .fetch_optional(&pools.agent).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+        return Ok(Json(json!({
+            "id": row.get::<String,_>("id"),
+            "name": row.get::<String,_>("name"),
+            "description": row.get::<Option<String>,_>("description"),
+            "root_path": row.get::<Option<String>,_>("root_path"),
+            "created_at": row.get::<String,_>("created_at"),
+            "updated_at": row.get::<String,_>("updated_at")
+        })));
+    }
     let result = state.agent_writer.execute(
         "workspace.update_project",
         vec![crate::sqlite_writer::WriteStatement::new(
@@ -2193,25 +2213,19 @@ pub async fn update_project(
             ],
         )],
     ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
     if result.rows_affected == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
-
     let row = sqlx::query(
         "SELECT id, name, description, root_path, created_at, updated_at
          FROM projects WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
+    ).bind(&id).fetch_one(&state.agent_db).await
+     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({
         "id": row.get::<String, _>("id"),
         "name": row.get::<String, _>("name"),
         "description": row.get::<Option<String>, _>("description"),
-                "root_path": row.get::<Option<String>, _>("root_path"),
+        "root_path": row.get::<Option<String>, _>("root_path"),
         "created_at": row.get::<String, _>("created_at"),
         "updated_at": row.get::<String, _>("updated_at")
     })))
