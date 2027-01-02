@@ -2876,7 +2876,7 @@ async fn persist_agent_role_state_fenced_queued(
         stage: persisted_stage,
         cycle: cycle as i64,
         status,
-        output_json: durable_output.to_string(),
+        output_json: durable_output,
         started_at_unix: now,
         updated_at_unix: now,
     };
