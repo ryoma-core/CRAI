@@ -3371,6 +3371,108 @@ fn bounded_followup_timeout(
 }
 
 
+pub(crate) fn valid_relative_path(value: &str) -> bool {
+    if value.trim().is_empty()
+        || value.len() > 1024
+        || value.starts_with('/')
+        || value.contains('\\')
+        || value.contains(':')
+        || value.contains('\0')
+    {
+        return false;
+    }
+    let path = PathBuf::from(value);
+    !path.is_absolute()
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        && path.to_string_lossy().replace('\\', "/") == value
+}
+
+pub(crate) fn sensitive_project_path(value: &str) -> bool {
+    let normalized = value.replace('\\', "/").to_ascii_lowercase();
+    let components: Vec<&str> = normalized.split('/').collect();
+    let filename = components.last().copied().unwrap_or_default();
+    if components.iter().any(|part| {
+        matches!(
+            *part,
+            ".git"
+                | ".ssh"
+                | ".aws"
+                | ".azure"
+                | ".kube"
+                | ".gnupg"
+                | ".terraform"
+                | "secrets"
+                | "credentials"
+        )
+    }) {
+        return true;
+    }
+    if matches!(
+        filename,
+        ".netrc" | ".npmrc" | ".pypirc" | ".git-credentials" | ".envrc"
+    ) {
+        return true;
+    }
+    if filename == "config.json"
+        && components
+            .iter()
+            .any(|part| matches!(*part, ".docker" | ".config" | ".npm"))
+    {
+        return true;
+    }
+    if filename == ".env"
+        || (filename.starts_with(".env.")
+            && !matches!(filename, ".env.example" | ".env.sample" | ".env.template"))
+    {
+        return true;
+    }
+    if matches!(
+        filename,
+        "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | "known_hosts"
+            | "credentials.json"
+            | "secrets.json"
+            | "service-account.json"
+            | "service_account.json"
+            | "application_default_credentials.json"
+            | "master.key"
+            | "server.key"
+            | "terraform.tfstate"
+    ) || filename.ends_with(".tfstate")
+        || filename.ends_with(".tfvars")
+    {
+        return true;
+    }
+    [
+        ".key",
+        ".pem",
+        ".p12",
+        ".pfx",
+        ".p8",
+        ".ppk",
+        ".crt",
+        ".cer",
+        ".der",
+        ".jks",
+        ".keystore",
+        ".secret",
+        ".token",
+        ".credentials",
+        ".asc",
+        ".gpg",
+        ".pgp",
+        ".mobileprovision",
+        ".ovpn",
+    ]
+    .iter()
+    .any(|suffix| filename.ends_with(suffix))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CreateAgentRunAssetJobCommand {
     pub project_id: String,
