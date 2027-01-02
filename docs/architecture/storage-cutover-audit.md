@@ -111,6 +111,8 @@ Asset Project, Agent enrollment, command-registration, and conversation workflow
 - Asset Project create, list, and target-project update use PostgreSQL. Project creation and target relinking/unlinking enqueue Asset Outbox events in the same transaction.
 - Pairing-code creation and Agent enrollment use PostgreSQL. Enrollment locks and consumes the pairing code, creates the Agent record, and enqueues the enrollment event in one transaction.
 - Directory and Game Project directory-registration commands use PostgreSQL and enqueue command-created events atomically.
+- Agent authentication for artifact uploads uses a PostgreSQL row lock and updates online/last-seen state. An online status transition emits an Asset Outbox event in the same transaction.
+- Artifact upload validates the running job against PostgreSQL, publishes immutable bytes to Local Storage, then commits artifact metadata and its Outbox event atomically in PostgreSQL. The previous blob is removed only after commit; a failed metadata transaction removes the newly published file.
 - Asset Job listing reads jobs, artifact metadata, and promotion metadata from PostgreSQL, after a PostgreSQL-backed project permission check.
 - Asset conversation listing and artifact download metadata lookup use PostgreSQL. Artifact bytes continue to be read from Local Storage using the stored path, preserving the storage architecture.
 - Asset conversation message creation writes the message and its Asset Outbox event in the same PostgreSQL transaction, after checking the target project permission and optional job ownership.
@@ -120,6 +122,7 @@ Implementation commits:
 - `966cf5437a04288c08d6b6cd90ce358be4bf9a4c` (Asset Project create/update and pairing-code creation made PostgreSQL-only)
 - `c4081c36c68944e6494254efdc6a11309b27c31e` (Agent enrollment made PostgreSQL-only with transactional Outbox)
 - `4e89b86b942ad6992b6a0359f90649b33f246c8d` (directory-registration commands made PostgreSQL-only)
+- `c1d093c5884c9d30383f7f9a11e37ed74352fe57` (PostgreSQL Agent authentication and transactional artifact upload)
 - `6915f46248ffe0eac65f6042de367b574cc6e8cd` (Asset Job, artifact, and promotion listing)
 - `9450bcdd1d24e5d3a0416bd239d3da013f81858e` (Asset conversation and artifact reads)
 - `d71a093e0187d9442aa34d497f3ee158de4300be` (Asset conversation message write + Outbox)
