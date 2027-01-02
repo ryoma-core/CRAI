@@ -3320,7 +3320,7 @@ async fn run_completion_judge_postgres(pool:&PgPool,command:&CompletionJudgeComm
     let link_evidence:Vec<Value>=links.iter().map(|r|json!({"link_id":r.get::<String,_>("id"),"task_id":r.get::<String,_>("task_id"),
         "criterion_id":r.get::<String,_>("criterion_id"),"status":r.get::<String,_>("status"),"test_kind":r.get::<String,_>("test_kind"),
         "test_ref":r.get::<String,_>("test_ref"),"compiler_check_id":r.get::<Option<String>,_>("compiler_check_id")})).collect();
-    let all_dispatched_tasks_mapped=!task_ids.is_empty()&&task_ids.iter().all(|task|links.iter().any(|link|link.get::<String,_>("task_id")==*task));
+    let all_dispatched_tasks_mapped=!task_ids.is_empty()&&task_ids.iter().all(|task|links.iter().any(|link|link.get::<String,_>("task_id").as_str()==task.as_str()));
     let items=results.as_array().cloned().unwrap_or_default();
     let latest_patch_index=items.iter().enumerate().filter_map(|(index,item)|is_applied_patch_result(item).then_some(index)).next_back();
     let review_index=items.iter().rposition(|item|item.get("type").and_then(Value::as_str)==Some("independent_post_change_review"));
@@ -3343,7 +3343,7 @@ async fn run_completion_judge_postgres(pool:&PgPool,command:&CompletionJudgeComm
     }else{("defer","One or more dispatched tasks lack acceptance mappings, or required acceptance evidence, fresh executable verification, or independent-runtime review evidence is missing or incomplete.")};
     let evidence=json!({"task_ids":task_ids,"acceptance_links":link_evidence,"acceptance_link_count":links.len(),
         "all_dispatched_tasks_mapped":all_dispatched_tasks_mapped,
-        "unmapped_dispatched_task_ids":task_ids.iter().filter(|task|!links.iter().any(|link|link.get::<String,_>("task_id")==***task)).cloned().collect::<Vec<_>>(),
+        "unmapped_dispatched_task_ids":task_ids.iter().filter(|task|!links.iter().any(|link|link.get::<String,_>("task_id").as_str()==task.as_str())).cloned().collect::<Vec<_>>(),
         "all_acceptance_links_passed":all_passed,"independent_review_present":review.is_some(),"independent_review_acceptable":review_ok,
         "independent_review_after_latest_patch":review_after_patch,"independent_review_reviewed_at_unix":review.and_then(|v|v.get("reviewed_at_unix")).cloned().unwrap_or(Value::Null),
         "latest_applied_patch_at_unix":latest_patch_at,"independent_review_status":review.and_then(|v|v.get("status")).cloned().unwrap_or(Value::Null),
@@ -3386,11 +3386,13 @@ pub async fn run_completion_judge(
     State(state): State<Arc<AppState>>,
     Path((project_id, run_id)): Path<(String, String)>,
 ) -> ApiResult {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Engineering Intelligence operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let command=CompletionJudgeCommand{project_id,run_id};
+    if postgres_enabled{
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Completion Judge repository is unavailable"))?.agent;
+        return run_completion_judge_postgres(pool,&command).await;
     }
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let command = CompletionJudgeCommand { project_id, run_id };
     let task = engineering_writer_task("engineering.completion_judge", 60_000);
     let ticket = state
         .agent_writer
