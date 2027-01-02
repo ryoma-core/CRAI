@@ -1190,13 +1190,17 @@ pub async fn get_project_symbol_graph(
     agent_control::require_permission(&state, &id, "workspace.read", "project").await?;
     use std::collections::HashMap;
 
-    let scan_id = latest_scan_id(&state.agent_db, &id)
-        .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project has no workspace scan"))?;
-    let rows = sqlx::query("SELECT path, language, analysis_json FROM workspace_semantic_files WHERE scan_id = ? AND analysis_json IS NOT NULL ORDER BY path LIMIT 500")
-        .bind(&scan_id).fetch_all(&state.agent_db).await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(
+        StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent workspace repository is unavailable"
+    ))?.agent;
+    let scan_id=latest_scan_id(pool,&id).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project has no workspace scan"))?;
+    let rows=sqlx::query(
+        "SELECT path,language,analysis_json FROM agent.workspace_semantic_files
+         WHERE scan_id=$1 AND analysis_json IS NOT NULL ORDER BY path LIMIT 500"
+    ).bind(&scan_id).fetch_all(pool).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
 
     let mut nodes = Vec::<Value>::new();
     let mut edges = Vec::<Value>::new();
@@ -1207,7 +1211,7 @@ pub async fn get_project_symbol_graph(
     for row in rows {
         let path: String = row.get("path");
         let language: String = row.get("language");
-        let raw: String = row.get("analysis_json");
+        let analysis: Value = row.try_get("analysis_json").map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         file_paths.push(path.clone());
         nodes.push(serde_json::json!({
             "id": format!("file:{path}"),
@@ -1216,9 +1220,7 @@ pub async fn get_project_symbol_graph(
             "kind": "file"
         }));
 
-        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
+
         if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
             for symbol in symbols {
                 let Some(name) = symbol.get("name").and_then(Value::as_str) else {
