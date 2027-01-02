@@ -2419,6 +2419,20 @@ pub async fn pg_synchronize_knowledge_navigation_catalog(
     let mut tx=pool.begin().await.map_err(|error|format!("Navigation catalog transaction begin failed: {error}"))?;
     let mut items=0i64;
     let mut chunks=0i64;
+    let manifest_chunk_count=documents.values().map(|document|
+        document.get("chunk_count").and_then(serde_json::Value::as_i64).unwrap_or(0)
+    ).sum::<i64>();
+    let indexed_chunk_count: Option<i64> = sqlx::query_scalar(
+        "SELECT chunk_count FROM agent.navigation_generation_chunk_index_state WHERE generation_id=$1"
+    ).bind(&generation_id).fetch_optional(&mut *tx).await
+     .map_err(|error|format!("PostgreSQL Navigation Chunk index state lookup failed: {error}"))?;
+    let rebuild_chunk_index=indexed_chunk_count!=Some(manifest_chunk_count);
+    if rebuild_chunk_index {
+        sqlx::query("DELETE FROM agent.navigation_knowledge_chunk_terms WHERE generation_id=$1")
+            .bind(&generation_id).execute(&mut *tx).await
+            .map_err(|error|format!("PostgreSQL Navigation Chunk index reset failed: {error}"))?;
+    }
+    let mut chunk_term_batch=Vec::<(String,String,i64,String)>::with_capacity(400);
     for (document_id,document) in documents {
         let source_path=document.get("source_path").and_then(serde_json::Value::as_str).unwrap_or("");
         let artifact=document.get("artifact").and_then(serde_json::Value::as_str).unwrap_or("");
@@ -2450,7 +2464,54 @@ pub async fn pg_synchronize_knowledge_navigation_catalog(
          .execute(&mut *tx).await.map_err(|error|format!("Knowledge Item PostgreSQL catalog upsert failed: {error}"))?;
         items+=1;
         chunks=chunks.saturating_add(chunk_count);
+        if rebuild_chunk_index {
+            let artifact_path=generation_dir.join(&expected);
+            let path_terms=crate::navigation::navigation_path_terms(source_path);
+            let file=std::fs::File::open(&artifact_path)
+                .map_err(|error|format!("Knowledge Item artifact open failed: {error}"))?;
+            let mut reader=std::io::BufReader::new(file);
+            let mut line=Vec::with_capacity(8192);
+            let mut chunk_index=0i64;
+            loop {
+                use std::io::BufRead;
+                line.clear();
+                let read=reader.read_until(b'\\n',&mut line)
+                    .map_err(|error|format!("Knowledge Chunk index read failed: {error}"))?;
+                if read==0 { break; }
+                let chunk:serde_json::Value=serde_json::from_slice(&line)
+                    .map_err(|error|format!("Knowledge Chunk index JSON is invalid: {error}"))?;
+                let content=chunk.get("content").and_then(serde_json::Value::as_str).unwrap_or("");
+                let mut terms=crate::navigation::navigation_query_terms(content)
+                    .into_iter().take(16).collect::<std::collections::BTreeSet<_>>();
+                terms.extend(path_terms.iter().cloned());
+                for term in terms {
+                    chunk_term_batch.push((generation_id.clone(),document_id.clone(),chunk_index,term));
+                    if chunk_term_batch.len()>=400 {
+                        pg_flush_navigation_chunk_terms(&mut tx,&mut chunk_term_batch).await?;
+                    }
+                }
+                chunk_index=chunk_index.saturating_add(1);
+            }
+            if chunk_index!=chunk_count {
+                return Err(format!("Knowledge Chunk index count mismatch for {document_id}: expected {chunk_count}, found {chunk_index}"));
+            }
+        }
     }
+    if rebuild_chunk_index {
+        pg_flush_navigation_chunk_terms(&mut tx,&mut chunk_term_batch).await?;
+        sqlx::query(
+            "INSERT INTO agent.navigation_generation_chunk_index_state(generation_id,chunk_count)
+             VALUES($1,$2) ON CONFLICT(generation_id) DO UPDATE SET
+             chunk_count=EXCLUDED.chunk_count,indexed_at=now()"
+        ).bind(&generation_id).bind(manifest_chunk_count).execute(&mut *tx).await
+         .map_err(|error|format!("PostgreSQL Navigation Chunk index state update failed: {error}"))?;
+    }
+    sqlx::query("DELETE FROM agent.navigation_knowledge_chunk_terms WHERE generation_id<>$1")
+        .bind(&generation_id).execute(&mut *tx).await
+        .map_err(|error|format!("Stale PostgreSQL Navigation Chunk index cleanup failed: {error}"))?;
+    sqlx::query("DELETE FROM agent.navigation_generation_chunk_index_state WHERE generation_id<>$1")
+        .bind(&generation_id).execute(&mut *tx).await
+        .map_err(|error|format!("Stale PostgreSQL Navigation Chunk index state cleanup failed: {error}"))?;
     sqlx::query(
         "DELETE FROM agent.navigation_source_catalog
          WHERE source_kind='knowledge_item' AND namespace<>$1"
@@ -2466,6 +2527,74 @@ pub async fn pg_synchronize_knowledge_navigation_catalog(
         "knowledge_chunks_available":chunks,"storage":"postgresql",
         "catalog_scope":"knowledge_item_locators_only"
     }))
+}
+
+async fn pg_flush_navigation_chunk_terms(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    rows: &mut Vec<(String, String, i64, String)>,
+) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let batch = std::mem::take(rows);
+    let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+        "INSERT INTO agent.navigation_knowledge_chunk_terms (generation_id,document_id,chunk_index,term) ",
+    );
+    query.push_values(batch.iter(), |mut values, row| {
+        values.push_bind(&row.0).push_bind(&row.1).push_bind(row.2).push_bind(&row.3);
+    });
+    query.push(" ON CONFLICT DO NOTHING");
+    query.build().execute(&mut **tx).await
+        .map_err(|error| format!("PostgreSQL Navigation Chunk term batch insert failed: {error}"))?;
+    Ok(())
+}
+
+pub async fn pg_search_knowledge_chunk_refs(
+    pool: &PgPool,
+    queries: Vec<String>,
+    category: Option<String>,
+    limit: usize,
+) -> Result<Vec<crate::retriever::RankedChunkRef>, String> {
+    let terms = crate::navigation::ordered_navigation_terms(
+        &queries.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    if terms.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT t.document_id,t.chunk_index,COUNT(DISTINCT t.term)::BIGINT AS matched_terms
+         FROM agent.navigation_knowledge_chunk_terms t
+         JOIN agent.navigation_source_catalog c
+           ON c.source_kind='knowledge_item'
+          AND c.namespace=t.generation_id
+          AND c.native_id=t.document_id
+         WHERE t.term=ANY($1)
+           AND ($2::TEXT IS NULL OR c.metadata_json->>'category'=$2)
+         GROUP BY t.generation_id,t.document_id,t.chunk_index
+         ORDER BY matched_terms DESC,t.document_id,t.chunk_index
+         LIMIT $3",
+    )
+    .bind(&terms)
+    .bind(category.as_deref().filter(|value| !value.trim().is_empty()))
+    .bind(limit.min(100) as i64)
+    .fetch_all(pool).await
+    .map_err(|error| format!("PostgreSQL Knowledge Chunk term lookup failed: {error}"))?;
+    use sqlx::Row;
+    let mut results = Vec::with_capacity(rows.len());
+    for row in rows {
+        let document_id: String = row.try_get("document_id").map_err(|error| error.to_string())?;
+        let chunk_index: i64 = row.try_get("chunk_index").map_err(|error| error.to_string())?;
+        let matched_terms: i64 = row.try_get("matched_terms").map_err(|error| error.to_string())?;
+        if chunk_index < 0 || document_id.len() != 64
+            || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        results.push(crate::retriever::RankedChunkRef {
+            chunk_id: format!("{document_id}:{chunk_index}"),
+            score: matched_terms as f64 / terms.len() as f64,
+        });
+    }
+    Ok(results)
 }
 
 pub async fn pg_knowledge_navigation_index_status(
