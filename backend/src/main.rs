@@ -1949,10 +1949,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
     println!("CRAI Engineering Intelligence storage: PostgreSQL; legacy SQLite schema initialization disabled.");
-    if postgres_pool.is_none() {
-    } else {
-        println!("CRAI Native Runtime Telemetry storage: PostgreSQL; SQLite telemetry schema initialization skipped.");
-    }
+    println!("CRAI Native Runtime Telemetry storage: PostgreSQL; SQLite telemetry schema initialization skipped.");
     println!("CRAI Asset Research storage: PostgreSQL; SQLite schema initialization disabled.");
     println!("CRAI Knowledge Graph and Cognitive Memory storage: PostgreSQL; legacy SQLite schema initialization disabled.");
     println!(
