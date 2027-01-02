@@ -8144,7 +8144,7 @@ pub async fn pg_fail_recovery_agent_dispatch(
          SET status='failed',lease_expires_at_unix=$1,updated_at_unix=$1,
              retry_after_unix=$1 + LEAST(900,30 * (1::bigint << LEAST(GREATEST(attempt-1,0),5)))
          WHERE id=$2 AND project_id=$3 AND lease_owner=$4 AND lease_epoch=$5
-           AND status='claimed' AND lease_expires_at_unix >= $1",
+           AND status IN ('claimed','running') AND lease_expires_at_unix >= $1",
     ).bind(now_unix).bind(dispatch_id).bind(project_id).bind(lease_owner).bind(lease_epoch)
      .execute(&mut *tx).await.map_err(|e|format!("DAG recovery dispatch failure update failed: {e}"))?;
     if updated.rows_affected()!=1 {
