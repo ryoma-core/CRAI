@@ -897,24 +897,29 @@ pub async fn scan_project(
     Path(id): Path<String>,
 ) -> Result<Json<WorkspaceScanReport>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &id, "workspace.read", "project").await?;
-    let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    let Some(row) = row else {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    let root_path: Option<String> = if let Some(pools)=state.postgres.as_ref() {
+        sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1")
+            .bind(&id).fetch_optional(&pools.agent).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .map(|row|row.get("root_path"))
+    } else {
+        sqlx::query("SELECT root_path FROM projects WHERE id = ?")
+            .bind(&id).fetch_optional(&state.agent_db).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .map(|row|row.get("root_path"))
+    };
+    let Some(root_path)=root_path else {
+        let exists=if let Some(pools)=state.postgres.as_ref() {
+            sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+                .bind(&id).fetch_one(&pools.agent).await.unwrap_or(false)
+        } else {
+            sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM projects WHERE id=?")
+                .bind(&id).fetch_one(&state.agent_db).await.unwrap_or(0)>0
+        };
+        return Err(if exists {api_error(StatusCode::CONFLICT,"Project directory is not connected")}
+            else {api_error(StatusCode::NOT_FOUND,"Project not found")});
     };
 
-    let root_path: Option<String> = row.get("root_path");
-
-    let Some(root_path) = root_path else {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Project directory is not connected",
-        ));
-    };
 
     let scan_id = Uuid::new_v4().to_string();
 
