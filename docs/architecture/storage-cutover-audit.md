@@ -80,6 +80,26 @@ Implementation commit: `8999cb614d81783b84218f1e52bd8d58fcb5d8b4`.
 
 This removes one shared production SQLite audit-write route. The legacy SQLite statement builder and other Agent Control SQLite helpers remain and require separate caller-by-caller migration. Build, tests, and CI are not yet verified.
 
+### 8. Global system permission lifecycle moved to PostgreSQL
+
+PostgreSQL migration `0077_system_permission_postgres.sql` adds the `agent.system_permission_grants` and `agent.system_permission_audit` tables. Startup foundation verification now requires migration version 77 and both tables.
+
+The Agent Control system permission endpoints and enforcement path now use PostgreSQL only:
+
+- Grant creation and revocation update the PostgreSQL grant table.
+- Grant listing and audit listing read the PostgreSQL tables.
+- `require_system_permission` locks the selected active grant row and appends the usage audit event.
+- Grant mutation/consumption, hash-chained audit append, and Agent Outbox enqueue occur in the same PostgreSQL transaction.
+- The system audit hash chain is serialized with a transaction-scoped advisory lock.
+- Missing PostgreSQL returns HTTP 503; there is no runtime SQLite fallback in these handlers.
+
+Implementation commits:
+- `94b8ccbe8c8552f8e165f9700891251343ce8c80` (schema)
+- `50748efda0772be3a6d1fc4228ed00c7cda9f5e0` (startup schema gate)
+- `9b27912266ed2cfe80de6c879c214b8458c6b2a4` and `78bce304d62902ac81a4604f06447341aa9edc7b` (Agent Control implementation and query correction)
+
+The SQLite transaction helpers remain for legacy writer compatibility and are not evidence that the wider Agent domain is cut over. The migration has not been applied to the user's local database in this session. Build, tests, and CI remain unverified.
+
 ## Required migration sequence
 
 1. **Inventory and classify:** enumerate every production SQLite open/read/write, writer queue, schema initializer, background worker, and route. Mark each as domain persistence, immutable artifact/file access, legacy import-only, or test-only.
