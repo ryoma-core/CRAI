@@ -1633,6 +1633,54 @@ impl WorkspaceManager {
         Ok(format!("{index}/{source_version_id}"))
     }
 
+    /// Idempotently project an Asset Job lifecycle event into Elasticsearch.
+    /// The event ID is the stable document ID, so leased outbox retries are safe.
+    pub async fn project_asset_job_event(
+        &self,
+        event_id: &str,
+        event_type: &str,
+        payload: &Value,
+    ) -> Result<String, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is disabled; Asset projection cannot be acknowledged".into());
+        }
+        if event_id.trim().is_empty()
+            || !event_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || !(event_type.starts_with("asset.job.") || event_type.starts_with("blender.job.") || event_type.starts_with("game.e2e."))
+        {
+            return Err("Asset projection event identity is invalid".into());
+        }
+        let index = self.index_name(WorkspaceIndex::AgentResults);
+        let url = self.url(&format!("{index}/_doc/asset-event-{event_id}?refresh=wait_for"))?;
+        let document = json!({
+            "record_kind": "asset_job_lifecycle",
+            "event_id": event_id,
+            "event_type": event_type,
+            "project_id": payload.get("project_id"),
+            "asset_project_id": payload.get("asset_project_id"),
+            "job_id": payload.get("job_id").or_else(|| payload.get("source_job_id")),
+            "job_type": payload.get("job_type"),
+            "status": payload.get("status"),
+            "payload": payload,
+            "projection_version": 1
+        });
+        let response = self.authenticated(self.client.put(&url))
+            .json(&document)
+            .send().await
+            .map_err(|error| format!("Asset Elasticsearch projection request failed: {error}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = read_response_prefix_limited(response, MAX_ERROR_RESPONSE_BYTES).await;
+            return Err(format!("Asset Elasticsearch projection failed: HTTP {status}: {body}"));
+        }
+        let response = read_json_response_limited(response, MAX_ERROR_RESPONSE_BYTES, "Asset projection").await?;
+        let result = response.get("result").and_then(Value::as_str).unwrap_or("");
+        if !matches!(result, "created" | "updated" | "noop") {
+            return Err(format!("Asset Elasticsearch projection returned unexpected result: {result}"));
+        }
+        Ok(format!("{index}/asset-event-{event_id}"))
+    }
+
     /// Idempotently project a durable Agent inter-message into Elasticsearch.
     /// The message ID is the stable document ID, so outbox retries are safe.
     /// Idempotently project a durable Agent dispatch lifecycle event.
