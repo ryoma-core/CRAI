@@ -275,7 +275,9 @@ The Knowledge, Agent and Asset outbox consumers have been changed accordingly:
 - Agent lifecycle events remain in the PostgreSQL domain/outbox records. The explicit project archive upsert/delete events continue to perform their PostgreSQL User-domain side effect.
 - Asset lifecycle events remain in PostgreSQL and are no longer mirrored into a permanent Elasticsearch index.
 
-Elasticsearch is reserved for retrieval context staged for a specific execution. The existing execution-scoped workspace lease, workspace filters, response-delivery cleanup and TTL orphan reclamation remain the lifecycle boundary. Retrieval documents are removed when the execution is safely acknowledged and no active Agent task remains; TTL reclamation handles abandoned executions.
+Elasticsearch is reserved for retrieval context staged for a specific execution. Persistent Elasticsearch dense-vector retrieval is disabled; ANN retrieval uses immutable local HNSW artifacts, while lexical candidate lookup uses the PostgreSQL Navigation term index and bounded reads from the immutable Knowledge Generation files. The existing execution-scoped workspace lease, workspace filters, response-delivery cleanup and TTL orphan reclamation remain the Elasticsearch lifecycle boundary. Retrieval documents are removed when the execution is safely acknowledged and no active Agent task remains; TTL reclamation handles abandoned executions.
+
+Legacy generation-scoped Elasticsearch vector indices created by older builds are not used by the current Retriever after this correction. They are intentionally not deleted by the legacy domain-projection cleanup because they use a separate index prefix and require their own inventory, alias/reference check, backup and explicit cleanup procedure.
 
 Migration `0076_knowledge_outbox_postgres_confirmation.sql` rebinds pending outbox consumer contracts from the legacy Elasticsearch projection identities to PostgreSQL confirmation identities. Already processed events retain their historical consumer identity. The migration is required at startup (minimum migration version 76).
 
