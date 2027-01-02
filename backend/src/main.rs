@@ -2356,6 +2356,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .postgres
         .as_ref()
         .expect("PostgreSQL pools are required before background workers start");
+    spawn_knowledge_refresh_scheduler(state.clone());
     spawn_domain_outbox_confirmation_worker(
         outbox_pools.agent.clone(),
         "agent",
@@ -3944,6 +3945,13 @@ async fn acquire_knowledge_source(
     Json(request): Json<KnowledgeSourceAcquireRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
+    acquire_knowledge_source_internal(state, request).await
+}
+
+async fn acquire_knowledge_source_internal(
+    state: Arc<AppState>,
+    request: KnowledgeSourceAcquireRequest,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = &state
         .postgres
         .as_ref()
@@ -9507,6 +9515,75 @@ mod parent_execution_id_input_tests {
 /// Event bodies stay in PostgreSQL; this worker verifies the claimed immutable
 /// payload and records an idempotent delivery receipt. It never mirrors payloads
 /// into Elasticsearch.
+
+
+fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let worker = format!("crai-knowledge-refresh-{}", Uuid::new_v4());
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let Some(pools) = state.postgres.as_ref() else {
+                continue;
+            };
+            let pool = pools.knowledge.clone();
+            let now = unix_timestamp();
+            let claimed = match crate::postgres::pg_claim_due_knowledge_refresh_sources(
+                &pool, &worker, now, 8, 900,
+            ).await {
+                Ok(items) => items,
+                Err(error) => {
+                    eprintln!("CRAI Knowledge refresh claim failed: {error}");
+                    continue;
+                }
+            };
+            for (source_id, _interval_seconds, _failure_count, generation) in claimed {
+                let source = sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(
+                    "SELECT canonical_url,title,publisher,document_type FROM knowledge.sources WHERE id=$1"
+                ).bind(&source_id).fetch_optional(&pool).await;
+                let result = match source {
+                    Ok(Some((url,title,publisher,document_type))) => {
+                        let request = KnowledgeSourceAcquireRequest {
+                            url, title, publisher, document_type,
+                            version_label: None,
+                            published_at: None,
+                            updated_at: None,
+                            research_request_id: None,
+                            candidate_id: None,
+                        };
+                        acquire_knowledge_source_internal(state.clone(), request).await
+                            .map(|_| ())
+                            .map_err(|(status, body)| {
+                                format!("HTTP {}: {}", status.as_u16(),
+                                    body.0.get("error").and_then(Value::as_str).unwrap_or("Knowledge refresh failed"))
+                            })
+                    }
+                    Ok(None) => Err("Scheduled Knowledge source no longer exists".to_owned()),
+                    Err(error) => Err(format!("Scheduled Knowledge source lookup failed: {error}")),
+                };
+                let finished_at = unix_timestamp();
+                let failure = result.as_ref().err().map(String::as_str);
+                match crate::postgres::pg_finish_knowledge_refresh_lease(
+                    &pool, &source_id, &worker, generation, finished_at, failure,
+                ).await {
+                    Ok(true) => {
+                        if let Err(error) = result {
+                            eprintln!("CRAI Knowledge refresh failed for {source_id}: {error}");
+                        }
+                    }
+                    Ok(false) => eprintln!(
+                        "CRAI Knowledge refresh lease fence rejected completion for {source_id} generation {generation}"
+                    ),
+                    Err(error) => eprintln!(
+                        "CRAI Knowledge refresh completion could not be persisted for {source_id}: {error}"
+                    ),
+                }
+            }
+        }
+    });
+}
+
 fn spawn_domain_outbox_confirmation_worker(
     pool: sqlx::PgPool,
     domain: &'static str,
