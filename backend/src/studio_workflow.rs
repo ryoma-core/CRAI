@@ -2337,27 +2337,40 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            if let Err(error) = sqlx::query(
-                "UPDATE agent.project_dag_schedulers AS scheduler
-                 SET enabled=FALSE,updated_at_unix=$1
-                 WHERE scheduler.enabled=TRUE
-                   AND NOT EXISTS (
-                     SELECT 1 FROM agent.project_tasks task
-                     WHERE task.project_id=scheduler.project_id
-                       AND task.status IN ('planned','in_progress')
-                   )
-                   AND NOT EXISTS (
-                     SELECT 1 FROM agent.agent_task_dispatches dispatch
-                     WHERE dispatch.project_id=scheduler.project_id
-                       AND dispatch.status='failed'
-                       AND dispatch.agent_run_id IS NOT NULL
-                       AND dispatch.attempt<7
-                   )",
-            )
-            .bind(deactivation_now)
-            .execute(&worker_pool)
-            .await
-            {
+            let deactivation = async {
+                let mut tx=worker_pool.begin().await.map_err(|e|e.to_string())?;
+                let rows=sqlx::query(
+                    "UPDATE agent.project_dag_schedulers AS scheduler
+                     SET enabled=FALSE,updated_at_unix=$1
+                     WHERE scheduler.enabled=TRUE
+                       AND NOT EXISTS (
+                         SELECT 1 FROM agent.project_tasks task
+                         WHERE task.project_id=scheduler.project_id
+                           AND task.status IN ('planned','in_progress')
+                       )
+                       AND NOT EXISTS (
+                         SELECT 1 FROM agent.agent_task_dispatches dispatch
+                         WHERE dispatch.project_id=scheduler.project_id
+                           AND dispatch.status='failed'
+                           AND dispatch.agent_run_id IS NOT NULL
+                           AND dispatch.attempt<7
+                       )
+                     RETURNING project_id",
+                ).bind(deactivation_now).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+                for row in rows {
+                    let project_id:String=row.try_get("project_id").map_err(|e|e.to_string())?;
+                    let event_id=Uuid::new_v4().to_string();
+                    let payload=json!({"project_id":project_id,"enabled":false,"updated_at_unix":deactivation_now});
+                    crate::postgres::pg_enqueue_domain_outbox(
+                        &mut tx,&event_id,"agent","project_dag_scheduler",&project_id,
+                        "agent.dag_scheduler.stopped",&payload,
+                        &format!("agent.dag_scheduler.stopped:{project_id}:{deactivation_now}"),
+                        deactivation_now
+                    ).await.map_err(|e|e.to_string())?;
+                }
+                tx.commit().await.map_err(|e|e.to_string())
+            }.await;
+            if let Err(error)=deactivation {
                 eprintln!("Persistent PostgreSQL DAG worker could not deactivate idle schedulers: {error}");
             }
 
