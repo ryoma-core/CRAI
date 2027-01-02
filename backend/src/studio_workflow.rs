@@ -2437,294 +2437,116 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 }
             }
 
-            // Recover stale Agent Runs only after their durable dispatch lease expires.
-            // The resume path re-checks approval gates and persisted run state before
-            // doing any more work; a pending user approval is never bypassed.
-            let resumable = match acquire_scheduler_connection(worker_db.clone()).await {
-                Ok(mut connection) => {
-                    sqlx::query_as::<_, (String, String, i64)>(
-                        "SELECT dispatch.id,dispatch.project_id,dispatch.attempt
-                     FROM agent_task_dispatches AS dispatch
-                     JOIN agent_project_dag_schedulers AS scheduler
-                       ON scheduler.project_id=dispatch.project_id AND scheduler.enabled=1
-                     WHERE dispatch.status='failed'
-                       AND dispatch.agent_run_id IS NOT NULL
-                       AND dispatch.attempt<7
-                       AND dispatch.retry_after_unix<=?
-                     ORDER BY dispatch.updated_at_unix LIMIT 16",
-                    )
-                    .bind(
-                        SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs() as i64,
-                    )
-                    .fetch_all(&mut *connection)
-                    .await
-                }
-                Err(error) => Err(error),
-            };
-            let resumable = match resumable {
-                Ok(rows) => rows,
-                Err(error) => {
-                    eprintln!("Persistent DAG worker recovery scan failed: {error}");
+            // Resume failed dispatches only through PostgreSQL and under a fresh
+            // global admission lease. Agent Run checkpoints remain the recovery source.
+            let recovery_now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64;
+            let resumable = match sqlx::query_as::<_,(String,String,i64)>(
+                "SELECT dispatch.id,dispatch.project_id,dispatch.attempt
+                 FROM agent.agent_task_dispatches dispatch
+                 JOIN agent.project_dag_schedulers scheduler
+                   ON scheduler.project_id=dispatch.project_id AND scheduler.enabled=TRUE
+                 WHERE dispatch.status='failed' AND dispatch.agent_run_id IS NOT NULL
+                   AND dispatch.attempt<7 AND dispatch.retry_after_unix<=$1
+                 ORDER BY dispatch.updated_at_unix,dispatch.id LIMIT 16",
+            )
+            .bind(recovery_now)
+            .fetch_all(&worker_pool)
+            .await {
+                Ok(rows)=>rows,
+                Err(error)=>{
+                    eprintln!("Persistent PostgreSQL DAG recovery scan failed: {error}");
                     continue;
                 }
             };
-            for (dispatch_id, project_id, attempt) in resumable {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as i64;
-                let active_count: i64 = match acquire_scheduler_connection(worker_db.clone()).await
-                {
-                    Ok(mut connection) => match sqlx::query_scalar(
-                        "SELECT COUNT(*) FROM agent_task_dispatches
-                         WHERE status IN ('claimed','running')
-                           AND lease_expires_at_unix>=?
-                           AND lease_expires_at_unix<9223372036854775807",
-                    )
-                    .bind(now)
-                    .fetch_one(&mut *connection)
-                    .await
-                    {
-                        Ok(count) => count,
-                        Err(error) => {
-                            eprintln!("Persistent DAG worker could not read active capacity for {project_id}: {error}");
+            for (dispatch_id,project_id,attempt) in resumable {
+                let now=SystemTime::now().duration_since(UNIX_EPOCH)
+                    .unwrap_or_default().as_secs() as i64;
+                let Some((recovery_epoch,run_id)) =
+                    (match crate::postgres::pg_claim_recovery_agent_dispatch(
+                        &worker_pool,&dispatch_id,&project_id,attempt,&worker_id,now,2*60*60
+                    ).await {
+                        Ok(claim)=>claim,
+                        Err(error)=>{
+                            eprintln!("Persistent PostgreSQL DAG recovery claim failed for {dispatch_id}: {error}");
                             continue;
                         }
-                    },
-                    Err(error) => {
-                        eprintln!("Persistent DAG worker could not acquire capacity connection for {project_id}: {error}");
+                    })
+                else { continue; };
+                let recovery_lease_owner = format!("{}:{}",worker_id,"recovery");
+                // Read the exact owner assigned by the claim transaction. It is
+                // persisted in the dispatch row and paired with the new epoch.
+                let recovery_lease_owner: String = match sqlx::query_scalar(
+                    "SELECT lease_owner FROM agent.agent_task_dispatches
+                     WHERE id=$1 AND project_id=$2 AND status='claimed' AND lease_epoch=$3",
+                ).bind(&dispatch_id).bind(&project_id).bind(recovery_epoch)
+                 .fetch_optional(&worker_pool).await {
+                    Ok(Some(owner))=>owner,
+                    Ok(None)=>continue,
+                    Err(error)=>{
+                        eprintln!("Persistent PostgreSQL DAG recovery lease lookup failed for {dispatch_id}: {error}");
                         continue;
                     }
                 };
-                if active_count >= GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64 {
-                    continue;
-                }
-                let recovery_lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
-                let claimed = state
-                    .agent_writer
-                    .execute(
-                        "dag-worker-claim-recovery-dispatch",
-                        vec![crate::sqlite_writer::WriteStatement::new(
-                            "UPDATE agent_task_dispatches
-                         SET status='claimed',attempt=attempt+1,lease_epoch=lease_epoch+1,
-                             lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
-                         WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL
-                           AND retry_after_unix<=?
-                           AND EXISTS (SELECT 1 FROM agent_project_dag_schedulers
-                                       WHERE project_id=? AND enabled=1)
-                           AND (
-                             SELECT COUNT(*) FROM agent_task_dispatches AS active
-                             WHERE active.status IN ('claimed','running')
-                               AND active.lease_expires_at_unix>=?
-                               AND active.lease_expires_at_unix<9223372036854775807
-                           ) < ?",
-                            vec![
-                                crate::sqlite_writer::SqliteValue::Text(
-                                    recovery_lease_owner.clone(),
-                                ),
-                                crate::sqlite_writer::SqliteValue::Integer(
-                                    now.saturating_add(2 * 60 * 60),
-                                ),
-                                crate::sqlite_writer::SqliteValue::Integer(now),
-                                crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
-                                crate::sqlite_writer::SqliteValue::Integer(attempt),
-                                crate::sqlite_writer::SqliteValue::Integer(now),
-                                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                                crate::sqlite_writer::SqliteValue::Integer(now),
-                                crate::sqlite_writer::SqliteValue::Integer(
-                                    GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64,
-                                ),
-                            ],
-                        )],
-                    )
-                    .await;
-                match claimed {
-                    Ok(result) if result.rows_affected == 1 => {}
-                    Ok(_) => continue,
-                    Err(error) => {
-                        eprintln!("Persistent DAG worker could not claim recovery dispatch {dispatch_id}: {error}");
-                        continue;
-                    }
-                }
-                let recovery_epoch: i64 =
-                    match acquire_scheduler_connection(worker_db.clone()).await {
-                    Ok(mut connection) => match sqlx::query_scalar(
-                        "SELECT lease_epoch FROM agent_task_dispatches WHERE id=? AND lease_owner=? AND status='claimed'"
-                    ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone())
-                     .fetch_optional(&mut *connection).await {
-                        Ok(Some(epoch)) => epoch,
-                        Ok(None) => continue,
-                        Err(error) => {
-                            eprintln!("Persistent DAG worker could not read recovery lease epoch for {dispatch_id}: {error}");
-                            continue;
-                        }
-                    },
-                    Err(error) => {
-                        eprintln!("Persistent DAG worker could not acquire epoch connection for {dispatch_id}: {error}");
-                        continue;
-                    }
-                };
-                let run_id: String = match acquire_scheduler_connection(worker_db.clone()).await {
-                    Ok(mut connection) => match sqlx::query_scalar::<_,String>(
-                        "SELECT agent_run_id FROM agent_task_dispatches WHERE id=? AND agent_run_id IS NOT NULL AND lease_owner=? AND lease_epoch=? AND status='claimed'"
-                    ).bind(dispatch_id.clone()).bind(recovery_lease_owner.clone()).bind(recovery_epoch)
-                     .fetch_optional(&mut *connection).await {
-                    Ok(Some(run_id)) => run_id,
-                    Ok(None) => {
-                        let reset_now = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs() as i64;
-                        let reset = state.agent_writer.execute(
-                            "dag-worker-reset-missing-run",
-                            vec![crate::sqlite_writer::WriteStatement::new(
-                                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
-                                 retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
-                                 WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed' AND lease_expires_at_unix>=?",
-                                vec![
-                                    crate::sqlite_writer::SqliteValue::Integer(reset_now),
-                                    crate::sqlite_writer::SqliteValue::Integer(reset_now),
-                                    crate::sqlite_writer::SqliteValue::Integer(reset_now),
-                                    crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
-                                    crate::sqlite_writer::SqliteValue::Text(recovery_lease_owner.clone()),
-                                    crate::sqlite_writer::SqliteValue::Integer(recovery_epoch),
-                                    crate::sqlite_writer::SqliteValue::Integer(reset_now),
-                                ],
-                            )],
-                        ).await;
-                        if let Err(error) = reset {
-                            eprintln!("Persistent DAG worker could not reset dispatch {dispatch_id} without a resumable run: {error}");
-                        }
-                        continue;
-                    }
-                    Err(error) => {
-                        // A database read failure is not evidence that the Agent Run
-                        // is missing. Keep the recovery lease fenced and let a later
-                        // scheduler tick retry the read instead of consuming an attempt.
-                        eprintln!("Persistent DAG worker could not read Agent Run for recovery dispatch {dispatch_id}: {error}");
-                        continue;
-                    },
-                },
-                    Err(error) => {
-                        eprintln!("Persistent DAG worker could not acquire run lookup connection for {dispatch_id}: {error}");
-                        continue;
-                    }
-                };
-                // Recovery resumes can be just as long-running as first attempts.
-                // Keep the fenced lease alive while the persisted Agent Run continues,
-                // otherwise another worker could reclaim it after the fixed two-hour TTL.
-                let heartbeat_state = state.clone();
-                let heartbeat_dispatch = dispatch_id.clone();
-                let heartbeat_project = project_id.clone();
-                let heartbeat_owner = recovery_lease_owner.clone();
-                let heartbeat_epoch = recovery_epoch;
-                let (lease_lost_tx, lease_lost_rx) = tokio::sync::oneshot::channel::<()>();
-                let heartbeat = tokio::spawn(async move {
-                    let mut lease_lost_tx = Some(lease_lost_tx);
+                let heartbeat_state=state.clone();
+                let heartbeat_dispatch=dispatch_id.clone();
+                let heartbeat_project=project_id.clone();
+                let heartbeat_owner=recovery_lease_owner.clone();
+                let heartbeat_epoch=recovery_epoch;
+                let (lease_lost_tx,lease_lost_rx)=tokio::sync::oneshot::channel::<()>();
+                let heartbeat=tokio::spawn(async move {
+                    let mut lease_lost_tx=Some(lease_lost_tx);
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(300)).await;
-                        let now = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs() as i64;
-                        let renewed_until = now.saturating_add(2 * 60 * 60);
-                        match renew_dispatch_lease_queued(
-                            &heartbeat_state.agent_writer,
-                            heartbeat_dispatch.clone(),
-                            heartbeat_project.clone(),
-                            heartbeat_owner.clone(),
-                            heartbeat_epoch,
-                            now,
-                            renewed_until,
-                        )
-                        .await
-                        {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                if let Some(sender) = lease_lost_tx.take() {
-                                    let _ = sender.send(());
-                                }
-                                break;
-                            }
-                            Err(error) => {
-                                eprintln!(
-                                    "Persistent DAG recovery lease renewal failed for {heartbeat_dispatch}: {error}"
-                                );
-                                if let Some(sender) = lease_lost_tx.take() {
-                                    let _ = sender.send(());
-                                }
+                        let now=SystemTime::now().duration_since(UNIX_EPOCH)
+                            .unwrap_or_default().as_secs() as i64;
+                        let renewed=match heartbeat_state.postgres.as_ref() {
+                            Some(pools)=>crate::postgres::pg_renew_agent_task_dispatch_lease(
+                                &pools.agent,&heartbeat_dispatch,&heartbeat_project,
+                                &heartbeat_owner,heartbeat_epoch,now,now.saturating_add(2*60*60)
+                            ).await,
+                            None=>Err("PostgreSQL Agent pool is unavailable".to_owned())
+                        };
+                        match renewed {
+                            Ok(true)=>{},
+                            Ok(false)=>{if let Some(sender)=lease_lost_tx.take(){let _=sender.send(());}break;},
+                            Err(error)=>{
+                                eprintln!("Persistent PostgreSQL DAG recovery heartbeat failed for {heartbeat_dispatch}: {error}");
+                                if let Some(sender)=lease_lost_tx.take(){let _=sender.send(());}
                                 break;
                             }
                         }
                     }
                 });
-                let resume_future = crate::agent_execution::resume_run_impl(
-                    state.clone(),
-                    project_id.clone(),
-                    run_id,
-                    false,
-                    Some(recovery_lease_owner.clone()),
+                let resume_future=crate::agent_execution::resume_run_impl(
+                    state.clone(),project_id.clone(),run_id,false,
+                    Some(recovery_lease_owner.clone())
                 );
                 assert_send_future(&resume_future);
-                let resume_result = cancel_on_lease_loss(resume_future, lease_lost_rx).await;
+                let resume_result=cancel_on_lease_loss(resume_future,lease_lost_rx).await;
                 heartbeat.abort();
-                let Some(resume_result) = resume_result else {
-                    eprintln!(
-                        "Persistent DAG recovery stopped because dispatch lease was lost: {dispatch_id}"
-                    );
+                let Some(resume_result)=resume_result else {
+                    eprintln!("Persistent PostgreSQL DAG recovery stopped after lease loss: {dispatch_id}");
                     continue;
                 };
-                if let Err((status, Json(error))) = resume_result {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs() as i64;
-                    let command = RecoveryFailureCommand {
-                        dispatch_id: dispatch_id.clone(),
-                        project_id: project_id.clone(),
-                        lease_owner: recovery_lease_owner.clone(),
-                        lease_epoch: recovery_epoch,
-                        failed_at_unix: now,
-                    };
-                    let task = dag_writer_task("studio_workflow.recovery_failure", 30_000);
-                    let failed = match state
-                        .agent_writer
-                        .submit_studio_recovery_failure_task(&task, command)
-                        .await
-                    {
-                        Ok(ticket) => match ticket.wait().await {
-                            Ok(result) => result
-                                .returned_text
-                                .as_deref()
-                                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                                .and_then(|value| value.get("updated").and_then(Value::as_bool))
-                                .unwrap_or(false),
-                            Err(error) => {
-                                eprintln!("Persistent DAG recovery failure Writer task failed for {dispatch_id}: {error}");
-                                false
-                            }
-                        },
-                        Err(error) => {
-                            eprintln!("Persistent DAG recovery failure could not be submitted for {dispatch_id}: {error}");
-                            false
-                        }
-                    };
-                    if !failed {
-                        eprintln!(
-                            "Persistent DAG resume failure was not applied because dispatch {dispatch_id} no longer has the recovery lease"
-                        );
+                if let Err((status,Json(error)))=resume_result {
+                    let failed_at=SystemTime::now().duration_since(UNIX_EPOCH)
+                        .unwrap_or_default().as_secs() as i64;
+                    let message=error.get("error").and_then(Value::as_str)
+                        .unwrap_or("Agent Run checkpoint recovery failed");
+                    match crate::postgres::pg_fail_recovery_agent_dispatch(
+                        &worker_pool,&dispatch_id,&project_id,&recovery_lease_owner,
+                        recovery_epoch,failed_at,message
+                    ).await {
+                        Ok(true)=>{},
+                        Ok(false)=>eprintln!("Persistent PostgreSQL DAG recovery failure was fenced as stale: {dispatch_id}"),
+                        Err(failure_error)=>eprintln!("Persistent PostgreSQL DAG recovery failure persistence failed for {dispatch_id}: {failure_error}")
                     }
                     eprintln!(
-                        "Persistent DAG worker could not resume dispatch {}: HTTP {}: {}",
-                        dispatch_id,
-                        status.as_u16(),
-                        error
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown error")
+                        "Persistent PostgreSQL DAG worker could not resume dispatch {}: HTTP {}: {}",
+                        dispatch_id,status.as_u16(),message
                     );
                 }
             }
