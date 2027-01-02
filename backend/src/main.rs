@@ -10465,12 +10465,13 @@ async fn chat(
                 .unwrap_or_default()
                 .as_secs() as i64;
             let dispatch = sqlx::query(
-                "SELECT status,task_id,agent_role,lease_expires_at_unix,lease_owner,lease_epoch,agent_run_id,parent_execution_id FROM agent_task_dispatches
-                 WHERE id=? AND project_id=?",
+                "SELECT status,task_id,agent_role,lease_expires_at_unix,lease_owner,lease_epoch,agent_run_id,parent_execution_id
+                 FROM agent.agent_task_dispatches
+                 WHERE id=$1 AND project_id=$2",
             )
-            .bind(dispatch_id.clone())
-            .bind(project_id.clone())
-            .fetch_optional(&agent_db)
+            .bind(&dispatch_id)
+            .bind(project_id)
+            .fetch_optional(&agent_pool)
             .await
             .map_err(|error| {
                 (
@@ -10548,30 +10549,29 @@ async fn chat(
                 "stage":"implement","action":"execute_claimed_task",
                 "reason":"Task was explicitly claimed by the durable DAG scheduler"
             });
-            let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-            let lease_extended=if postgres_enabled{
-                let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL dispatch repository is unavailable"}))))?.agent;
-                sqlx::query("UPDATE agent.agent_task_dispatches SET lease_expires_at_unix=GREATEST(lease_expires_at_unix,$1),updated_at_unix=$2 WHERE id=$3 AND project_id=$4 AND task_id=$5 AND status='claimed' AND lease_owner=$6 AND lease_epoch=$7 AND lease_expires_at_unix>$2")
-                    .bind(now.saturating_add(agent_execution::MAX_AGENT_RUN_DURATION_SECONDS+300))
-                    .bind(now).bind(&dispatch_id).bind(project_id).bind(&task_id).bind(&lease_owner).bind(lease_epoch)
-                    .execute(pool).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Failed to extend Agent dispatch lease","details":error.to_string()}))))?
-                    .rows_affected()
-            }else{
-                state.agent_writer.execute("agent.extend_task_dispatch_lease",vec![sqlite_writer::WriteStatement::new(
-                    "UPDATE agent_task_dispatches SET lease_expires_at_unix=MAX(lease_expires_at_unix,?),updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND status='claimed' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
-                    vec![
-                        sqlite_writer::SqliteValue::Integer(now.saturating_add(agent_execution::MAX_AGENT_RUN_DURATION_SECONDS+300)),
-                        sqlite_writer::SqliteValue::Integer(now),
-                        sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
-                        sqlite_writer::SqliteValue::Text(project_id.to_owned()),
-                        sqlite_writer::SqliteValue::Text(task_id.clone()),
-                        sqlite_writer::SqliteValue::Text(lease_owner.clone()),
-                        sqlite_writer::SqliteValue::Integer(lease_epoch),
-                        sqlite_writer::SqliteValue::Integer(now),
-                    ],
-                )]).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Failed to extend Agent dispatch lease","details":error}))))?
-                .rows_affected
-            };
+            let lease_extended = sqlx::query(
+                "UPDATE agent.agent_task_dispatches
+                 SET lease_expires_at_unix=GREATEST(lease_expires_at_unix,$1),updated_at_unix=$2
+                 WHERE id=$3 AND project_id=$4 AND task_id=$5 AND status='claimed'
+                   AND lease_owner=$6 AND lease_epoch=$7 AND lease_expires_at_unix>$2",
+            )
+            .bind(now.saturating_add(agent_execution::MAX_AGENT_RUN_DURATION_SECONDS + 300))
+            .bind(now)
+            .bind(&dispatch_id)
+            .bind(project_id)
+            .bind(&task_id)
+            .bind(&lease_owner)
+            .bind(lease_epoch)
+            .execute(&agent_pool)
+            .await
+            .map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error":"Failed to extend PostgreSQL Agent dispatch lease",
+                    "details":error.to_string()
+                })),
+            ))?
+            .rows_affected();
             if lease_extended!=1{
                 return Err((StatusCode::CONFLICT,Json(json!({"error":"Task dispatch lease changed before LLM invocation"}))));
             }
