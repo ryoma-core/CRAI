@@ -5,83 +5,106 @@ CRAI는 로컬 우선(local-first) 개인 엔지니어링 어시스턴트입니�
 이 README는 저장소를 빌드, 테스트, 실행하는 일반적인 절차를 설명합니다. 환경별 설정값은 대상 컴퓨터에서 직접 확인하세요.
 ## Architecture Constitution (Authoritative)
 
-> **이 절은 CRAI의 저장소 책임과 데이터 수명주기를 정의하는 최상위 설계 기준이다.** 아래의 설치·운영·구현 설명이 이 절과 충돌하면 구현이나 오래된 설명을 정답으로 간주하지 않는다. 먼저 이 절에 맞게 코드와 문서를 수정한다. 새 저장소, 인덱스, 캐시 또는 fallback을 추가하기 전에 반드시 이 계약과 대조한다.
+> **이 절은 CRAI 전체 시스템의 저장소 책임과 데이터 수명주기를 정의하는 최상위 설계 기준이다.** Agent, LLM, Retrieval, Verification, Tool 및 Background Worker 구현은 이 계약을 따라야 한다. 아래 운영·구현 설명이 이 절과 충돌하면 오래된 구현을 정답으로 간주하지 말고 먼저 코드와 문서를 이 계약에 맞춘다.
 
 ### 1. System goal
 
-CRAI는 문서를 영구적으로 여러 검색 엔진에 복제하는 시스템이 아니다. 필요한 Knowledge를 필요한 실행 시점에 조회하고, 원본과 출처를 보존한 Evidence를 구성한 뒤 Reasoning 및 Verification을 수행하는 local-first Cognitive System이다.
+CRAI는 영구 데이터를 여러 검색 엔진에 복제하는 시스템이 아니다. PostgreSQL과 영구 Knowledge Artifact를 원본으로 유지하고, 각 실행에서 Agent와 LLM이 추론에 필요한 자료를 Elasticsearch의 격리된 Execution Workspace에 모아 협업·검색·추론·검증한 뒤 실행 종료와 함께 폐기하는 local-first Cognitive System이다.
 
-기본 흐름: `Request → Retrieval → Evidence → Reasoning → Verification → Response`
+기본 흐름:
 
-실행 단위 자원은 요청/작업의 수명주기에 종속되며, 완료·실패·만료 시 안전하게 정리할 수 있어야 한다.
+`Request → Durable Execution Identity → Retrieval → Ephemeral Workspace → Agent/LLM Reasoning ↔ Workspace Retrieval → Verification → Durable Result Metadata → Workspace Cleanup`
+
+**핵심 원칙: 추론에 필요한 실행 중 데이터는 Elasticsearch에 적재해 사용하고, 작업이 끝나면 삭제한다.** 이는 Agent뿐 아니라 Primary LLM, Planner, Reviewer, Tester, Tool/Research Agent 및 실행 중 생성되는 중간 산출물에도 동일하게 적용한다.
 
 ### 2. Storage ownership: strict boundaries
 
 | Component | Owns | Must not own |
 |---|---|---|
-| **PostgreSQL** | 모든 도메인의 영구 상태와 메타데이터. Agent, Asset, Knowledge, Evidence, 관계, 작업 상태, Outbox, Recovery 기록, Telemetry, Navigation 및 검색 경로의 권위 데이터 | 임시 실행 문서 본문을 위한 대체 저장소, HNSW 파일 자체 |
-| **Local Storage** | Knowledge Generation, 원본/파생 로컬 파일, immutable HNSW 및 기타 검증된 Artifact | PostgreSQL이 소유하는 도메인 상태의 독립적인 권위 사본 |
-| **Elasticsearch** | **Execution-scoped Retrieval Workspace**. 현재 실행에서 필요한 문서/검색 자료의 임시 적재와 조회 | 영구 도메인 데이터, 영구 Knowledge Vector Index, Generation별 영구 ANN 인덱스, Navigation의 권위 데이터 |
+| **PostgreSQL** | 유일한 영구 도메인 저장소. User/Agent identity, Project, Execution/Task ID, 상태·lease·cancel, 권한, 영구 Knowledge/Evidence 메타데이터와 검증된 참조, Outbox, Recovery 상태, Telemetry, Navigation 및 영구 결과 메타데이터 | 실행 중 공유하는 prompt/context 본문, 검색 후보 묶음, Agent 간 작업 문서, 중간 추론·계획·문제·임시 evidence 본문, 임시 협업 결과 |
+| **Elasticsearch** | **모든 Agent/LLM이 함께 사용하는 실행 단위 임시 Cognitive Workspace**. Retrieval 결과, 필요한 문서 조각, context material, 임시 evidence, reasoning, plans, problems, relationships, tool outputs, Agent handoff 및 reviewer/tester 결과 | 영구 도메인 원본, 영구 Knowledge/Vector Index, Navigation 권위 데이터, 장기 보존할 최종 기록 |
+| **Local Storage** | 원본/파생 Knowledge 파일, Generation, immutable HNSW 및 검증된 Artifact | PostgreSQL이 소유하는 영구 도메인 상태의 독립 권위 사본 |
+| **RAM** | 현재 단계에서 선택된 bounded context, 직렬화/검색 버퍼, 요청 로컬 객체 | 실행 전체의 무제한 기록 및 재시작 후 복구가 필요한 상태 |
+| **GPU VRAM** | 모델 weight, inference KV cache 및 계산 중간값 | 영구 Knowledge/Agent Workspace 저장소 |
 
-**PostgreSQL is the single source of truth for persistent domain data.** SQLite domain database/fallback/parallel-write path를 운영 경로에 남기지 않는다. Elasticsearch는 PostgreSQL을 대체하거나 영구 데이터의 두 번째 권위 저장소가 아니다.
+**PostgreSQL is the single source of truth for persistent domain data. Elasticsearch is the single shared working surface for ephemeral execution context.** PostgreSQL에는 실행을 재개·추적·정리하는 데 필요한 식별자와 제어 상태만 남긴다. Workspace 본문을 `details_json`, task row, JSON blob 또는 다른 PG 테이블에 복제하지 않는다.
 
-### 3. Retrieval responsibilities
+LLM 자체가 Elasticsearch에 직접 접속해야 한다는 의미는 아니다. CRAI Backend/Agent가 Workspace에서 필요한 자료를 검색해 크기 제한이 적용된 context를 LLM에 전달하고, LLM/Agent의 중간 산출물은 다시 Workspace에 기록한다. 모델 prompt와 KV cache는 inference 동안 RAM/VRAM에 존재하며 영구 저장하지 않는다.
 
-- **ANN:** Local Storage의 immutable HNSW Artifact를 사용한다. Artifact는 Generation 및 Embedding Model fingerprint와 연결하고, 생성·검증·교체를 원자적으로 관리한다.
-- **BM25 and Navigation:** PostgreSQL 기반 검색 경로를 사용한다. 검색 최적화가 필요해도 영구 데이터의 소유권은 PostgreSQL에 남는다.
-- **Elasticsearch:** 실행 중 필요한 자료를 workspace에 구성해 retrieval에 사용한다. Execution 종료, 실패 복구 또는 TTL 만료 시 해당 execution에 속한 데이터만 정리한다.
-- Retrieval 결과는 원본 문서/Chunk 식별자와 버전·위치·hash 등 provenance를 통해 Evidence로 추적 가능해야 한다.
-- Retrieval channel의 fallback은 명시적이고 관측 가능해야 한다. 실패를 숨긴 채 다른 저장소를 권위 저장소처럼 사용하지 않는다.
+### 3. Universal execution workspace contract
 
-### 4. Data flow and lifecycle
+- 모든 사용자 요청, Agent run, sub-agent task, reviewer/tester pass 및 background reasoning execution은 명시적인 `execution_id`와 `workspace_id`를 가져야 한다. 하위 실행은 parent execution과 연결한다.
+- 각 workspace record는 `workspace_id`, `execution_id`, `record_kind`, timestamp 및 provenance/source reference를 포함한다.
+- Architect, Planner, Developer, Researcher, Reviewer, Tester 등 모든 Agent role은 같은 execution workspace의 필요한 자료를 공유하되, record owner/role/stage 및 revision을 기록한다.
+- LLM과 Agent는 전체 workspace를 prompt에 밀어 넣지 않는다. 검색·필터·ranking으로 필요한 자료만 선택하고 token/byte/record budget을 적용한다.
+- 원본 문서/Chunk/Artifact는 영구 저장소의 ID, version, location 및 checksum으로 참조한다. Workspace에 적재한 사본은 임시 materialization이며 원본 권위를 갖지 않는다.
+- Agent 간 handoff, 중간 계획, 문제점, 임시 evidence, reasoning trace 및 tool output은 ES에만 기록한다. PG에는 task identity/status/lease, terminal status, compact result metadata 및 필요한 durable reference만 기록한다.
+- 실행이 terminal 상태가 되면 해당 workspace의 모든 record를 삭제한다. 사용자가 응답을 ACK하지 않거나 프로세스가 crash한 경우에도 close fence, lease 및 TTL/orphan recovery로 최종 정리한다.
+- 사용자가 명시적으로 보존할 최종 결과 또는 검증된 Persistent Experience만 별도 승격 정책을 거쳐 PG/영구 Artifact로 저장한다. Workspace 전체를 보존하지 않는다.
 
-1. PostgreSQL에서 요청, Navigation, 도메인 상태 및 Knowledge 메타데이터를 조회한다.
-2. Local Storage에서 해당 Generation의 immutable Artifact와 필요한 원본 자료를 읽는다.
-3. 현재 Execution에 필요한 자료만 Elasticsearch Retrieval Workspace에 구성한다.
-4. Retrieval 결과를 Evidence와 연결하고 Cognitive Core가 Reasoning 및 Verification을 수행한다.
-5. Execution이 끝나면 workspace 정리를 수행한다. 정리 실패는 PostgreSQL의 실행 상태/복구 정보로 추적하고 재시도할 수 있어야 한다.
-6. Knowledge Generation 또는 HNSW Artifact 교체는 새 Artifact의 검증이 끝난 뒤 참조를 전환한다. 기존 실행이 참조 중인 Artifact를 조기 삭제하지 않는다.
+### 4. Retrieval responsibilities
 
-Elasticsearch cleanup은 execution-scoped resource cleanup이지 전체 인덱스 삭제가 아니다. Workspace와 무관한 인덱스, 알 수 없는 인덱스, 활성 실행이 참조하는 리소스를 추측으로 삭제하지 않는다. Legacy 영구 인덱스 조사와 삭제는 별도의 명시적 운영자 절차 및 사전 확인을 요구한다.
+- **ANN:** Local Storage의 immutable HNSW Artifact를 사용한다. Generation 및 Embedding Model fingerprint와 연결하고 생성·검증·교체를 원자적으로 관리한다.
+- **BM25 and Navigation:** PostgreSQL 기반 영구 검색/탐색 경로를 사용한다. 필요한 검색 결과와 문서 조각만 실행 Workspace에 적재한다.
+- **Elasticsearch:** 영구 Knowledge 검색 DB가 아니라, 실행에 필요한 자료를 임시로 모아 Agent/LLM이 반복 검색·연결·재사용하는 working set이다. Workspace 범위 밖의 검색은 금지한다.
+- Retrieval 결과는 원본 문서/Chunk 식별자와 버전·위치·hash 등 provenance를 통해 추적 가능해야 한다.
+- Retrieval 실패를 숨긴 채 다른 저장소를 권위 저장소처럼 사용하는 fallback을 금지한다.
 
-### 5. PostgreSQL and Outbox invariants
+### 5. Data flow and lifecycle
 
-- Agent, Asset, Knowledge 및 모든 도메인의 실제 read/write 경로가 PostgreSQL을 사용해야 한다. 설정값만 PostgreSQL이어서는 안 되며, repository, transaction, migration, handler, worker까지 확인한다.
+1. PostgreSQL에서 요청, 권한, Project, Execution/Task identity 및 durable state를 생성/조회한다.
+2. 새 execution-scoped Elasticsearch Workspace를 생성하고 metadata/lease를 설정한다.
+3. PostgreSQL Navigation/Knowledge metadata와 Local HNSW/원본 Artifact에서 필요한 자료를 찾는다.
+4. 선택된 문서, Chunk, retrieval candidates, evidence material 및 관련 context를 해당 Workspace에 적재한다.
+5. Agent와 LLM이 동일 Workspace를 검색하며 계획·추론·협업·tool 실행·검증을 반복한다. 단계별 산출물은 ES에 기록하고 PG에는 durable control state만 갱신한다.
+6. 완료 시 검증된 최종 응답/결과 metadata와 영구적으로 필요한 reference만 PG에 반영한다.
+7. execution close fence를 적용하고 active admission/lease가 종료된 뒤 Workspace의 모든 record를 삭제한다.
+8. 실패·취소·연결 단절·프로세스 crash로 cleanup하지 못한 Workspace는 PostgreSQL의 durable execution/recovery 상태와 ES TTL/orphan sweep으로 안전하게 회수한다.
+9. HNSW Artifact 교체는 새 Artifact 검증 후 참조를 전환한다. 기존 실행이 참조 중인 Artifact를 조기 삭제하지 않는다.
+
+Elasticsearch는 고정된 shared index set을 사용하고 record를 `workspace_id`로 격리한다. 요청마다 physical index를 생성하지 않는다. Cleanup은 해당 workspace의 record만 대상으로 하며, 전체 index나 다른 실행의 데이터를 삭제하지 않는다.
+
+### 6. PostgreSQL and Outbox invariants
+
+- 모든 영구 도메인의 실제 read/write 경로는 PostgreSQL을 사용한다. 설정값만 PostgreSQL이어서는 안 되며 repository, transaction, migration, handler 및 worker까지 전환한다.
 - 운영 도메인 경로에서 SQLite fallback, shadow write, dual authority 및 암묵적 자동 전환을 금지한다. PostgreSQL 연결 실패는 명시적인 오류/health 상태로 드러내야 한다.
-- 도메인 변경과 Outbox event 기록은 동일한 PostgreSQL transaction 경계에서 원자적으로 커밋한다.
-- Consumer는 at-least-once 전달을 전제로 idempotent하게 구현한다. Claim/lease, retry, dead-letter 또는 terminal failure, checkpoint 및 recovery 상태를 일관되게 관리한다.
-- Cross-domain event에는 안정적인 event ID, schema/version, aggregate identity, ordering 정보 및 처리 결과가 있어야 한다. 중복 소비와 프로세스 중단 후 재개를 검증한다.
-- Outbox 완료 표시는 실제 downstream commit 이후에만 수행한다. 비동기 오류를 무시하거나 성공으로 오인하지 않는다.
+- Outbox event와 도메인 변경은 동일 PostgreSQL transaction에서 원자적으로 커밋한다.
+- Consumer는 at-least-once 전달을 전제로 idempotent하게 구현한다. Claim/lease, retry, dead-letter, checkpoint 및 recovery 상태를 일관되게 관리한다.
+- Outbox 완료 표시는 downstream commit 이후에만 수행한다.
+- Workspace 본문은 Outbox payload 또는 PostgreSQL durable task details에 넣지 않는다. 이벤트에는 workspace/execution ID와 필요한 compact metadata/reference만 둔다.
 
-### 6. Change-control rules (do not drift)
+### 7. Change-control rules
 
-다음 변경은 이 문서의 설계 승인 없이 도입하지 않는다.
+다음 변경은 이 계약과 대조하지 않고 도입하지 않는다.
 
 - Elasticsearch에 영구 Knowledge/Domain/Vector 인덱스 또는 alias를 새로 만드는 것
-- SQLite를 PostgreSQL 장애 시 자동 fallback, 병행 저장소 또는 도메인 캐시로 되살리는 것
+- Agent/LLM의 임시 context, 중간 추론 또는 협업 문서를 PostgreSQL에 저장하는 것
+- SQLite를 fallback, 병행 저장소 또는 도메인 캐시로 되살리는 것
 - BM25, Navigation 또는 영구 도메인 검색을 Elasticsearch로 이전하는 것
 - Local HNSW를 Elasticsearch kNN으로 대체하는 것
-- PostgreSQL과 다른 저장소가 동일한 영구 상태의 권위자가 되는 것
-- Execution 수명주기와 무관한 임시 데이터의 무기한 보존
+- 실행 종료 후 Workspace를 무기한 보존하는 것
+- Workspace cleanup을 전체 Elasticsearch index 삭제로 구현하는 것
 
-새 기능은 먼저 **데이터 소유자, 영구성, 수명주기, transaction 경계, 복구 방식, 삭제 조건, 관측 지표**를 명시한다. 이 항목을 설명할 수 없으면 구현을 시작하지 않는다.
+새 기능은 **데이터 소유자, 영구성, execution/workspace identity, transaction 경계, context budget, 복구 방식, 삭제 조건 및 관측 지표**를 명시한다. 이 항목을 설명할 수 없으면 구현을 시작하지 않는다.
 
-### 7. Completion and verification gates
+### 8. Completion and verification gates
 
-설계 완료는 코드 변경만으로 선언하지 않는다. 최소한 다음을 확인한다.
+설계 문서 반영만으로 코드가 준수한다고 간주하지 않는다. 최소한 다음을 확인한다.
 
-- PostgreSQL schema/migrations 및 Agent·Asset·Knowledge·Telemetry·Navigation의 실제 저장/조회 경로
+- Agent/LLM/Tool/Reviewer/Tester의 모든 reasoning 경로가 execution-scoped Workspace를 사용하며 임시 본문을 PG에 쓰지 않는지
+- Workspace isolation, parent/child execution, handoff, bounded context 및 provenance
+- 성공·실패·취소·disconnect·crash 후 cleanup과 orphan recovery
+- PostgreSQL schema/migrations 및 모든 영구 도메인의 실제 저장/조회 경로
 - 운영 코드 전체의 SQLite connection, repository, fallback, migration residue 및 dual-write 경로
-- Elasticsearch index/template/alias 생성 코드에서 영구 domain/vector 인덱스가 생성되지 않는지
+- Elasticsearch index/template/alias 생성 코드에서 영구 domain/vector index가 생성되지 않는지
 - HNSW Artifact fingerprint, atomic publish, concurrent reader 및 cleanup 안전성
 - Outbox transaction atomicity, duplicate delivery, retry, crash recovery 및 cross-domain consistency
-- Execution 종료/실패/TTL 이후 workspace cleanup과 orphan recovery
-- Cutover 전후 데이터 checksum/count/referential integrity 및 rollback 절차
+- Cutover 전후 checksum/count/referential integrity 및 rollback 절차
 - Build, unit/integration tests, CI 결과. 실행하지 않은 검증은 **미검증**으로 표시한다.
 
-**현재 상태 주의:** 이 계약은 목표 아키텍처를 정의한다. README에 기록되었다는 사실만으로 코드가 이를 준수한다고 간주하지 않는다. 실제 구현 상태와 검증 결과는 별도로 측정하고 기록한다.
+**현재 상태 주의:** 이 계약은 목표 아키텍처다. README에 기록되었다는 사실만으로 코드가 이를 준수한다고 간주하지 않는다. 실제 구현 상태와 검증 결과는 별도로 측정한다.
 
-현재 `master`의 PostgreSQL 전환은 아직 완료되지 않았다. 확인된 SQLite fallback, 선택적 PostgreSQL startup, 도메인별 routing flag 및 잔존 worker 경로는 [PostgreSQL Storage Cutover Audit](docs/architecture/storage-cutover-audit.md)에 기록한다. 이 감사 문서는 소스 확인 결과이며 Build/Test/CI 성공이나 실제 데이터 이전을 의미하지 않는다.
+현재 `master`의 PostgreSQL 전환과 universal Workspace 적용은 아직 완료되지 않았다. 확인된 SQLite fallback, 선택적 PostgreSQL startup, 도메인별 routing flag 및 잔존 worker 경로는 [PostgreSQL Storage Cutover Audit](docs/architecture/storage-cutover-audit.md)에 기록한다. 이 감사 문서는 소스 확인 결과이며 Build/Test/CI 성공이나 실제 데이터 이전을 의미하지 않는다.
 
 ---
 
