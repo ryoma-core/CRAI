@@ -3818,7 +3818,7 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                                                         .bind(&existing).bind(title).bind(project_id).execute(user_pool).await
                                                         .map(|_| existing).map_err(|error| error.to_string()),
                                                     Ok(None) => {
-                                                        let new_id = Uuid::new_v4().to_string();
+                                                        let new_id = format!("project-archive-{project_id}");
                                                         sqlx::query("INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)")
                                                             .bind(&new_id).bind(project_id).bind(title).execute(user_pool).await
                                                             .map(|_| new_id).map_err(|error| error.to_string())
