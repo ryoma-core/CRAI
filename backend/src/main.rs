@@ -1440,7 +1440,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if postgres_user_writes_enabled {
-        println!("Cold Archive: PostgreSQL catalog is authoritative; SQLite initialization is skipped.");
+        let pools = postgres_pool.as_ref().ok_or_else(|| {
+            std::io::Error::other("PostgreSQL User cutover requires verified PostgreSQL pools")
+        })?;
+        for table in ["cold_archives", "cold_archive_conversations", "cold_archive_terms"] {
+            let source_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+            )
+            .bind(table)
+            .fetch_one(&databases.user)
+            .await?;
+            let source_count: i64 = if source_exists {
+                let sql = format!("SELECT COUNT(*) FROM {table}");
+                sqlx::query_scalar(&sql).fetch_one(&databases.user).await?
+            } else {
+                0
+            };
+            let target_count: i64 = sqlx::query_scalar(&format!(
+                "SELECT COUNT(*) FROM user_domain.{table}"
+            ))
+            .fetch_one(&pools.user)
+            .await?;
+            if source_count != target_count {
+                return Err(std::io::Error::other(format!(
+                    "Cold Archive PostgreSQL cutover blocked: {table} row count differs (SQLite={source_count}, PostgreSQL={target_count}). Complete and verify the reviewed import before enabling User writes."
+                )).into());
+            }
+        }
+        println!("Cold Archive: PostgreSQL catalog row-count parity verified; SQLite initialization is skipped.");
     } else {
         cold_archive::initialize_queued(&databases.user, &user_writer, &cold_archive_root)
             .await
