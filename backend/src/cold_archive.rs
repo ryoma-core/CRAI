@@ -1901,6 +1901,14 @@ pub async fn compact(
     Json(request): Json<CompactRequest>,
 ) -> Result<Json<CompactStats>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
+    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    }) {
+        return Err(api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "PostgreSQL Cold Archive compaction is not yet enabled; SQLite writes are blocked after User cutover",
+        ));
+    }
     compact_eligible_with_writer(
         state.user_db.clone(),
         state.archive_root.clone(),
@@ -1918,6 +1926,14 @@ pub async fn restore(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
+    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    }) {
+        return Err(api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "PostgreSQL Cold Archive restore is not yet enabled; SQLite writes are blocked after User cutover",
+        ));
+    }
     restore_conversation(state.user_db.clone(),state.archive_root.clone(),archive_id.clone(),conversation_id.clone(),Some(state.user_writer.clone())).await
         .map(|count|Json(json!({"restored":true,"archive_id":archive_id,"conversation_id":conversation_id,"message_count":count})))
         .map_err(|e|{
@@ -1934,6 +1950,12 @@ pub fn spawn_auto_worker(
     root: PathBuf,
     disk_io: crate::disk_io_pressure::DiskIoPressure,
 ) {
+    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    }) {
+        eprintln!("Cold Archive automatic compaction is disabled until the PostgreSQL compaction worker is available.");
+        return;
+    }
     let enabled = std::env::var("CRAI_COLD_ARCHIVE_AUTO_COMPACT")
         .map(|v| {
             matches!(
