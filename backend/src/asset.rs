@@ -2139,19 +2139,23 @@ pub async fn create_job(
     Json(p): Json<CreateJob>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _target_project_id = require_asset_project_write(&state, &id).await?;
+    let target_project_id = require_asset_project_write_postgres(&state, &id).await?;
     if p.title.trim().is_empty() || p.brief.trim().is_empty() || p.brief.len() > 16000 {
         return Err(err(
             StatusCode::BAD_REQUEST,
             "A title and brief up to 16 KiB are required",
         ));
     }
-    let directory:i64=if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_directories WHERE asset_project_id=$1").bind(&id).fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    } else {
-        sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    };
+    let pool = &state.postgres.as_ref()
+        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is required for Job creation"))?
+        .agent;
+    let directory: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent.asset_directories WHERE asset_project_id=$1",
+    )
+    .bind(&id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if directory == 0 {
         return Err(err(
             StatusCode::CONFLICT,
@@ -2279,12 +2283,18 @@ pub async fn create_job(
                 "blender_interactive_review requires a valid source_job_id",
             ));
         }
-        let source_exists:Option<i64>=if postgres_asset_enabled() {
-            let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-            sqlx::query_scalar("SELECT 1 FROM agent.asset_jobs j INNER JOIN agent.asset_artifacts a ON a.job_id=j.id AND a.asset_project_id=j.asset_project_id WHERE j.id=$1 AND j.asset_project_id=$2 AND j.status='succeeded' AND a.filename='asset.blend' LIMIT 1").bind(source_job_id).bind(&id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        } else {
-            sqlx::query_scalar("SELECT 1 FROM asset_jobs j INNER JOIN asset_artifacts a ON a.job_id=j.id AND a.asset_project_id=j.asset_project_id WHERE j.id=? AND j.asset_project_id=? AND j.status='succeeded' AND a.filename='asset.blend' LIMIT 1").bind(source_job_id).bind(&id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        };
+        let source_exists: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM agent.asset_jobs j
+             INNER JOIN agent.asset_artifacts a
+               ON a.job_id=j.id AND a.asset_project_id=j.asset_project_id
+             WHERE j.id=$1 AND j.asset_project_id=$2
+               AND j.status='succeeded' AND a.filename='asset.blend' LIMIT 1",
+        )
+        .bind(source_job_id)
+        .bind(&id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if source_exists.is_none() {
             return Err(err(
                 StatusCode::BAD_REQUEST,
@@ -2912,14 +2922,16 @@ pub async fn create_job(
     // Freeze a bounded Project conversation + recent successful Asset snapshot into
     // this Job. The snapshot is immutable for this Job and is passed to the local
     // Agent inside parameters_json / Blender manifest, avoiding cross-project reads.
-    let history_rows=if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        sqlx::query("SELECT job_id,role,content,created_at_unix FROM agent.asset_conversation_messages WHERE asset_project_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 12")
-            .bind(&id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    } else {
-        sqlx::query("SELECT job_id,role,content,created_at_unix FROM asset_conversation_messages WHERE asset_project_id=? ORDER BY created_at_unix DESC,id DESC LIMIT 12")
-            .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    };
+    let history_rows = sqlx::query(
+        "SELECT job_id,role,content,created_at_unix
+         FROM agent.asset_conversation_messages
+         WHERE asset_project_id=$1
+         ORDER BY created_at_unix DESC,id DESC LIMIT 12",
+    )
+    .bind(&id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let history: Vec<Value> = history_rows
         .into_iter()
         .rev()
@@ -2933,14 +2945,17 @@ pub async fn create_job(
         })
         .collect();
 
-    let recent_rows=if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        sqlx::query("SELECT j.id,j.title,j.job_type,j.result_json::text AS result_json,a.sha256,a.size_bytes FROM agent.asset_jobs j LEFT JOIN agent.asset_artifacts a ON a.job_id=j.id AND a.filename='asset.glb' WHERE j.asset_project_id=$1 AND j.status='succeeded' ORDER BY j.updated_at_unix DESC,j.id DESC LIMIT 5")
-            .bind(&id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    } else {
-        sqlx::query("SELECT j.id,j.title,j.job_type,j.result_json,a.sha256,a.size_bytes FROM asset_jobs j LEFT JOIN asset_artifacts a ON a.job_id=j.id AND a.filename='asset.glb' WHERE j.asset_project_id=? AND j.status='succeeded' ORDER BY j.updated_at_unix DESC,j.id DESC LIMIT 5")
-            .bind(&id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    };
+    let recent_rows = sqlx::query(
+        "SELECT j.id,j.title,j.job_type,j.result_json::text AS result_json,a.sha256,a.size_bytes
+         FROM agent.asset_jobs j
+         LEFT JOIN agent.asset_artifacts a ON a.job_id=j.id AND a.filename='asset.glb'
+         WHERE j.asset_project_id=$1 AND j.status='succeeded'
+         ORDER BY j.updated_at_unix DESC,j.id DESC LIMIT 5",
+    )
+    .bind(&id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let recent_assets: Vec<Value> = recent_rows
         .into_iter()
         .map(|row| {
@@ -3017,7 +3032,6 @@ pub async fn create_job(
         priority,
         timestamp_unix: timestamp,
     };
-    if postgres_asset_enabled() {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
         let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let project_exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_projects WHERE id=$1").bind(&id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -3037,12 +3051,7 @@ pub async fn create_job(
         ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"id":command.id,"status":"awaiting_approval","job_type":command.job_type,"priority":command.priority})));
-    }
-    let task=crate::workspace::workspace_writer_task("asset.job.create");
-    let ticket=state.agent_writer.submit_create_asset_job_task(&task,command).await.map_err(|e|err(StatusCode::SERVICE_UNAVAILABLE,e))?;
-    let result=ticket.wait().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let response:Value=serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}")).map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(response))
+    Ok(Json(json!({"id":command.id,"status":"awaiting_approval","job_type":command.job_type,"priority":command.priority})))
 }
 
 #[derive(Deserialize)]
