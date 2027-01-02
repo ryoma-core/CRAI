@@ -782,21 +782,29 @@ pub async fn list_grants(
     headers: HeaderMap,
 ) -> ApiResult {
     require_control_auth(&headers)?;
-    let rows=sqlx::query("SELECT id,capability,resource_scope,expires_at_unix,one_time,consumed_at_unix,revoked_at_unix,created_at_unix FROM project_permission_grants WHERE project_id=? ORDER BY created_at_unix DESC LIMIT 200")
-        .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let grants:Vec<Value>=rows.into_iter().map(|r|{
-        let capability:String=r.get("capability");
-        json!({
-            "id":r.get::<String,_>("id"),"capability":capability,
-            "resource_scope":r.get::<String,_>("resource_scope"),
-            "expires_at_unix":r.get::<Option<i64>,_>("expires_at_unix"),
-            "one_time":r.get::<i64,_>("one_time")!=0,
-            "consumed_at_unix":r.get::<Option<i64>,_>("consumed_at_unix"),
-            "revoked_at_unix":r.get::<Option<i64>,_>("revoked_at_unix"),
+    let grants:Vec<Value>=if let Some(pools)=state.postgres.as_ref() {
+        let rows=sqlx::query(
+            "SELECT id,capability,resource_scope,expires_at_unix,one_time,consumed_at_unix,revoked_at_unix,created_at_unix
+             FROM agent.project_permission_grants WHERE project_id=$1 ORDER BY created_at_unix DESC LIMIT 200"
+        ).bind(&project_id).fetch_all(&pools.agent).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        rows.into_iter().map(|r|{let capability:String=r.get("capability");json!({
+            "id":r.get::<String,_>("id"),"capability":capability,"resource_scope":r.get::<String,_>("resource_scope"),
+            "expires_at_unix":r.get::<Option<i64>,_>("expires_at_unix"),"one_time":r.get::<bool,_>("one_time"),
+            "consumed_at_unix":r.get::<Option<i64>,_>("consumed_at_unix"),"revoked_at_unix":r.get::<Option<i64>,_>("revoked_at_unix"),
             "created_at_unix":r.get::<i64,_>("created_at_unix"),
-            "warning":if capability == "process.execute" { Some(CODE_EXECUTION_WARNING) } else { None }
-        })
-    }).collect();
+            "warning":if capability=="process.execute"{Some(CODE_EXECUTION_WARNING)}else{None}
+        })}).collect()
+    } else {
+        let rows=sqlx::query("SELECT id,capability,resource_scope,expires_at_unix,one_time,consumed_at_unix,revoked_at_unix,created_at_unix FROM project_permission_grants WHERE project_id=? ORDER BY created_at_unix DESC LIMIT 200")
+            .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        rows.into_iter().map(|r|{let capability:String=r.get("capability");json!({
+            "id":r.get::<String,_>("id"),"capability":capability,"resource_scope":r.get::<String,_>("resource_scope"),
+            "expires_at_unix":r.get::<Option<i64>,_>("expires_at_unix"),"one_time":r.get::<i64,_>("one_time")!=0,
+            "consumed_at_unix":r.get::<Option<i64>,_>("consumed_at_unix"),"revoked_at_unix":r.get::<Option<i64>,_>("revoked_at_unix"),
+            "created_at_unix":r.get::<i64,_>("created_at_unix"),
+            "warning":if capability=="process.execute"{Some(CODE_EXECUTION_WARNING)}else{None}
+        })}).collect()
+    };
     Ok(Json(
         json!({"project_id":project_id,"grants":grants,"default_policy":"deny"}),
     ))
@@ -853,13 +861,26 @@ pub async fn create_grant(
         created_at_unix: created,
         code_execution_acknowledged: p.code_execution_acknowledged.unwrap_or(false),
     };
-    let task = control_writer_task("agent_control.grant.create");
-    let ticket = state
-        .agent_writer
-        .submit_agent_control_grant_create_task(&task, command)
-        .await
-        .map_err(control_writer_api_error)?;
-    ticket.wait().await.map_err(control_writer_api_error)?;
+    if let Some(pools)=state.postgres.as_ref() {
+        let mut tx=pools.agent.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+            .bind(&project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if !exists{return Err(err(StatusCode::NOT_FOUND,"Project not found"));}
+        sqlx::query("INSERT INTO agent.project_permission_grants(id,project_id,capability,resource_scope,expires_at_unix,one_time,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7)")
+            .bind(&id).bind(&project_id).bind(&p.capability).bind(scope).bind(expires)
+            .bind(p.one_time.unwrap_or(false)).bind(created).execute(&mut *tx).await
+            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"permission.granted",Some(&id),"local_user",
+            json!({"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,
+                "one_time":p.one_time.unwrap_or(false),"code_execution_acknowledged":p.code_execution_acknowledged.unwrap_or(false)}),created)
+            .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    } else {
+        let task = control_writer_task("agent_control.grant.create");
+        let ticket = state.agent_writer.submit_agent_control_grant_create_task(&task, command)
+            .await.map_err(control_writer_api_error)?;
+        ticket.wait().await.map_err(control_writer_api_error)?;
+    }
     Ok(Json(
         json!({"grant_id":id,"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false),"warning":if p.capability == "process.execute" { Some(CODE_EXECUTION_WARNING) } else { None }}),
     ))
@@ -875,13 +896,22 @@ pub async fn revoke_grant(
         grant_id: grant_id.clone(),
         revoked_at_unix: now(),
     };
-    let task = control_writer_task("agent_control.grant.revoke");
-    let ticket = state
-        .agent_writer
-        .submit_agent_control_grant_revoke_task(&task, command)
-        .await
-        .map_err(control_writer_api_error)?;
-    ticket.wait().await.map_err(control_writer_api_error)?;
+    if let Some(pools)=state.postgres.as_ref() {
+        let mut tx=pools.agent.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let changed=sqlx::query("UPDATE agent.project_permission_grants SET revoked_at_unix=$1 WHERE id=$2 AND project_id=$3 AND revoked_at_unix IS NULL")
+            .bind(command.revoked_at_unix).bind(&grant_id).bind(&project_id).execute(&mut *tx).await
+            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if changed.rows_affected()!=1{return Err(err(StatusCode::NOT_FOUND,"Active permission grant not found"));}
+        crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"permission.revoked",Some(&grant_id),"local_user",
+            json!({"revoked_at_unix":command.revoked_at_unix}),command.revoked_at_unix)
+            .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    } else {
+        let task = control_writer_task("agent_control.grant.revoke");
+        let ticket = state.agent_writer.submit_agent_control_grant_revoke_task(&task, command)
+            .await.map_err(control_writer_api_error)?;
+        ticket.wait().await.map_err(control_writer_api_error)?;
+    }
     Ok(Json(json!({"grant_id":grant_id,"revoked":true})))
 }
 pub fn record_event(
@@ -1124,17 +1154,50 @@ pub fn require_permission(
     resource: &str,
 ) -> impl std::future::Future<Output = Result<(), (StatusCode, Json<Value>)>> + Send + 'static {
     let writer = state.agent_writer.clone();
+    let postgres = state.postgres.as_ref().map(|p| p.agent.clone());
     let command = PermissionConsumeCommand {
         project_id: project_id.to_owned(),
         capability: capability.to_owned(),
         resource: resource.to_owned(),
     };
     async move {
+        if let Some(pool)=postgres {
+            let consumed_at=now();
+            let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            let row=sqlx::query(
+                "SELECT id,resource_scope,one_time FROM agent.project_permission_grants
+                 WHERE project_id=$1 AND capability=$2 AND revoked_at_unix IS NULL
+                   AND (expires_at_unix IS NULL OR expires_at_unix>$3)
+                   AND (NOT one_time OR consumed_at_unix IS NULL)
+                 ORDER BY created_at_unix DESC,id FOR UPDATE"
+            ).bind(&command.project_id).bind(&command.capability).bind(consumed_at)
+             .fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            let selected=row.into_iter().find(|r|scope_matches(
+                r.get::<String,_>("resource_scope").as_str(),&command.resource));
+            let Some(row)=selected else {
+                return Err(err(StatusCode::FORBIDDEN,format!("Permission denied: {} grant required",command.capability)));
+            };
+            let grant_id:String=row.get("id");
+            let scope:String=row.get("resource_scope");
+            let one_time:bool=row.get("one_time");
+            if !scope_matches(&scope,&command.resource) {
+                return Err(err(StatusCode::FORBIDDEN,"Permission grant does not cover this resource"));
+            }
+            if one_time {
+                let updated=sqlx::query("UPDATE agent.project_permission_grants SET consumed_at_unix=$1 WHERE id=$2 AND consumed_at_unix IS NULL AND revoked_at_unix IS NULL")
+                    .bind(consumed_at).bind(&grant_id).execute(&mut *tx).await
+                    .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"One-time permission grant was already consumed"));}
+            }
+            crate::postgres_integrity::append_project_audit(&mut *tx,&command.project_id,"permission.consumed",Some(&grant_id),"local_user",
+                json!({"capability":command.capability,"resource":command.resource,"one_time":one_time,"consumed_at_unix":consumed_at}),consumed_at)
+                .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            return Ok(());
+        }
         let task = control_writer_task("agent_control.permission.consume");
-        let ticket = writer
-            .submit_agent_control_permission_consume_task(&task, command)
-            .await
-            .map_err(control_writer_api_error)?;
+        let ticket = writer.submit_agent_control_permission_consume_task(&task, command)
+            .await.map_err(control_writer_api_error)?;
         ticket.wait().await.map_err(control_writer_api_error)?;
         Ok(())
     }
