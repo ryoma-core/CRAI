@@ -4170,12 +4170,33 @@ pub async fn report_job_result(
         None
     };
     if p.success && p.cancelled != Some(true) {
-        let job = sqlx::query("SELECT job_type,title FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'")
-            .bind(&job_id).bind(&project_id).bind(&device_id).fetch_optional(&state.agent_db).await
-            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        if let Some(job) = job {
-            let job_type: String = job.get("job_type");
-            let title: String = job.get("title");
+        let job_context: Option<(String, String)> = if postgres_asset_enabled() {
+            let pool = &state
+                .postgres
+                .as_ref()
+                .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset storage is unavailable"))?
+                .agent;
+            sqlx::query_as(
+                "SELECT job_type, title FROM agent.asset_jobs WHERE id=$1 AND asset_project_id=$2 AND agent_id=$3 AND status='running'",
+            )
+            .bind(&job_id)
+            .bind(&project_id)
+            .bind(&device_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        } else {
+            sqlx::query_as(
+                "SELECT job_type, title FROM asset_jobs WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running'",
+            )
+            .bind(&job_id)
+            .bind(&project_id)
+            .bind(&device_id)
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        };
+        if let Some((job_type, title)) = job_context {
             if matches!(
                 job_type.as_str(),
                 "static_prop"
