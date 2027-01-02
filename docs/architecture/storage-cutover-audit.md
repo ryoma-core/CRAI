@@ -301,3 +301,9 @@ A consolidated Windows CI run is requested for the current PostgreSQL cutover ch
 - Removed the unused SQLite pool clone from the chat request path.
 - The production Navigation trace writer already uses PostgreSQL; remaining SQLite Navigation initialization and helpers are test-only in the inspected call paths. A complete repository-wide SQLite audit and startup removal are still outstanding.
 - Source changes are committed, but compilation, tests, and live PostgreSQL reconciliation have not been confirmed. Current Windows CI run is pending/in progress and must be checked before claiming validation.
+
+## CI failure triage: Asset revision handler syntax
+
+- Windows CI run `53304140334` failed at the initial `cargo fmt` parse stage, before compilation or tests. The reported error was an unclosed delimiter in `backend/src/asset.rs` inside `create_asset_revision`.
+- Added the missing function-closing brace after the PostgreSQL-only revision creation block in commit `13c73fce4292e339c3257b960677a1be229a61e0`.
+- A new Windows CI run `53304610168` was queued for the syntax fix. No build/test success is claimed until that run completes.
