@@ -15189,7 +15189,7 @@ pub(crate) async fn resume_run_impl(
          row.get::<String,_>("initial_answer"),row.get::<String,_>("tool_feedback_text"),
          serde_json::from_str::<Value>(&results_raw).unwrap_or(json!([])),
          serde_json::from_str::<Value>(&actions_raw).unwrap_or(json!([])),
-         row.get::<Option<i64>,_>("cancel_requested_at_unix"))
+         row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some())
     };
     let repair_attempts=if postgres_agent_writes {
         let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
@@ -15200,8 +15200,8 @@ pub(crate) async fn resume_run_impl(
             .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
     };
     let repair_exhausted = repair_budget_exhausted(repair_attempts);
-    let cancel_requested_at: Option<i64> = cancel_requested_at;
-    if cancel_requested_at.is_some() {
+    let cancel_requested = cancel_requested_at;
+    if cancel_requested {
         return Err(api_error(
             StatusCode::CONFLICT,
             "A cancelled Agent Run cannot be resumed",
