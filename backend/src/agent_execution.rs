@@ -16702,6 +16702,7 @@ mod tests {
         for _ in 0..3 {
             super::record_runtime_probe_health_queued(
                 &writer,
+                None,
                 "http://runtime-a".to_owned(),
                 false,
             )
@@ -16764,6 +16765,7 @@ mod tests {
 
         super::record_runtime_probe_health_queued(
             &competing_writer,
+            None,
             "http://runtime-a".to_owned(),
             true,
         )
