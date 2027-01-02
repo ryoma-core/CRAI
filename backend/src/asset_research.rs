@@ -478,8 +478,8 @@ pub async fn get_job(
     headers: HeaderMap,
 ) -> ApiResult {
     authorize_project(&state,&headers,&asset_project_id,false).await?;
-    let postgres_enabled = true;
-    let (job,sources,relations,claims,reviews,brief)=if postgres_enabled {
+
+    let (job,sources,relations,claims,reviews,brief)={
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let job=sqlx::query("SELECT id,query,status,error,created_at_unix,started_at_unix,completed_at_unix,updated_at_unix FROM agent.asset_research_jobs WHERE id=$1 AND asset_project_id=$2")
             .bind(&research_job_id).bind(&asset_project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
@@ -494,27 +494,6 @@ pub async fn get_job(
             .bind(&research_job_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let brief=sqlx::query("SELECT id,content,status,content_sha256,created_at_unix,updated_at_unix,approved_at_unix FROM agent.asset_design_briefs WHERE research_job_id=$1")
             .bind(&research_job_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let job=json!({"id":job.get::<String,_>("id"),"query":job.get::<String,_>("query"),"status":job.get::<String,_>("status"),"error":job.get::<Option<String>,_>("error"),"created_at_unix":job.get::<i64,_>("created_at_unix"),"started_at_unix":job.get::<Option<i64>,_>("started_at_unix"),"completed_at_unix":job.get::<Option<i64>,_>("completed_at_unix"),"updated_at_unix":job.get::<i64,_>("updated_at_unix")});
-        let sources:Vec<Value>=sources.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"provider":r.get::<String,_>("provider"),"title":r.get::<String,_>("title"),"url":r.get::<String,_>("source_url"),"excerpt":r.get::<String,_>("excerpt"),"license":r.get::<String,_>("license"),"sha256":r.get::<String,_>("sha256"),"retrieved_at_unix":r.get::<i64,_>("retrieved_at_unix")})).collect();
-        let relations:Vec<Value>=relations.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"left_claim_id":r.get::<String,_>("left_claim_id"),"right_claim_id":r.get::<String,_>("right_claim_id"),"relation_type":r.get::<String,_>("relation_type"),"relation_direction":r.get::<String,_>("relation_direction"),"confidence":r.get::<f64,_>("confidence"),"analysis_method":r.get::<String,_>("analysis_method"),"rationale":r.get::<String,_>("rationale"),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
-        let claims:Vec<Value>=claims.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"source_id":r.get::<String,_>("source_id"),"source_sha256":r.get::<String,_>("source_sha256"),"claim_text":r.get::<String,_>("claim_text"),"evidence_quote":r.get::<String,_>("evidence_quote"),"normalized_text":r.get::<String,_>("normalized_text"),"subject":r.get::<Option<String>,_>("subject"),"predicate":r.get::<Option<String>,_>("predicate"),"object":r.get::<Option<String>,_>("object"),"structure_status":r.get::<String,_>("structure_status"),"polarity":r.get::<i64,_>("polarity"),"extraction_method":r.get::<String,_>("extraction_method"),"validation_status":r.get::<String,_>("validation_status"),"created_at_unix":r.get::<i64,_>("created_at_unix"),"source":{"provider":r.get::<String,_>("provider"),"title":r.get::<String,_>("title"),"url":r.get::<String,_>("source_url")}})).collect();
-        let reviews:Vec<Value>=reviews.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"claim_id":r.get::<String,_>("claim_id"),"reviewer":r.get::<String,_>("reviewer"),"disposition":r.get::<String,_>("disposition"),"rationale":r.get::<String,_>("rationale"),"evidence_sha256":r.get::<String,_>("evidence_sha256"),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
-        let brief=brief.map(|r|json!({"id":r.get::<String,_>("id"),"content":r.get::<String,_>("content"),"status":r.get::<String,_>("status"),"sha256":r.get::<String,_>("content_sha256"),"created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),"approved_at_unix":r.get::<Option<i64>,_>("approved_at_unix")}));
-        (job,sources,relations,claims,reviews,brief)
-    }else{
-        let job=sqlx::query("SELECT id,query,status,error,created_at_unix,started_at_unix,completed_at_unix,updated_at_unix FROM asset_research_jobs WHERE id=? AND asset_project_id=?")
-            .bind(&research_job_id).bind(&asset_project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||err(StatusCode::NOT_FOUND,"Research Job was not found"))?;
-        let sources=sqlx::query("SELECT id,provider,title,source_url,excerpt,license,sha256,retrieved_at_unix FROM asset_research_sources WHERE research_job_id=? ORDER BY retrieved_at_unix,id")
-            .bind(&research_job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let relations=sqlx::query("SELECT id,left_claim_id,right_claim_id,relation_type,relation_direction,confidence,analysis_method,rationale,created_at_unix FROM asset_research_claim_relations WHERE research_job_id=? ORDER BY confidence DESC,created_at_unix,id")
-            .bind(&research_job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let claims=sqlx::query("SELECT c.id,c.source_id,c.source_sha256,c.claim_text,c.evidence_quote,c.normalized_text,c.subject,c.predicate,c.object,c.structure_status,c.polarity,c.extraction_method,c.validation_status,c.created_at_unix,s.provider,s.title,s.source_url FROM asset_research_claims c JOIN asset_research_sources s ON s.id=c.source_id WHERE c.research_job_id=? ORDER BY c.created_at_unix,c.id")
-            .bind(&research_job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let reviews=sqlx::query("SELECT r.id,r.claim_id,r.reviewer,r.disposition,r.rationale,r.evidence_sha256,r.created_at_unix FROM asset_research_claim_reviews r JOIN asset_research_claims c ON c.id=r.claim_id WHERE c.research_job_id=? ORDER BY r.created_at_unix,r.id")
-            .bind(&research_job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let brief=sqlx::query("SELECT id,content,status,content_sha256,created_at_unix,updated_at_unix,approved_at_unix FROM asset_design_briefs WHERE research_job_id=?")
-            .bind(&research_job_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let job=json!({"id":job.get::<String,_>("id"),"query":job.get::<String,_>("query"),"status":job.get::<String,_>("status"),"error":job.get::<Option<String>,_>("error"),"created_at_unix":job.get::<i64,_>("created_at_unix"),"started_at_unix":job.get::<Option<i64>,_>("started_at_unix"),"completed_at_unix":job.get::<Option<i64>,_>("completed_at_unix"),"updated_at_unix":job.get::<i64,_>("updated_at_unix")});
         let sources:Vec<Value>=sources.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"provider":r.get::<String,_>("provider"),"title":r.get::<String,_>("title"),"url":r.get::<String,_>("source_url"),"excerpt":r.get::<String,_>("excerpt"),"license":r.get::<String,_>("license"),"sha256":r.get::<String,_>("sha256"),"retrieved_at_unix":r.get::<i64,_>("retrieved_at_unix")})).collect();
         let relations:Vec<Value>=relations.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"left_claim_id":r.get::<String,_>("left_claim_id"),"right_claim_id":r.get::<String,_>("right_claim_id"),"relation_type":r.get::<String,_>("relation_type"),"relation_direction":r.get::<String,_>("relation_direction"),"confidence":r.get::<f64,_>("confidence"),"analysis_method":r.get::<String,_>("analysis_method"),"rationale":r.get::<String,_>("rationale"),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
@@ -549,8 +528,7 @@ pub async fn resolve_claim(
         ));
     }
 
-    let postgres_enabled = true;
-    if postgres_enabled {
+    {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let evidence_sha256:Option<String>=sqlx::query_scalar("SELECT c.source_sha256 FROM agent.asset_research_claims c JOIN agent.asset_research_jobs j ON j.id=c.research_job_id WHERE c.id=$1 AND c.research_job_id=$2 AND j.asset_project_id=$3 AND c.validation_status IN ('unverified','potential_conflict') FOR UPDATE OF c")
@@ -567,71 +545,6 @@ pub async fn resolve_claim(
         return Ok(Json(json!({"claim_id":claim_id,"validation_status":disposition,"evidence_sha256":evidence_sha256,"review_id":review_id,"storage":"postgresql","note":"A human disposition is recorded with rationale. It does not modify the immutable source evidence."})));
     }
 
-    let evidence_sha256: String = sqlx::query_scalar(
-        "SELECT c.source_sha256 FROM asset_research_claims c
-         JOIN asset_research_jobs j ON j.id=c.research_job_id
-         WHERE c.id=? AND c.research_job_id=? AND j.asset_project_id=?
-           AND c.validation_status IN ('unverified','potential_conflict')",
-    )
-    .bind(&claim_id)
-    .bind(&research_job_id)
-    .bind(&asset_project_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| {
-        err(
-            StatusCode::CONFLICT,
-            "Claim was not found in this Research Job or has already been reviewed",
-        )
-    })?;
-
-    let review_id = Uuid::new_v4().to_string();
-    let timestamp = now();
-    let write = state.agent_writer.execute(
-        "asset_research.resolve_claim",
-        vec![
-            crate::sqlite_writer::WriteStatement::new(
-                "UPDATE asset_research_claims SET validation_status=? WHERE id=? AND research_job_id=? AND research_job_id IN (SELECT id FROM asset_research_jobs WHERE id=? AND asset_project_id=?) AND validation_status IN ('unverified','potential_conflict')",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(disposition.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(claim_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
-                ],
-            ).expect_rows_affected(1),
-            crate::sqlite_writer::WriteStatement::new(
-                "INSERT INTO asset_research_claim_reviews(id,claim_id,reviewer,disposition,rationale,evidence_sha256,created_at_unix) VALUES(?,?,'operator',?,?,?,?)",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(review_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(claim_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(disposition.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(rationale.to_owned()),
-                    crate::sqlite_writer::SqliteValue::Text(evidence_sha256.clone()),
-                    crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                ],
-            ),
-        ],
-    ).await;
-    if let Err(error) = write {
-        if error.contains("expected 1 affected row(s), received 0") {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "Claim was not found in this Research Job or has already been reviewed",
-            ));
-        }
-        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
-    }
-
-    Ok(Json(json!({
-        "claim_id":claim_id,
-        "validation_status":disposition,
-        "evidence_sha256":evidence_sha256,
-        "review_id":review_id,
-        "note":"A human disposition is recorded with rationale. It does not modify the immutable source evidence."
-    })))
-}
 
 pub async fn retry_job(
     State(state): State<Arc<AppState>>,
@@ -639,8 +552,8 @@ pub async fn retry_job(
     headers: HeaderMap,
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, true).await?;
-    let postgres_enabled = true;
-    if postgres_enabled {
+
+    {
         let pool=state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent.clone();
         let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))").bind(&asset_project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -673,92 +586,7 @@ pub async fn retry_job(
         }});
         return Ok(Json(json!({"id":id,"parent_job_id":research_job_id,"status":"queued","storage":"postgresql"})));
     }
-    let original = sqlx::query(
-        "SELECT query,status FROM asset_research_jobs WHERE id=? AND asset_project_id=?",
-    )
-    .bind(&research_job_id)
-    .bind(&asset_project_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Research Job was not found"))?;
 
-    let original_status: String = original.get("status");
-    if !matches!(
-        original_status.as_str(),
-        "failed" | "interrupted" | "cancelled"
-    ) {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Only failed, interrupted, or cancelled Research Jobs can be retried",
-        ));
-    }
-
-    let query: String = original.get("query");
-    let id = Uuid::new_v4().to_string();
-    let timestamp = now();
-    let admitted = state.agent_writer.execute(
-        "asset_research.retry_job",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO asset_research_jobs(id,asset_project_id,query,parent_job_id,status,created_at_unix,updated_at_unix) SELECT ?,asset_project_id,query,?,'queued',?,? FROM asset_research_jobs WHERE id=? AND asset_project_id=? AND status IN ('failed','interrupted','cancelled') AND (SELECT COUNT(*) FROM asset_research_jobs WHERE asset_project_id=? AND status IN ('queued','running','cancel_requested')) < 2 RETURNING id",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
-            ],
-        ).returning_text()],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if admitted.rows_affected == 0 {
-        let active_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM asset_research_jobs WHERE asset_project_id=? AND status IN ('queued','running','cancel_requested')",
-        ).bind(&asset_project_id).fetch_one(&state.agent_db).await
-          .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        return if active_count >= 2 {
-            Err(err(
-                StatusCode::TOO_MANY_REQUESTS,
-                "At most two active Asset Research Jobs are allowed per Asset Project",
-            ))
-        } else {
-            Err(err(
-                StatusCode::CONFLICT,
-                "Research Job changed before retry could be admitted",
-            ))
-        };
-    }
-
-    let pool = state.agent_db.clone();
-    let writer = state.agent_writer.clone();
-    let client = state.client.clone();
-    let runtime_url = state.runtime_url.clone();
-    let job_id = id.clone();
-    let query_for_worker = query.clone();
-    tokio::spawn(async move {
-        if let Err(error) = run_research_job(
-            &pool,
-            &writer,
-            &job_id,
-            &query_for_worker,
-            &client,
-            &runtime_url,
-        )
-        .await
-        {
-            if let Err(write_error) = finish_failed_job(&writer, &job_id, &error).await {
-                eprintln!("Retried Research Job failure state could not be persisted for {job_id}: {write_error}");
-            }
-        }
-    });
-
-    Ok(Json(json!({
-        "id":id,
-        "parent_job_id":research_job_id,
-        "status":"queued"
-    })))
-}
 
 pub async fn cancel_job(
     State(state): State<Arc<AppState>>,
@@ -768,8 +596,8 @@ pub async fn cancel_job(
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
     let timestamp=now();
-    let postgres_enabled = true;
-    if postgres_enabled {
+
+    {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let row=sqlx::query("UPDATE agent.asset_research_jobs SET status=CASE WHEN status='queued' THEN 'cancelled' ELSE 'cancel_requested' END,completed_at_unix=CASE WHEN status='queued' THEN $1 ELSE completed_at_unix END,updated_at_unix=$1 WHERE id=$2 AND asset_project_id=$3 AND status IN ('queued','running') RETURNING status")
@@ -791,31 +619,7 @@ pub async fn cancel_job(
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"id":research_job_id,"status":status,"storage":"postgresql"})));
     }
-    let result = state.agent_writer.execute(
-        "asset_research.cancel_job",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE asset_research_jobs SET status=CASE WHEN status='queued' THEN 'cancelled' ELSE 'cancel_requested' END,completed_at_unix=CASE WHEN status='queued' THEN ? ELSE completed_at_unix END,updated_at_unix=? WHERE id=? AND asset_project_id=? AND status IN ('queued','running')",
-            vec![
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
-            ],
-        )],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    if result.rows_affected == 0 {
-        return Err(err(StatusCode::CONFLICT, "Research Job is not cancellable"));
-    }
-
-    let status: String = sqlx::query_scalar("SELECT status FROM asset_research_jobs WHERE id=?")
-        .bind(&research_job_id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    Ok(Json(json!({"id":research_job_id,"status":status})))
-}
 
 pub async fn update_brief(
     State(state): State<Arc<AppState>>,
@@ -834,8 +638,8 @@ pub async fn update_brief(
 
     let digest=hex::encode(Sha256::digest(input.content.as_bytes()));
     let timestamp=now();
-    let postgres_enabled = true;
-    if postgres_enabled {
+
+    {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let updated=sqlx::query("UPDATE agent.asset_design_briefs b SET content=$1,content_sha256=$2,updated_at_unix=$3 FROM agent.asset_research_jobs j WHERE b.research_job_id=$4 AND b.asset_project_id=$5 AND b.status='draft' AND j.id=b.research_job_id AND j.status='succeeded'")
@@ -851,33 +655,7 @@ pub async fn update_brief(
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"status":"draft_updated","updated_at_unix":timestamp,"storage":"postgresql"})));
     }
-    let result = state.agent_writer.execute(
-        "asset_research.update_brief",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE asset_design_briefs SET content=?,content_sha256=?,updated_at_unix=? WHERE research_job_id=? AND asset_project_id=? AND status='draft' AND EXISTS(SELECT 1 FROM asset_research_jobs WHERE id=? AND status='succeeded')",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(input.content.clone()),
-                crate::sqlite_writer::SqliteValue::Text(digest),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
-            ],
-        )],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    if result.rows_affected == 0 {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Only a completed Research Job with a draft brief can be edited",
-        ));
-    }
-
-    Ok(Json(json!({
-        "status":"draft_updated",
-        "updated_at_unix":timestamp
-    })))
-}
 
 pub async fn approve_brief(
     State(state): State<Arc<AppState>>,
@@ -887,8 +665,8 @@ pub async fn approve_brief(
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
     let timestamp=now();
-    let postgres_enabled = true;
-    if postgres_enabled {
+
+    {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let updated=sqlx::query("UPDATE agent.asset_design_briefs b SET status='approved',approved_at_unix=$1,updated_at_unix=$1 FROM agent.asset_research_jobs j WHERE b.research_job_id=$2 AND b.asset_project_id=$3 AND b.status='draft' AND j.id=b.research_job_id AND j.status='succeeded'")
@@ -903,32 +681,7 @@ pub async fn approve_brief(
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"status":"approved","approved_at_unix":timestamp,"storage":"postgresql"})));
     }
-    let result = state.agent_writer.execute(
-        "asset_research.approve_brief",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE asset_design_briefs SET status='approved',approved_at_unix=?,updated_at_unix=? WHERE research_job_id=? AND asset_project_id=? AND status='draft' AND EXISTS(SELECT 1 FROM asset_research_jobs WHERE id=? AND status='succeeded')",
-            vec![
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
-            ],
-        )],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    if result.rows_affected == 0 {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "A completed draft Design Brief is required for approval",
-        ));
-    }
-
-    Ok(Json(json!({
-        "status":"approved",
-        "approved_at_unix":timestamp
-    })))
-}
 
 pub async fn production_handoff(
     State(state): State<Arc<AppState>>,
@@ -937,16 +690,11 @@ pub async fn production_handoff(
     Json(input): Json<ProductionHandoffRequest>,
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, false).await?;
-    let postgres_enabled = true;
-    let (brief_id,brief_content,brief_sha256,query):(String,String,String,String)=if postgres_enabled {
+
+    let (brief_id,brief_content,brief_sha256,query):(String,String,String,String)={
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let row=sqlx::query("SELECT b.id,b.content,b.content_sha256,j.query FROM agent.asset_design_briefs b JOIN agent.asset_research_jobs j ON j.id=b.research_job_id WHERE b.research_job_id=$1 AND b.asset_project_id=$2 AND b.status='approved' AND j.status='succeeded'")
             .bind(&research_job_id).bind(&asset_project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||err(StatusCode::CONFLICT,"Approve a completed Design Brief before production handoff"))?;
-        (row.get("id"),row.get("content"),row.get("content_sha256"),row.get("query"))
-    }else{
-        let row=sqlx::query("SELECT b.id,b.content,b.content_sha256,j.query FROM asset_design_briefs b JOIN asset_research_jobs j ON j.id=b.research_job_id WHERE b.research_job_id=? AND b.asset_project_id=? AND b.status='approved' AND j.status='succeeded'")
-            .bind(&research_job_id).bind(&asset_project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
             .ok_or_else(||err(StatusCode::CONFLICT,"Approve a completed Design Brief before production handoff"))?;
         (row.get("id"),row.get("content"),row.get("content_sha256"),row.get("query"))
     };
@@ -970,13 +718,10 @@ pub async fn production_handoff(
         ));
     }
 
-    let source_ids:Vec<String>=if postgres_enabled {
+    let source_ids:Vec<String>={
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         sqlx::query_scalar("SELECT id FROM agent.asset_research_sources WHERE research_job_id=$1 ORDER BY id")
             .bind(&research_job_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    }else{
-        sqlx::query_scalar("SELECT id FROM asset_research_sources WHERE research_job_id=? ORDER BY id")
-            .bind(&research_job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
     };
 
     let title = input
