@@ -1382,6 +1382,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("CRAI PostgreSQL operator import and parity verification completed. SQLite source data was not modified; domain write routing remains unchanged.");
         return Ok(());
     }
+    // Read-only operational audit for cross-domain transactional outbox recovery.
+    let outbox_audit_requested = std::env::var("CRAI_POSTGRES_OUTBOX_AUDIT")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if outbox_audit_requested {
+        const CONFIRMATION: &str = "AUDIT_CRAI_DOMAIN_OUTBOX";
+        let confirmation = std::env::var("CRAI_POSTGRES_OUTBOX_AUDIT_CONFIRM").unwrap_or_default();
+        if confirmation != CONFIRMATION {
+            return Err(std::io::Error::other(
+                "Outbox audit refused: set CRAI_POSTGRES_OUTBOX_AUDIT_CONFIRM=AUDIT_CRAI_DOMAIN_OUTBOX explicitly.",
+            ).into());
+        }
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "Outbox audit requires all PostgreSQL domain write-routing flags disabled.",
+            ).into());
+        }
+        let pools = postgres_pool.as_ref().ok_or_else(|| {
+            std::io::Error::other("Outbox audit requires verified PostgreSQL domain pools")
+        })?;
+        println!("CRAI PostgreSQL cross-domain outbox audit started (read-only).");
+        for domain in ["user", "agent", "runtime", "evidence", "knowledge", "telemetry"] {
+            let report = postgres::pg_domain_outbox_health_report(&pools.runtime, domain).await
+                .map_err(|error| std::io::Error::other(format!("Outbox audit failed for {domain}: {error}")))?;
+            println!("CRAI PostgreSQL outbox health [{domain}]: {report}");
+        }
+        println!("Outbox audit completed. No event was claimed, retried, requeued, or modified.");
+        return Ok(());
+    }
     // Explicit operator-only configuration of domain cutover inventories.
     // Required tables are derived from reviewed/current-fingerprint completed mappings.
     let configure_cutover_requirements = std::env::var("CRAI_POSTGRES_CONFIGURE_CUTOVER_REQUIREMENTS")
