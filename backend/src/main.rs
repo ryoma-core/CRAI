@@ -4717,172 +4717,68 @@ async fn structure_knowledge_artifact(
 }
 
 async fn extract_knowledge_source_version(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(version_id): axum::extract::Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    if postgres_knowledge_writes_enabled() {
-        let postgres=state.postgres.as_ref().ok_or_else(||(
-            StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge writes are enabled but PostgreSQL is not configured"}))
-        ))?;
-        let row=sqlx::query("SELECT archive_relative_path,content_sha256,content_type FROM knowledge.source_versions WHERE id=$1")
-            .bind(&version_id).fetch_optional(&postgres.knowledge).await
-            .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source version lookup failed","details":error.to_string()}))))?
-            .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Source version was not found"}))))?;
-        let relative_path:String=sqlx::Row::get(&row,"archive_relative_path");
-        let content_type:Option<String>=sqlx::Row::get(&row,"content_type");
-        let archive_root=acquisition_archive_dir();
-        let root=archive_root.canonicalize().map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Acquisition archive is unavailable","details":error.to_string()}))))?;
-        let candidate=root.join(&relative_path).canonicalize().map_err(|error|(StatusCode::NOT_FOUND,Json(json!({"error":"Archived source file is unavailable","details":error.to_string()}))))?;
-        if !candidate.starts_with(&root)||!candidate.is_file(){return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Archive path is outside the configured acquisition archive"}))));}
-        let bytes=tokio::fs::read(candidate).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Archived source could not be read","details":error.to_string()}))))?;
-        let extracted=knowledge_extraction::extract_document(&bytes,content_type.as_deref().unwrap_or("application/octet-stream"))
-            .map_err(|error|(StatusCode::UNPROCESSABLE_ENTITY,Json(json!({"error":"Source extraction failed","details":error}))))?;
-        let content=serde_json::to_string(&extracted).map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted content could not be serialized","details":error.to_string()}))))?;
-        let content_hash=hex::encode(sha2::Sha256::digest(content.as_bytes()));
-        let artifact_id=Uuid::new_v4().to_string();let now=unix_timestamp()?;
-        let mut frequencies=std::collections::HashMap::<(i64,String),i64>::new();
-        for (index,section) in extracted.sections.iter().enumerate(){
-            for term in tokenize_acquisition_query(&format!("{} {}",section.heading.as_deref().unwrap_or(""),section.text)){
-                *frequencies.entry((index as i64,term)).or_default()+=1;
-            }
-        }
-        let terms:Vec<crate::postgres::PgKnowledgeArtifactTerm>=frequencies.into_iter().map(|((section_index,term),term_frequency)|crate::postgres::PgKnowledgeArtifactTerm{section_index,term,term_frequency}).collect();
-        let artifact=crate::postgres::PgKnowledgeArtifact{id:artifact_id,source_version_id:version_id.clone(),artifact_type:"extracted_text".into(),format:"application/vnd.crai.extracted-sections+json".into(),content,content_sha256:content_hash,created_at_unix:now};
-        let persisted=crate::postgres::pg_commit_knowledge_artifact(&postgres.knowledge,&artifact,&terms,&[])
-            .await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted artifact could not be saved","details":error}))))?;
-        return Ok(Json(json!({"artifact_id":persisted,"source_version_id":version_id,"format":extracted.format,"source_sha256":extracted.source_sha256,"character_count":extracted.character_count,"section_count":extracted.sections.len(),"status":"extracted","storage":"postgresql"})));
+    State(state):State<Arc<AppState>>,
+    axum::extract::Path(version_id):axum::extract::Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    let row=sqlx::query(
+        "SELECT archive_relative_path,content_sha256,content_type
+         FROM knowledge.source_versions WHERE id=$1"
+    ).bind(&version_id).fetch_optional(pool).await.map_err(|e|(
+        StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source version lookup failed","details":e.to_string()}))
+    ))?.ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Source version was not found"}))))?;
+    let relative_path:String=sqlx::Row::get(&row,"archive_relative_path");
+    let expected_source_hash:String=sqlx::Row::get(&row,"content_sha256");
+    let content_type:Option<String>=sqlx::Row::get(&row,"content_type");
+    let archive_root=acquisition_archive_dir();
+    let root=archive_root.canonicalize().map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Acquisition archive is unavailable","details":e.to_string()}))))?;
+    let candidate=root.join(&relative_path).canonicalize().map_err(|e|(StatusCode::NOT_FOUND,Json(json!({"error":"Archived source file is unavailable","details":e.to_string()}))))?;
+    if !candidate.starts_with(&root)||!candidate.is_file(){
+        return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Archive path is outside the configured acquisition archive"}))));
     }
-    let row = sqlx::query(
-        "SELECT archive_relative_path, content_sha256, content_type
-         FROM knowledge_source_versions WHERE id = ?",
-    )
-    .bind(&version_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Source version lookup failed", "details": error.to_string() })),
-        )
-    })?
-    .ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "Source version was not found" })),
-        )
-    })?;
-
-    let relative_path: String = sqlx::Row::get(&row, "archive_relative_path");
-    let content_type: Option<String> = sqlx::Row::get(&row, "content_type");
-    let archive_root = acquisition_archive_dir();
-    let root = archive_root.canonicalize().map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Acquisition archive is unavailable", "details": error.to_string() })),
-    ))?;
-    let candidate = root.join(&relative_path).canonicalize().map_err(|error| (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "error": "Archived source file is unavailable", "details": error.to_string() })),
-    ))?;
-    if !candidate.starts_with(&root) || !candidate.is_file() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "Archive path is outside the configured acquisition archive"
-            })),
-        ));
+    let bytes=tokio::fs::read(candidate).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Archived source could not be read","details":e.to_string()}))))?;
+    let actual_source_hash=hex::encode(sha2::Sha256::digest(&bytes));
+    if !actual_source_hash.eq_ignore_ascii_case(&expected_source_hash){
+        return Err((StatusCode::CONFLICT,Json(json!({
+            "error":"Archived source checksum mismatch",
+            "expected_sha256":expected_source_hash,
+            "actual_sha256":actual_source_hash
+        }))));
     }
-    let bytes = tokio::fs::read(candidate.clone()).await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Archived source could not be read", "details": error.to_string() })),
-    ))?;
-    let extracted = knowledge_extraction::extract_document(
-        &bytes,
-        content_type
-            .as_deref()
-            .unwrap_or("application/octet-stream"),
-    )
-    .map_err(|error| {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "error": "Source extraction failed", "details": error })),
-        )
-    })?;
-    let content = serde_json::to_string(&extracted).map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Extracted content could not be serialized", "details": error.to_string() })),
-    ))?;
-    let content_hash = hex::encode(sha2::Sha256::digest(content.as_bytes()));
-    let artifact_id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
-    state.agent_writer.execute(
-        "knowledge.persist_extracted_artifact",
-        vec![sqlite_writer::WriteStatement::new(
-            "INSERT INTO knowledge_artifacts (id, source_version_id, artifact_type, format, content, content_sha256, created_at_unix) VALUES (?, ?, 'extracted_text', 'application/vnd.crai.extracted-sections+json', ?, ?, ?) ON CONFLICT(source_version_id, artifact_type, content_sha256) DO NOTHING",
-            vec![
-                sqlite_writer::SqliteValue::Text(artifact_id.clone()),
-                sqlite_writer::SqliteValue::Text(version_id.clone()),
-                sqlite_writer::SqliteValue::Text(content.clone()),
-                sqlite_writer::SqliteValue::Text(content_hash.clone()),
-                sqlite_writer::SqliteValue::Integer(now),
-            ],
-        )],
-    ).await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Extracted artifact could not be saved", "details": error })),
-    ))?;
-    let persisted_artifact_id: String = sqlx::query_scalar(
-        "SELECT id FROM knowledge_artifacts
-         WHERE source_version_id = ? AND artifact_type = 'extracted_text' AND content_sha256 = ?",
-    )
-    .bind(&version_id)
-    .bind(&content_hash)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Extracted artifact could not be loaded", "details": error.to_string() })),
-    ))?;
-    for (section_index, section) in extracted.sections.iter().enumerate() {
-        let mut frequencies = std::collections::HashMap::<String, i64>::new();
-        for term in tokenize_acquisition_query(&format!(
-            "{} {}",
-            section.heading.as_deref().unwrap_or(""),
-            section.text
-        )) {
-            *frequencies.entry(term).or_default() += 1;
-        }
-        let entries: Vec<(String, i64)> = frequencies.into_iter().collect();
-        for batch in entries.chunks(32) {
-            let statements = batch.iter().map(|(term, frequency)| {
-                sqlite_writer::WriteStatement::new(
-                    "INSERT OR IGNORE INTO knowledge_artifact_terms (artifact_id, section_index, term, term_frequency) VALUES (?, ?, ?, ?)",
-                    vec![
-                        sqlite_writer::SqliteValue::Text(persisted_artifact_id.clone()),
-                        sqlite_writer::SqliteValue::Integer(section_index as i64),
-                        sqlite_writer::SqliteValue::Text(term.clone()),
-                        sqlite_writer::SqliteValue::Integer(*frequency),
-                    ],
-                )
-            }).collect();
-            state.agent_writer.execute("knowledge.index_extracted_artifact_terms", statements)
-                .await.map_err(|error| (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "Incremental acquisition index could not be updated", "details": error })),
-                ))?;
+    let extracted=knowledge_extraction::extract_document(
+        &bytes,content_type.as_deref().unwrap_or("application/octet-stream")
+    ).map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,Json(json!({"error":"Source extraction failed","details":e}))))?;
+    let content=serde_json::to_string(&extracted).map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted content could not be serialized","details":e.to_string()}))))?;
+    let content_hash=hex::encode(sha2::Sha256::digest(content.as_bytes()));
+    let artifact_id=Uuid::new_v4().to_string();
+    let now=unix_timestamp()?;
+    let mut frequencies=std::collections::HashMap::<(i64,String),i64>::new();
+    for (index,section) in extracted.sections.iter().enumerate(){
+        for term in tokenize_acquisition_query(&format!("{} {}",section.heading.as_deref().unwrap_or(""),section.text)){
+            *frequencies.entry((index as i64,term)).or_default()+=1;
         }
     }
+    let terms:Vec<crate::postgres::PgKnowledgeArtifactTerm>=frequencies.into_iter()
+        .map(|((section_index,term),term_frequency)|crate::postgres::PgKnowledgeArtifactTerm{section_index,term,term_frequency})
+        .collect();
+    let artifact=crate::postgres::PgKnowledgeArtifact{
+        id:artifact_id,source_version_id:version_id.clone(),
+        artifact_type:"extracted_text".into(),
+        format:"application/vnd.crai.extracted-sections+json".into(),
+        content,content_sha256:content_hash,created_at_unix:now
+    };
+    let persisted=crate::postgres::pg_commit_knowledge_artifact(pool,&artifact,&terms,&[])
+        .await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted artifact and lexical index could not be committed","details":e}))))?;
     Ok(Json(json!({
-        "artifact_id": persisted_artifact_id,
-        "source_version_id": version_id,
-        "format": extracted.format,
-        "source_sha256": extracted.source_sha256,
-        "character_count": extracted.character_count,
-        "section_count": extracted.sections.len(),
-        "status": "extracted"
+        "artifact_id":persisted,"source_version_id":version_id,
+        "format":extracted.format,"source_sha256":extracted.source_sha256,
+        "character_count":extracted.character_count,"section_count":extracted.sections.len(),
+        "status":"extracted","storage":"postgresql"
     })))
 }
-
 // Evaluation Harness
 
 #[derive(Deserialize)]
