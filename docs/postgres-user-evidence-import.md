@@ -210,3 +210,8 @@ This PostgreSQL path publishes through the domain outbox; it does not itself app
 With PostgreSQL Asset routing enabled, the promotion endpoint now reads the completed Job, linked Game Project, GLB artifact metadata, registered destination directory, and paired Agent state from PostgreSQL. It creates or retries the promotion row and inserts the `promote_asset` Agent command in one PostgreSQL transaction. The same transaction appends the project audit record and enqueues an idempotent Asset domain-outbox event. Existing completed promotions return an idempotent replay; an existing pending command is not duplicated; a failed promotion can be retried only when the GLB digest still matches.
 
 The legacy SQLite Writer remains the path when PostgreSQL Asset routing is disabled. The Windows Agent must still claim and execute the queued command, and the completion/reporting path must be verified separately before considering Asset promotion fully migrated.
+
+
+### Asset revision PostgreSQL write routing
+
+With PostgreSQL Asset routing enabled, revision creation now reads the parent Job and source GLB metadata from PostgreSQL, applies the existing supported-job-type, artifact-size, output-manifest, optional Blender checkpoint, and global admission checks, then creates the revision Job and its user conversation message in one PostgreSQL transaction. Revision numbering is serialized by locking the owning Asset Project row. The transaction also records the linked project audit entry and enqueues the Asset domain-outbox event. New revisions remain `awaiting_approval`; no automatic execution or approval is performed.
