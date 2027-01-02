@@ -2367,7 +2367,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "crai-postgres-knowledge-confirm-v1",
     );
     spawn_domain_outbox_confirmation_worker(
-        outbox_pools.asset.clone(),
+        outbox_pools.agent.clone(),
         "asset",
         "crai-postgres-asset-event-confirm-v1",
     );
@@ -8890,8 +8890,8 @@ async fn enforce_answer_gate(
                     "answer_gate_reason":final_reason
                 })
                 .to_string();
-                match unix_timestamp() {
-                    Ok(now) => {
+                {
+                    let now = unix_timestamp();
                         let scope_value =
                             serde_json::from_str::<Value>(&scope).unwrap_or(Value::Null);
                         let saved = match state.postgres.as_ref() {
@@ -8958,7 +8958,6 @@ async fn enforce_answer_gate(
                             gap["search_status"] = json!("request_persistence_failed");
                         }
                     }
-                    Err(_) => gap["search_status"] = json!("request_persistence_failed"),
                 }
             }
             response["crai_knowledge_gap"] = gap;
@@ -9783,7 +9782,7 @@ async fn chat(
 
             let task_package_future = studio_workflow::build_task_work_package_postgres(
                 &agent_pool,
-                project_id,
+                &project_id,
                 &project_name,
                 &task_id,
             );
@@ -10455,7 +10454,7 @@ async fn chat(
                 project_id,
                 None,
                 None,
-                parent_execution_id.as_deref(),
+                Some(parent_execution_id.as_str()),
                 "root",
             )
             .await
@@ -12158,8 +12157,8 @@ async fn chat(
             && env::var("CRAI_SEARCH_ENDPOINT").is_ok()
         {
             let request_id = Uuid::new_v4().to_string();
-            match unix_timestamp() {
-                Ok(now) => {
+            {
+                let now = unix_timestamp();
                     let scope = json!({"trigger":"chat_knowledge_gap"});
                     let saved = match state.postgres.as_ref() {
                         Some(pools) => {
@@ -12204,12 +12203,6 @@ async fn chat(
                             }
                         }
                     }
-                }
-                Err(error) => {
-                    knowledge_gap_report = Some(json!({
-                        "detected": true, "local_retrieval_count": selected_chunk_count,
-                        "search_status": "failed", "error": error.1 .0.get("error").cloned().unwrap_or(Value::Null)
-                    }));
                 }
             }
         } else if selected_chunk_count < 2 {
