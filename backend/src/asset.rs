@@ -540,7 +540,9 @@ fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) 
     (status, Json(json!({"error": message.to_string()})))
 }
 fn postgres_asset_enabled() -> bool {
-    std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"))
+    ["CRAI_POSTGRES_KNOWLEDGE_WRITES","CRAI_POSTGRES_AGENT_WRITES"].into_iter().any(|name|
+        std::env::var(name).is_ok_and(|value|matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"))
+    )
 }
 
 async fn validate_target_project(
