@@ -168,9 +168,8 @@ This is a bounded Chat and worker cutover, not a claim that every User/Evidence 
 
 - Chat project metadata and Studio task/scan context are now read from `agent.projects`, `agent.project_tasks`, and complete `agent.workspace_scan_runs` rows. Chat task work-package construction also uses the PostgreSQL task repository.
 - Studio `next_step` uses the PostgreSQL project/task/scan repositories.
-- DAG scheduler status and stop endpoints now use PostgreSQL dispatch counts and the new `agent.project_dag_schedulers` repository.
-- Scheduler stop updates PostgreSQL state and appends `agent.dag_scheduler.stopped` to the Agent Outbox in the same transaction.
-- Migration `0080_project_dag_scheduler.sql` establishes the scheduler table, enabled-project index, and domain write/truncate guards. Required PostgreSQL migration version is now 80.
+- Chat task work-package construction uses the PostgreSQL task repository.
+- Studio DAG scheduler status/stop, task claim, dispatch lease renewal/recovery, and role/task execution remain on SQLite because they are one consistency boundary. The attempted scheduler-only PostgreSQL schema was withdrawn rather than leaving the stop endpoint and worker with split authorities.
 
 The durable DAG claim path, scheduler background worker, dispatch lease renewal/recovery, and role/task execution orchestration in `studio_workflow.rs` still use SQLite and the SQLite writer. The PostgreSQL read-side/context migration must not be mistaken for a full Studio DAG cutover.
 
