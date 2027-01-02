@@ -1410,7 +1410,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::io::Error::other("Outbox audit requires verified PostgreSQL domain pools")
         })?;
         println!("CRAI PostgreSQL cross-domain outbox audit started (read-only).");
-        for domain in ["user", "agent", "runtime", "evidence", "knowledge", "telemetry"] {
+        for domain in ["user", "agent", "asset", "runtime", "evidence", "knowledge", "telemetry"] {
             let report = postgres::pg_domain_outbox_health_report(&pools.runtime, domain).await
                 .map_err(|error| std::io::Error::other(format!("Outbox audit failed for {domain}: {error}")))?;
             println!("CRAI PostgreSQL outbox health [{domain}]: {report}");
