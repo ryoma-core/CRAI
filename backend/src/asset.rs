@@ -1539,43 +1539,133 @@ pub async fn next_command(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
-    let command = ClaimAssetAgentCommand {
-        device_id,
-        asset_project_id: project_id,
-        timestamp_unix: now(),
-    };
-    if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_agents WHERE id=$1 AND asset_project_id=$2 AND status IN ('paired','online')")
-            .bind(&command.device_id).bind(&command.asset_project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if active!=1 { return Err(err(StatusCode::UNAUTHORIZED,"ASSET_AGENT_REVOKED: Agent has been revoked")); }
-        sqlx::query("UPDATE agent.asset_agent_commands SET status='pending',claimed_at_unix=NULL WHERE agent_id=$1 AND status='running' AND claimed_at_unix < $2")
-            .bind(&command.device_id).bind(command.timestamp_unix.saturating_sub(900)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let row=sqlx::query("SELECT id,command_type,payload_json,claim_epoch FROM agent.asset_agent_commands WHERE agent_id=$1 AND status='pending' ORDER BY created_at_unix,id FOR UPDATE SKIP LOCKED LIMIT 1")
-            .bind(&command.device_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let response=if let Some(row)=row {
-            let id:String=row.try_get("id").map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            let kind:String=row.try_get("command_type").map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            let payload:sqlx::types::Json<Value>=row.try_get("payload_json").map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            let epoch:i64=row.try_get("claim_epoch").map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            sqlx::query("UPDATE agent.asset_agent_commands SET status='running',claimed_at_unix=$1,claim_epoch=claim_epoch+1 WHERE id=$2 AND status='pending'")
-                .bind(command.timestamp_unix).bind(&id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            json!({"command":{"id":id,"type":kind,"claim_epoch":epoch+1,"payload":payload.0}})
-        } else { json!({"command":null}) };
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(response));
+    let (device_id, project_id) = authenticate_agent_postgres(&state, &headers).await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for Agent command claims",
+            )
+        })?
+        .agent;
+    let timestamp = now();
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM agent.asset_agents
+            WHERE id=$1 AND asset_project_id=$2 AND status IN ('paired','online')
+        )",
+    )
+    .bind(&device_id)
+    .bind(&project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if !active {
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "ASSET_AGENT_REVOKED: Agent has been revoked",
+        ));
     }
-    let task = crate::workspace::workspace_writer_task("asset.agent.command.claim");
-    let ticket = state.agent_writer.submit_claim_asset_agent_command_task(&task, command).await
-        .map_err(|error|err(StatusCode::SERVICE_UNAVAILABLE,error))?;
-    let result=ticket.wait().await.map_err(|error|{
-        let status=if error.contains("ASSET_AGENT_REVOKED"){StatusCode::UNAUTHORIZED}else{StatusCode::INTERNAL_SERVER_ERROR};
-        err(status,error)
-    })?;
-    let response:Value=serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+
+    let expired = sqlx::query(
+        "UPDATE agent.asset_agent_commands
+         SET status='pending',claimed_at_unix=NULL
+         WHERE agent_id=$1 AND status='running' AND claimed_at_unix < $2
+         RETURNING id,claim_epoch",
+    )
+    .bind(&device_id)
+    .bind(timestamp.saturating_sub(900))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    for row in expired {
+        let expired_id: String = row.get("id");
+        let claim_epoch: i64 = row.get("claim_epoch");
+        let event_id = format!("{expired_id}:claim-expired:{claim_epoch}");
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_agent_command",
+            &expired_id,
+            "asset.agent_command.claim_expired",
+            &json!({
+                "command_id": expired_id,
+                "agent_id": device_id,
+                "claim_epoch": claim_epoch,
+                "requeued_at_unix": timestamp
+            }),
+            &event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
+
+    let row = sqlx::query(
+        "SELECT id,command_type,payload_json,claim_epoch
+         FROM agent.asset_agent_commands
+         WHERE agent_id=$1 AND status='pending'
+         ORDER BY created_at_unix,id
+         LIMIT 1 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(&device_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let response = if let Some(row) = row {
+        let id: String = row.get("id");
+        let kind: String = row.get("command_type");
+        let payload: sqlx::types::Json<Value> = row.get("payload_json");
+        let epoch: i64 = row.get("claim_epoch");
+        let next_epoch = epoch.saturating_add(1);
+        let changed = sqlx::query(
+            "UPDATE agent.asset_agent_commands
+             SET status='running',claimed_at_unix=$1,claim_epoch=$2
+             WHERE id=$3 AND status='pending' AND claim_epoch=$4",
+        )
+        .bind(timestamp)
+        .bind(next_epoch)
+        .bind(&id)
+        .bind(epoch)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if changed.rows_affected() != 1 {
+            return Err(err(StatusCode::CONFLICT, "Asset Agent command claim changed concurrently"));
+        }
+        let event_id = format!("{id}:claimed:{next_epoch}");
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_agent_command",
+            &id,
+            "asset.agent_command.claimed",
+            &json!({
+                "command_id": id,
+                "agent_id": device_id,
+                "claim_epoch": next_epoch,
+                "claimed_at_unix": timestamp
+            }),
+            &event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        json!({"command":{"id":id,"type":kind,"claim_epoch":next_epoch,"payload":payload.0}})
+    } else {
+        json!({"command":null})
+    };
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(response))
 }
 
@@ -1778,70 +1868,168 @@ pub async fn complete_command(
     headers: HeaderMap,
     Json(p): Json<CommandResult>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
+    let (device_id, project_id) = authenticate_agent_postgres(&state, &headers).await?;
     let claim_epoch = p.claim_epoch.ok_or_else(|| {
         err(
             StatusCode::BAD_REQUEST,
             "claim_epoch is required for command completion",
         )
     })?;
-    let command = CompleteAssetAgentCommand {
-        command_id,
-        device_id,
-        asset_project_id: project_id,
-        claim_epoch,
-        success: p.success,
-        error: p.error,
-        directory_id: p.directory_id,
-        display_label: p.display_label,
-        game_project_id: p.game_project_id,
-        promotion_id: p.promotion_id,
-        timestamp_unix: now(),
-    };
-    if postgres_asset_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let row=sqlx::query("SELECT command_type,payload_json FROM agent.asset_agent_commands WHERE id=$1 AND agent_id=$2 AND asset_project_id=$3 AND status='running' AND claim_epoch=$4 FOR UPDATE")
-            .bind(&command.command_id).bind(&command.device_id).bind(&command.asset_project_id).bind(command.claim_epoch)
-            .fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||err(StatusCode::CONFLICT,"ASSET_COMMAND_STALE: Command claim expired or was superseded"))?;
-        let kind:String=row.try_get("command_type").map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let payload:sqlx::types::Json<Value>=row.try_get("payload_json").map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if command.success && kind=="select_directory" {
-            let directory_id=command.directory_id.as_deref().filter(|v|!v.trim().is_empty()).ok_or_else(||err(StatusCode::BAD_REQUEST,"directory_id is required"))?;
-            let label=command.display_label.as_deref().filter(|v|!v.trim().is_empty()).ok_or_else(||err(StatusCode::BAD_REQUEST,"display_label is required"))?;
-            sqlx::query("INSERT INTO agent.asset_directories(id,asset_project_id,agent_id,display_label,created_at_unix) VALUES($1,$2,$3,$4,$5)")
-                .bind(directory_id).bind(&command.asset_project_id).bind(&command.device_id).bind(label).bind(command.timestamp_unix)
-                .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        } else if command.success && kind=="select_game_project_directory" {
-            let linked=payload.0.get("game_project_id").and_then(Value::as_str).ok_or_else(||err(StatusCode::BAD_REQUEST,"Command has no linked Game Project ID"))?;
-            if command.game_project_id.as_deref()!=Some(linked) { return Err(err(StatusCode::BAD_REQUEST,"Game Project ID does not match command")); }
-            let directory_id=command.directory_id.as_deref().filter(|v|!v.trim().is_empty()).ok_or_else(||err(StatusCode::BAD_REQUEST,"directory_id is required"))?;
-            let label=command.display_label.as_deref().filter(|v|!v.trim().is_empty()).ok_or_else(||err(StatusCode::BAD_REQUEST,"display_label is required"))?;
-            sqlx::query("INSERT INTO agent.asset_game_project_directories(id,asset_project_id,game_project_id,agent_id,display_label,created_at_unix) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(asset_project_id,game_project_id) DO UPDATE SET id=EXCLUDED.id,agent_id=EXCLUDED.agent_id,display_label=EXCLUDED.display_label,created_at_unix=EXCLUDED.created_at_unix")
-                .bind(directory_id).bind(&command.asset_project_id).bind(linked).bind(&command.device_id).bind(label).bind(command.timestamp_unix)
-                .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        } else if kind=="promote_asset" {
-            return Err(err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL promotion completion requires the cross-domain audit transaction and is not enabled yet"));
-        }
-        sqlx::query("UPDATE agent.asset_agent_commands SET status=$1,result_json=$2,completed_at_unix=$3 WHERE id=$4 AND status='running' AND claim_epoch=$5")
-            .bind(if command.success{"completed"}else{"failed"}).bind(sqlx::types::Json(json!({"success":command.success,"error":command.error})))
-            .bind(command.timestamp_unix).bind(&command.command_id).bind(command.claim_epoch)
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"accepted":true,"command_id":command.command_id})));
-    }
-    let task=crate::workspace::workspace_writer_task("asset.agent.command.complete");
-    let ticket=state.agent_writer.submit_complete_asset_agent_command_task(&task,command).await
-        .map_err(|error|err(StatusCode::SERVICE_UNAVAILABLE,error))?;
-    let result=ticket.wait().await.map_err(|error|{
-        let status=if error.contains("ASSET_COMMAND_STALE")||error.contains("ASSET_PROMOTION_CONFLICT"){StatusCode::CONFLICT}
-        else if error.contains("ASSET_COMMAND_DIRECTORY_REQUIRED")||error.contains("ASSET_COMMAND_LABEL_REQUIRED")||error.contains("ASSET_COMMAND_GAME_PROJECT_MISMATCH")||error.contains("ASSET_PROMOTION_ID_MISMATCH"){StatusCode::BAD_REQUEST}
-        else{StatusCode::INTERNAL_SERVER_ERROR};
-        err(status,error)
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset storage is required for Agent command completion",
+            )
+        })?
+        .agent;
+    let timestamp = now();
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let row = sqlx::query(
+        "SELECT command_type,payload_json
+         FROM agent.asset_agent_commands
+         WHERE id=$1 AND agent_id=$2 AND asset_project_id=$3
+           AND status='running' AND claim_epoch=$4
+         FOR UPDATE",
+    )
+    .bind(&command_id)
+    .bind(&device_id)
+    .bind(&project_id)
+    .bind(claim_epoch)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| {
+        err(
+            StatusCode::CONFLICT,
+            "ASSET_COMMAND_STALE: Command claim expired or was superseded",
+        )
     })?;
-    serde_json::from_str(result.returned_text.as_deref().unwrap_or("{\"accepted\":true}"))
-        .map(Json).map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))
+    let kind: String = row.get("command_type");
+    let payload: sqlx::types::Json<Value> = row.get("payload_json");
+    if p.success && kind == "select_directory" {
+        let directory_id = p
+            .directory_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "directory_id is required"))?;
+        let label = p
+            .display_label
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "display_label is required"))?;
+        sqlx::query(
+            "INSERT INTO agent.asset_directories
+             (id,asset_project_id,agent_id,display_label,created_at_unix)
+             VALUES($1,$2,$3,$4,$5)",
+        )
+        .bind(directory_id)
+        .bind(&project_id)
+        .bind(&device_id)
+        .bind(label)
+        .bind(timestamp)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    } else if p.success && kind == "select_game_project_directory" {
+        let linked = payload
+            .0
+            .get("game_project_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Command has no linked Game Project ID"))?;
+        if p.game_project_id.as_deref() != Some(linked) {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Game Project ID does not match command",
+            ));
+        }
+        let directory_id = p
+            .directory_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "directory_id is required"))?;
+        let label = p
+            .display_label
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "display_label is required"))?;
+        sqlx::query(
+            "INSERT INTO agent.asset_game_project_directories
+             (id,asset_project_id,game_project_id,agent_id,display_label,created_at_unix)
+             VALUES($1,$2,$3,$4,$5,$6)
+             ON CONFLICT(asset_project_id,game_project_id) DO UPDATE SET
+                id=EXCLUDED.id,agent_id=EXCLUDED.agent_id,
+                display_label=EXCLUDED.display_label,created_at_unix=EXCLUDED.created_at_unix",
+        )
+        .bind(directory_id)
+        .bind(&project_id)
+        .bind(linked)
+        .bind(&device_id)
+        .bind(label)
+        .bind(timestamp)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    } else if kind == "promote_asset" {
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL promotion completion requires the cross-domain audit transaction and is not enabled yet",
+        ));
+    }
+
+    let result = json!({"success":p.success,"error":p.error});
+    let changed = sqlx::query(
+        "UPDATE agent.asset_agent_commands
+         SET status=$1,result_json=$2,completed_at_unix=$3
+         WHERE id=$4 AND status='running' AND claim_epoch=$5",
+    )
+    .bind(if p.success { "completed" } else { "failed" })
+    .bind(sqlx::types::Json(result.clone()))
+    .bind(timestamp)
+    .bind(&command_id)
+    .bind(claim_epoch)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if changed.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "ASSET_COMMAND_STALE: Command claim expired or was superseded",
+        ));
+    }
+    let event_id = format!("{command_id}:completed:{claim_epoch}");
+    let payload = json!({
+        "command_id": command_id,
+        "asset_project_id": project_id,
+        "agent_id": device_id,
+        "command_type": kind,
+        "claim_epoch": claim_epoch,
+        "success": p.success,
+        "error": p.error,
+        "completed_at_unix": timestamp
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_agent_command",
+        &command_id,
+        "asset.agent_command.completed",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({"accepted":true,"command_id":command_id})))
 }
 
 #[derive(Deserialize)]
