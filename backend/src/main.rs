@@ -4317,8 +4317,10 @@ async fn structure_knowledge_artifact(
     axum::extract::Path(artifact_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let postgres_knowledge_writes=postgres_knowledge_writes_enabled();
-    let (extracted_json,source_version_id,source_sha256):(String,String,String)=if postgres_knowledge_writes {
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    let (extracted_json,source_version_id,source_sha256):(String,String,String)={
         let pool=&state.postgres.as_ref().ok_or_else(||(
             StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
         ))?.knowledge;
@@ -4327,17 +4329,6 @@ async fn structure_knowledge_artifact(
              FROM knowledge.artifacts a JOIN knowledge.source_versions v ON v.id=a.source_version_id
              WHERE a.id=$1 AND a.artifact_type='extracted_text'"
         ).bind(&artifact_id).fetch_optional(pool).await.map_err(|e|(
-            StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted artifact lookup failed","details":e.to_string()}))
-        ))?.ok_or_else(||(
-            StatusCode::NOT_FOUND,Json(json!({"error":"Extracted text artifact was not found"}))
-        ))?;
-        (sqlx::Row::get(&row,"content"),sqlx::Row::get(&row,"source_version_id"),sqlx::Row::get(&row,"content_sha256"))
-    } else {
-        let row=sqlx::query(
-            "SELECT a.content,a.source_version_id,v.content_sha256
-             FROM knowledge_artifacts a JOIN knowledge_source_versions v ON v.id=a.source_version_id
-             WHERE a.id=? AND a.artifact_type='extracted_text'"
-        ).bind(&artifact_id).fetch_optional(&state.agent_db).await.map_err(|e|(
             StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted artifact lookup failed","details":e.to_string()}))
         ))?.ok_or_else(||(
             StatusCode::NOT_FOUND,Json(json!({"error":"Extracted text artifact was not found"}))
@@ -4550,10 +4541,10 @@ async fn structure_knowledge_artifact(
     let content_hash = hex::encode(sha2::Sha256::digest(content.as_bytes()));
     let structured_artifact_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    if postgres_knowledge_writes_enabled() {
+    {
         let postgres=state.postgres.as_ref().ok_or_else(||(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"PostgreSQL Knowledge writes are enabled but PostgreSQL is not configured"}))
+            Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
         ))?;
         let mut frequencies=std::collections::HashMap::<String,i64>::new();
         for term in tokenize_acquisition_query(&normalized.get("knowledge").cloned().unwrap_or(Value::Null).to_string()){
@@ -4595,127 +4586,7 @@ async fn structure_knowledge_artifact(
             "storage":"postgresql"
         })));
     }
-    state.agent_writer.execute(
-        "knowledge.persist_structured_artifact",
-        vec![sqlite_writer::WriteStatement::new(
-            "INSERT INTO knowledge_artifacts (id, source_version_id, artifact_type, format, content, content_sha256, created_at_unix) VALUES (?, ?, 'structured_knowledge', 'application/vnd.crai.structured-knowledge+json', ?, ?, ?) ON CONFLICT(source_version_id, artifact_type, content_sha256) DO NOTHING",
-            vec![
-                sqlite_writer::SqliteValue::Text(structured_artifact_id.clone()),
-                sqlite_writer::SqliteValue::Text(source_version_id.clone()),
-                sqlite_writer::SqliteValue::Text(content.clone()),
-                sqlite_writer::SqliteValue::Text(content_hash.clone()),
-                sqlite_writer::SqliteValue::Integer(now),
-            ],
-        )],
-    ).await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Structured knowledge artifact could not be saved", "details": error })),
-    ))?;
-    let persisted_id: String = sqlx::query_scalar(
-        "SELECT id FROM knowledge_artifacts
-         WHERE source_version_id = ? AND artifact_type = 'structured_knowledge' AND content_sha256 = ?",
-    )
-    .bind(&source_version_id)
-    .bind(&content_hash)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Structured knowledge artifact could not be loaded", "details": error.to_string() })),
-    ))?;
-
-    let structured_terms = tokenize_acquisition_query(
-        &normalized
-            .get("knowledge")
-            .cloned()
-            .unwrap_or(Value::Null)
-            .to_string(),
-    );
-    let mut structured_frequencies = std::collections::HashMap::<String, i64>::new();
-    for term in structured_terms {
-        *structured_frequencies.entry(term).or_default() += 1;
-    }
-    let structured_entries: Vec<(String, i64)> = structured_frequencies.into_iter().collect();
-    for batch in structured_entries.chunks(32) {
-        let statements = batch.iter().map(|(term, frequency)| {
-            sqlite_writer::WriteStatement::new(
-                "INSERT OR IGNORE INTO knowledge_artifact_terms (artifact_id, section_index, term, term_frequency) VALUES (?, ?, ?, ?)",
-                vec![
-                    sqlite_writer::SqliteValue::Text(persisted_id.clone()),
-                    sqlite_writer::SqliteValue::Integer(0),
-                    sqlite_writer::SqliteValue::Text(term.clone()),
-                    sqlite_writer::SqliteValue::Integer(*frequency),
-                ],
-            )
-        }).collect();
-        state.agent_writer.execute("knowledge.index_structured_artifact_terms", statements)
-            .await.map_err(|error| (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "Structured knowledge index could not be updated", "details": error })),
-            ))?;
-    }
-
-    let mut saved_claims = 0usize;
-    if let Some(claims) = normalized
-        .pointer("/knowledge/claims")
-        .and_then(Value::as_array)
-    {
-        for claim in claims {
-            let claim_text = claim
-                .get("claim")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            let section_index = claim
-                .get("section_index")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let evidence = json!({
-                "source_artifact_id": artifact_id,
-                "source_version_id": source_version_id,
-                "section_index": section_index,
-                "evidence_quote": claim.get("evidence_quote").cloned().unwrap_or(Value::Null)
-            });
-            if claim_text.is_empty() {
-                continue;
-            }
-            let quote = claim
-                .get("evidence_quote")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let claim_key = format!("{persisted_id}:{section_index}:{claim_text}:{quote}");
-            let generated_claim_id = hex::encode(sha2::Sha256::digest(claim_key.as_bytes()));
-            state.agent_writer.execute(
-                "knowledge.persist_extracted_claim",
-                vec![sqlite_writer::WriteStatement::new(
-                    "INSERT OR IGNORE INTO knowledge_claims (id, artifact_id, claim_text, evidence_reference, validation_status, validation_notes, created_at_unix) VALUES (?, ?, ?, ?, 'unverified', 'LLM extracted; exact quote matched source section. Human/independent validation remains required.', ?)",
-                    vec![
-                        sqlite_writer::SqliteValue::Text(generated_claim_id),
-                        sqlite_writer::SqliteValue::Text(artifact_id.clone()),
-                        sqlite_writer::SqliteValue::Text(claim_text.to_owned()),
-                        sqlite_writer::SqliteValue::Text(evidence.to_string()),
-                        sqlite_writer::SqliteValue::Integer(now),
-                    ],
-                )],
-            ).await.map_err(|error| (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "Extracted claims could not be persisted", "details": error })),
-            ))?;
-            saved_claims += 1;
-        }
-    }
-    Ok(Json(json!({
-        "artifact_id": persisted_id,
-        "source_extracted_artifact_id": artifact_id,
-        "source_version_id": source_version_id,
-        "format": "crai-structured-knowledge-v1",
-        "verified_evidence_items": verified_evidence_items,
-        "rejected_evidence_items": rejected_evidence_items,
-        "saved_unverified_claims": saved_claims,
-        "status": "structured_with_evidence_checks"
-    })))
 }
-
 async fn extract_knowledge_source_version(
     State(state):State<Arc<AppState>>,
     axum::extract::Path(version_id):axum::extract::Path<String>,
