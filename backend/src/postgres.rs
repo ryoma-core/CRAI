@@ -1383,14 +1383,29 @@ pub async fn pg_request_agent_run_cancel(
         "UPDATE agent.agent_runs SET cancel_requested_at_unix=$3,updated_at_unix=$3 WHERE id=$1 AND project_id=$2 AND status='running' AND cancel_requested_at_unix IS NULL"
     ).bind(run_id).bind(project_id).bind(now_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     if updated.rows_affected()!=1{return Err("AGENT_RUN_CANCEL_RACE".into());}
-    sqlx::query(
-        "UPDATE agent.agent_task_dispatches SET status='cancelled',updated_at_unix=$3,lease_expires_at_unix=$3 WHERE agent_run_id=$1 AND project_id=$2 AND status IN ('claimed','running')"
-    ).bind(run_id).bind(project_id).bind(now_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    // Keep the active dispatch lease intact until the worker finalizes. Marking
+    // it cancelled here would invalidate the fencing token and prevent the
+    // cancellation finalizer from committing its terminal state.
     let payload=serde_json::json!({"run_id":run_id,"project_id":project_id,"requested_at_unix":now_unix});
     sqlx::query(
         "INSERT INTO runtime.domain_outbox(event_id,domain,aggregate_type,aggregate_id,event_type,idempotency_key,source_revision,payload,occurred_at,available_at) VALUES($1,'agent','agent_run',$2,'agent.run.cancel_requested',$3,$4,$5,to_timestamp($4),to_timestamp($4)) ON CONFLICT(idempotency_key) DO NOTHING"
     ).bind(uuid::Uuid::new_v4().to_string()).bind(run_id).bind(format!("agent.run.cancel_requested:{run_id}:{now_unix}")).bind(now_unix).bind(payload)
     .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    crate::postgres_integrity::append_project_audit(
+        &mut *tx,project_id,"agent_run.cancel_requested",Some(run_id),"local_user",
+        serde_json::json!({"run_id":run_id,"requested_at_unix":now_unix}),now_unix
+    ).await?;
+    crate::postgres_integrity::append_cross_system_event(
+        &mut *tx,project_id,
+        crate::cross_system_ledger::EventIngestRequest {
+            source:"agent".into(),event_type:"agent.run.cancel_requested".into(),
+            external_event_id:format!("agent-run:{run_id}:cancel-requested:{now_unix}"),
+            correlation_id:Some(run_id.to_owned()),actor:Some("local_user".into()),
+            occurred_at_unix:Some(now_unix),
+            payload:serde_json::json!({"run_id":run_id,"project_id":project_id,"requested_at_unix":now_unix}),
+            evidence_refs:vec![format!("agent-run:{run_id}")],
+        },now_unix
+    ).await?;
     tx.commit().await.map_err(|e|e.to_string())?;
     Ok((true,status,Some(now_unix)))
 }
