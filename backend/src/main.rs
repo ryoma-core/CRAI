@@ -4019,6 +4019,10 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
                         let source_id = payload.get("source_id").and_then(Value::as_str).unwrap_or_default();
                         let version_id = payload.get("source_version_id").and_then(Value::as_str).unwrap_or_default();
+                        let lease_lost = Arc::new(AtomicBool::new(false));
+                        let lease_lost_signal = lease_lost.clone();
+                        let lease_lost = Arc::new(AtomicBool::new(false));
+                        let lease_lost_signal = lease_lost.clone();
                         let lease_pool=pool.clone();
                         let lease_event_id=event_id.clone();
                         let lease_worker=worker.clone();
@@ -4029,7 +4033,7 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                                     &lease_pool,&lease_event_id,&lease_worker,generation,120
                                 ).await {
                                     Ok(true)=>{},
-                                    Ok(false)=>break,
+                                    Ok(false)=>{lease_lost_signal.store(true, Ordering::Release);break;},
                                     Err(error)=>eprintln!("Knowledge Outbox lease renewal failed for {lease_event_id}: {error}"),
                                 }
                             }
@@ -4044,6 +4048,10 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                             state.workspace_manager.project_knowledge_source(source_id, version_id, &payload).await
                         };
                         lease_heartbeat.abort();
+                        if lease_lost.load(Ordering::Acquire) {
+                            eprintln!("Knowledge Outbox lease lost during projection; result will be replayed under a new lease: {event_id}");
+                            continue;
+                        }
                         match result {
                             Ok(document_id) => {
                                 let digest = serde_json::to_vec(&json!({
@@ -4118,7 +4126,7 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                                     &lease_pool,&lease_event_id,&lease_worker,generation,120
                                 ).await {
                                     Ok(true)=>{},
-                                    Ok(false)=>break,
+                                    Ok(false)=>{lease_lost_signal.store(true, Ordering::Release);break;},
                                     Err(error)=>eprintln!("Agent Outbox lease renewal failed for {lease_event_id}: {error}"),
                                 }
                             }
@@ -4216,6 +4224,10 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                             }
                         };
                         lease_heartbeat.abort();
+                        if lease_lost.load(Ordering::Acquire) {
+                            eprintln!("Agent Outbox lease lost during projection; result will be replayed under a new lease: {event_id}");
+                            continue;
+                        }
                         match result {
                             Ok(document_id) => {
                                 let digest = serde_json::to_vec(&json!({
@@ -4287,6 +4299,8 @@ fn spawn_asset_outbox_consumer(state: Arc<AppState>) {
                         let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default().to_owned();
                         let schema_version = event.get("schema_version").and_then(Value::as_i64).unwrap_or(0);
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+                        let lease_lost = Arc::new(AtomicBool::new(false));
+                        let lease_lost_signal = lease_lost.clone();
                         let lease_pool = pool.clone();
                         let lease_event_id = event_id.clone();
                         let lease_worker = worker.clone();
@@ -4297,7 +4311,7 @@ fn spawn_asset_outbox_consumer(state: Arc<AppState>) {
                                     &lease_pool, &lease_event_id, &lease_worker, generation, 120
                                 ).await {
                                     Ok(true) => {},
-                                    Ok(false) => break,
+                                    Ok(false) => { lease_lost_signal.store(true, Ordering::Release); break; },
                                     Err(error) => eprintln!("Asset Outbox lease renewal failed for {lease_event_id}: {error}"),
                                 }
                             }
@@ -4311,6 +4325,10 @@ fn spawn_asset_outbox_consumer(state: Arc<AppState>) {
                             state.workspace_manager.project_asset_job_event(&event_id, &event_type, &payload).await
                         };
                         heartbeat.abort();
+                        if lease_lost.load(Ordering::Acquire) {
+                            eprintln!("Asset Outbox lease lost during projection; result will be replayed under a new lease: {event_id}");
+                            continue;
+                        }
                         match result {
                             Ok(document_id) => {
                                 let digest = serde_json::to_vec(&json!({
