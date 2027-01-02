@@ -1517,8 +1517,8 @@ impl RuntimeManager {
                 "last_runtime_lease_duration_ms": self.last_lease_duration_ms.load(Ordering::Acquire),
                 "last_queue_wait_ms": self.last_queue_wait_ms.load(Ordering::Acquire),
                 "queue_timeout_seconds": self.request_queue_timeout.as_secs(),
-                "policy": if self.postgres_admission_store.is_some() { "local_semaphore_plus_shared_postgres_priority_aging_lease" } else { "local_semaphore_plus_shared_sqlite_priority_aging_lease" },
-                "scope": if self.postgres_admission_store.is_some() { "shared_postgres_across_backend_processes" } else if self.admission_store.is_some() { "shared_sqlite_across_backend_processes" } else { "process_local_only" }
+                "policy": if self.postgres_admission_store.is_some() { "local_semaphore_plus_shared_postgres_priority_aging_lease" } else { "unavailable_postgresql_admission_required" },
+                "scope": if self.postgres_admission_store.is_some() { "shared_postgres_across_backend_processes" } else { "unavailable" }
             }
         })
     }
@@ -1627,7 +1627,7 @@ impl RuntimeManager {
                 self.active_admissions.load(Ordering::Acquire),
                 self.queued_requests.load(Ordering::Acquire).saturating_sub(1),
                 self.effective_in_flight_limit(),
-                self.admission_store.is_some()
+                self.postgres_admission_store.is_some()
             );
         }
         drop(queue_waiter);
