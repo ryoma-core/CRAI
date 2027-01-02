@@ -1647,7 +1647,7 @@ pub async fn create_job(
     Json(p): Json<CreateJob>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _target_project_id = require_asset_project_write_postgres(&state, &id).await?;
+    let target_project_id = require_asset_project_write_postgres(&state, &id).await?;
     if p.title.trim().is_empty() || p.brief.trim().is_empty() || p.brief.len() > 16000 {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -2594,6 +2594,36 @@ pub async fn create_job(
         "priority": command.priority,
         "approval_required": true
     });
+    if let Some(target_id) = target_project_id.as_deref() {
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,
+            target_id,
+            "asset.job.created",
+            Some(&command.id),
+            "asset-workspace",
+            payload.clone(),
+            command.timestamp_unix,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::postgres_integrity::append_cross_system_event(
+            &mut *tx,
+            target_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source: "asset".into(),
+                event_type: "asset.job.created".into(),
+                external_event_id: event_id.clone(),
+                correlation_id: Some(command.id.clone()),
+                actor: Some("asset-workspace".into()),
+                occurred_at_unix: Some(command.timestamp_unix),
+                payload: payload.clone(),
+                evidence_refs: vec![format!("asset-job:{}", command.id)],
+            },
+            command.timestamp_unix,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
     crate::postgres::pg_enqueue_domain_outbox(
         &mut tx,
         &event_id,
