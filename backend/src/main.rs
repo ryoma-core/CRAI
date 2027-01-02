@@ -1373,7 +1373,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     workspace_manager.spawn_maintenance_worker();
 
     engineering_intelligence::initialize(&databases.agent).await?;
-    native_runtime_telemetry::initialize(&databases.agent).await?;
+    if postgres_pool.is_none() {
+        native_runtime_telemetry::initialize(&databases.agent).await?;
+    } else {
+        println!("CRAI Native Runtime Telemetry storage: PostgreSQL; SQLite telemetry schema initialization skipped.");
+    }
     asset_research::initialize(&databases.agent).await?;
     knowledge_graph::initialize(&databases.agent).await?;
     cognitive_memory::initialize(&databases.agent).await?;
