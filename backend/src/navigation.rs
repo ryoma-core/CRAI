@@ -1711,17 +1711,28 @@ pub async fn search(
             .await?;
     }
     if let Some(query_execution_id) = request.query_execution_id.as_deref() {
-        let row =
-            sqlx::query("SELECT project_id,parent_execution_id FROM query_executions WHERE id=?")
-                .bind(query_execution_id)
-                .fetch_optional(&state.user_db)
-                .await
-                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
-                .ok_or_else(|| {
-                    error(StatusCode::BAD_REQUEST, "query_execution_id does not exist")
-                })?;
-        let execution_project: Option<String> = row.try_get("project_id").unwrap_or(None);
-        let execution_parent: Option<String> = row.try_get("parent_execution_id").unwrap_or(None);
+        let postgres_evidence_enabled=std::env::var("CRAI_POSTGRES_EVIDENCE_WRITES")
+            .is_ok_and(|value|matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+        let (execution_project,execution_parent):(Option<String>,Option<String>)=if postgres_evidence_enabled {
+            let pool=&state.postgres.as_ref().ok_or_else(||error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Evidence storage is enabled but unavailable"
+            ))?.evidence;
+            let row=sqlx::query(
+                "SELECT project_id,parent_execution_id FROM evidence.query_executions WHERE id=$1"
+            ).bind(query_execution_id).fetch_optional(pool).await
+                .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+                .ok_or_else(||error(StatusCode::BAD_REQUEST,"query_execution_id does not exist"))?;
+            (row.try_get("project_id").map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?,
+             row.try_get("parent_execution_id").map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?)
+        }else{
+            let row=sqlx::query(
+                "SELECT project_id,parent_execution_id FROM query_executions WHERE id=?"
+            ).bind(query_execution_id).fetch_optional(&state.user_db).await
+                .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+                .ok_or_else(||error(StatusCode::BAD_REQUEST,"query_execution_id does not exist"))?;
+            (row.try_get("project_id").unwrap_or(None),row.try_get("parent_execution_id").unwrap_or(None))
+        };
         if !execution_scope_matches(
             execution_project.as_deref(),
             execution_parent.as_deref(),
