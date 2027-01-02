@@ -866,6 +866,18 @@ pub async fn create_grant(
                     "code_execution_acknowledged":p.code_execution_acknowledged.unwrap_or(false)}),
                 evidence_refs:vec![format!("permission-grant:{id}")],
             },created).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &Uuid::new_v4().to_string(),
+            "agent",
+            "project_permission_grant",
+            &id,
+            "agent.project_permission.granted",
+            &json!({"grant_id":id,"project_id":project_id,"capability":p.capability,
+                "resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false)}),
+            &format!("permission-grant:{id}:granted"),
+            created,
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     } else {
         return Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL agent domain is required for permission grant creation"));
@@ -902,6 +914,17 @@ pub async fn revoke_grant(
                 payload:json!({"grant_id":grant_id,"revoked_at_unix":command.revoked_at_unix}),
                 evidence_refs:vec![format!("permission-grant:{grant_id}")],
             },command.revoked_at_unix).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &Uuid::new_v4().to_string(),
+            "agent",
+            "project_permission_grant",
+            &grant_id,
+            "agent.project_permission.revoked",
+            &json!({"grant_id":grant_id,"project_id":project_id,"revoked_at_unix":command.revoked_at_unix}),
+            &format!("permission-grant:{grant_id}:revoked"),
+            command.revoked_at_unix,
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     } else {
         return Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL agent domain is required for permission grant revocation"));
@@ -1155,6 +1178,19 @@ pub fn require_permission(
                         evidence_refs:vec![format!("permission-grant:{grant_id}")],
                     },consumed_at).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
             }
+                crate::postgres::pg_enqueue_domain_outbox(
+                    &mut tx,
+                    &Uuid::new_v4().to_string(),
+                    "agent",
+                    "project_permission_grant",
+                    &grant_id,
+                    "agent.project_permission.consumed",
+                    &json!({"grant_id":grant_id,"project_id":command.project_id,
+                        "capability":command.capability,"resource":command.resource,
+                        "consumed_at_unix":consumed_at}),
+                    &format!("permission-grant:{grant_id}:consumed"),
+                    consumed_at,
+                ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
             tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
             return Ok(());
         }
