@@ -3114,6 +3114,7 @@ pub async fn search_workspace(
                 .collect::<Vec<_>>();
             working_memory_stored = crate::memory_lifecycle::store_retrieval_items_queued(
                 &state.user_writer,
+                state.postgres.as_ref().map(|pools| &pools.user),
                 query_execution_id.to_string(),
                 evidence,
             )
