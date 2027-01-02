@@ -344,7 +344,7 @@ pub async fn store_retrieval_items_postgres(
         let bytes=i64::try_from(item.content.len()).map_err(|_|"Working Memory retrieval content exceeds PostgreSQL integer range".to_owned())?;
         let old:Option<i64>=sqlx::query_scalar("SELECT content_bytes FROM user_domain.working_memory_retrieval_items WHERE run_id=$1 AND source_kind=$2 AND source_id=$3")
             .bind(run_id).bind(&item.source_kind).bind(&item.source_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
-        let delta=bytes.saturating_sub(old.unwrap_or(0));
+        let delta=bytes.saturating_sub(old.unwrap_or(0)).saturating_sub(old.unwrap_or(0).saturating_sub(bytes));
         if run_bytes.saturating_add(delta)>budget.per_run_bytes{
             return Err(format!("Working Memory per-run budget exceeded (limit={} bytes)",budget.per_run_bytes));
         }
