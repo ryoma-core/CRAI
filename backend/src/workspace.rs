@@ -2299,54 +2299,57 @@ pub async fn delete_project(
     let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
     // Serialize project deletion and blob reclamation with Snapshot creation.
     let _storage_guard = state.snapshot_storage_lock.lock().await;
-    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if exists == 0 {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
-    }
-
-    // Delete the Agent DB project through its Writer first. The User DB
-    // conversation cleanup is a separate idempotent Writer operation because
-    // the two SQLite files cannot participate in one atomic transaction.
     let mut cleanup_warnings = Vec::new();
-    let task = crate::workspace::workspace_writer_task("workspace.project.delete");
-    let ticket = state
-        .agent_writer
-        .submit_delete_project_task(
-            &task,
-            DeleteProjectCommand {
-                project_id: id.clone(),
-            },
-        )
-        .await
-        .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    if let Err(delete_error) = ticket.wait().await {
-        match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-            .bind(&id)
-            .fetch_one(&state.agent_db)
-            .await
-        {
-            Ok(0) => cleanup_warnings.push(format!(
-                "Agent DB delete task returned an error, but project deletion was verified: {delete_error}"
-            )),
-            Ok(_) if delete_error.starts_with("ACTIVE_PATCH_LOCKS:") => {
-                let count = delete_error.trim_start_matches("ACTIVE_PATCH_LOCKS:").parse::<i64>().unwrap_or(1);
-                return Err(api_error(
-                    StatusCode::CONFLICT,
-                    format!("Project has {count} active patch operation(s). Wait for them to finish before deleting the project."),
-                ));
+    if let Some(pools) = state.postgres.as_ref() {
+        let mut tx = pools.agent.begin().await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("crai:project-lifecycle:{id}"))
+            .execute(&mut *tx).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let deleted = sqlx::query("DELETE FROM agent.projects WHERE id=$1")
+            .bind(&id).execute(&mut *tx).await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if deleted.rows_affected() == 0 {
+            return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+        }
+        tx.commit().await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        cleanup_warnings.push(
+            "Snapshot blob reclamation is deferred: PostgreSQL orphan-blob collection is not yet implemented".to_owned()
+        );
+    } else {
+        let exists = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM projects WHERE id = ?"
+        ).bind(&id).fetch_one(&state.agent_db).await
+         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if exists == 0 {
+            return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+        }
+        let task = crate::workspace::workspace_writer_task("workspace.project.delete");
+        let ticket = state.agent_writer.submit_delete_project_task(
+            &task, DeleteProjectCommand { project_id: id.clone() }
+        ).await.map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
+        if let Err(delete_error) = ticket.wait().await {
+            match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+                .bind(&id).fetch_one(&state.agent_db).await {
+                Ok(0) => cleanup_warnings.push(format!(
+                    "Agent DB delete task returned an error, but project deletion was verified: {delete_error}"
+                )),
+                Ok(_) if delete_error.starts_with("ACTIVE_PATCH_LOCKS:") => {
+                    let count = delete_error.trim_start_matches("ACTIVE_PATCH_LOCKS:")
+                        .parse::<i64>().unwrap_or(1);
+                    return Err(api_error(StatusCode::CONFLICT, format!(
+                        "Project has {count} active patch operation(s). Wait for them to finish before deleting the project."
+                    )));
+                }
+                Ok(_) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!(
+                    "Agent DB project deletion did not commit; User DB conversations were left unchanged: {delete_error}"
+                ))),
+                Err(verify_error) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!(
+                    "Agent DB deletion outcome could not be verified; User DB conversations were left unchanged: {delete_error}; verification: {verify_error}"
+                ))),
             }
-            Ok(_) => return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Agent DB project deletion did not commit; User DB conversations were left unchanged: {delete_error}"),
-            )),
-            Err(verify_error) => return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Agent DB deletion outcome could not be verified; User DB conversations were left unchanged: {delete_error}; verification: {verify_error}"),
-            )),
         }
     }
 
