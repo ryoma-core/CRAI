@@ -7721,41 +7721,33 @@ async fn runtime_status(
 }
 
 async fn retrieve_acquisition_context(
-    agent_db: sqlx::SqlitePool,
-    query: String,
-    include_graph_evidence: bool,
-    include_temporal_evidence: bool,
-) -> (String, Vec<Value>) {
-    let terms = tokenize_acquisition_query(&query);
-    if terms.is_empty() {
-        return (String::new(), Vec::new());
-    }
-    let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT t.artifact_id, SUM(t.term_frequency) AS lexical_score,
+    pool:&sqlx::PgPool,
+    query:String,
+    include_graph_evidence:bool,
+    include_temporal_evidence:bool,
+)->(String,Vec<Value>){
+    let terms=tokenize_acquisition_query(&query);
+    if terms.is_empty(){return (String::new(),Vec::new());}
+    let search_terms=terms.iter().take(64).cloned().collect::<Vec<_>>();
+    let rows=match sqlx::query(
+        "SELECT t.artifact_id,SUM(t.term_frequency) AS lexical_score,
                 COUNT(DISTINCT t.term) AS matched_terms,
-                group_concat(DISTINCT t.section_index) AS matching_sections,
-                a.content AS artifact_content,
-                a.source_version_id, v.source_id, v.content_sha256,
-                s.canonical_url, s.title, s.publisher
-         FROM knowledge_artifact_terms t
-         JOIN knowledge_artifacts a ON a.id = t.artifact_id
-         JOIN knowledge_source_versions v ON v.id = a.source_version_id
-         JOIN knowledge_sources s ON s.id = v.source_id
-         WHERE t.term IN (",
-    );
-    {
-        let mut separated = builder.separated(", ");
-        for term in terms.iter().take(64) {
-            separated.push_bind(term.clone());
-        }
-    }
-    builder
-        .push(") GROUP BY t.artifact_id ORDER BY matched_terms DESC, lexical_score DESC LIMIT 5");
-    let rows = match builder.build().fetch_all(&agent_db).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            eprintln!("Acquisition retrieval skipped: {error}");
-            return (String::new(), Vec::new());
+                string_agg(DISTINCT t.section_index::text,',') AS matching_sections,
+                a.content AS artifact_content,a.source_version_id,
+                v.source_id,v.content_sha256,s.canonical_url,s.title,s.publisher
+         FROM knowledge.artifact_terms t
+         JOIN knowledge.artifacts a ON a.id=t.artifact_id
+         JOIN knowledge.source_versions v ON v.id=a.source_version_id
+         JOIN knowledge.sources s ON s.id=v.source_id
+         WHERE t.term=ANY($1::text[])
+         GROUP BY t.artifact_id,a.content,a.source_version_id,v.source_id,
+                  v.content_sha256,s.canonical_url,s.title,s.publisher
+         ORDER BY matched_terms DESC,lexical_score DESC LIMIT 5"
+    ).bind(&search_terms).fetch_all(pool).await {
+        Ok(rows)=>rows,
+        Err(error)=>{
+            eprintln!("PostgreSQL acquisition retrieval skipped: {error}");
+            return (String::new(),Vec::new());
         }
     };
     let mut context = String::from(
@@ -7848,7 +7840,7 @@ async fn retrieve_acquisition_context(
         && total_chars < 4200
     {
         let graph_paths = match crate::knowledge_graph::retrieve_graph_paths(
-            &agent_db,
+            pool,
             &terms,
             include_temporal_evidence,
             2,
@@ -12855,13 +12847,15 @@ async fn chat(
         let temporal_route_selected = retrieval_route_plan
             .recommended_channels
             .contains(&"temporal");
-        let (acquisition_context, citations) = retrieve_acquisition_context(
-            agent_db.clone(),
-            query.to_owned(),
-            graph_route_selected,
-            temporal_route_selected,
-        )
-        .await;
+        let (acquisition_context,citations)=match state.postgres.as_ref() {
+            Some(postgres)=>retrieve_acquisition_context(
+                &postgres.agent,query.to_owned(),graph_route_selected,temporal_route_selected
+            ).await,
+            None=>{
+                eprintln!("PostgreSQL Knowledge acquisition repository unavailable; SQLite retrieval fallback is disabled");
+                (String::new(),Vec::new())
+            }
+        };
         acquisition_citations = citations;
         if !acquisition_context.is_empty() {
             if let Some(system_message) = payload
