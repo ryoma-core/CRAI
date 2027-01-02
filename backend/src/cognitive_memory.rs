@@ -415,20 +415,27 @@ pub async fn consolidate_memories_postgres(
             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
         processed_ids.push(id);*counts.entry(tier.to_string()).or_default()+=1;
     }
-    for category_node_id in sqlx::query_scalar::<_,String>("SELECT id FROM agent.cognitive_memory_nodes WHERE node_kind='tier_root' AND parent_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes memory JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL(SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE memory.parent_id=agent.cognitive_memory_nodes.id AND memory.node_kind='experience' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived'))").fetch_all(&mut *tx).await.map_err(|e|e.to_string())?{
-        sqlx::query("DELETE FROM agent.cognitive_memory_nodes WHERE id=$1").bind(category_node_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    }
+    let pruned_memories=sqlx::query("DELETE FROM agent.cognitive_memory_nodes memory WHERE memory.node_kind='experience' AND (memory.source_experience_id IS NULL OR NOT EXISTS(SELECT 1 FROM agent.cognitive_experiences experience LEFT JOIN LATERAL(SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE experience.id=memory.source_experience_id AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived')))")
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?.rows_affected() as i64;
+    let category_ids=sqlx::query_scalar::<_,String>("SELECT category.id FROM agent.cognitive_memory_nodes category WHERE category.node_kind='tier_root' AND category.parent_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes memory WHERE memory.parent_id=category.id AND memory.node_kind='experience')")
+        .fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+    let pruned_categories=category_ids.len() as i64;
+    for category_id in category_ids{sqlx::query("DELETE FROM agent.cognitive_memory_nodes WHERE id=$1").bind(category_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;}
     let tiers_removed=sqlx::query("DELETE FROM agent.cognitive_memory_nodes root WHERE root.node_kind='tier_root' AND root.parent_id IS NULL AND NOT EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes category WHERE category.parent_id=root.id)")
         .execute(&mut *tx).await.map_err(|e|e.to_string())?.rows_affected();
-    let mut pruned_memories=0i64;
-    if !processed_ids.is_empty(){
-        let deleted=sqlx::query("DELETE FROM agent.cognitive_memory_nodes memory WHERE memory.node_kind='experience' AND memory.source_experience_id=ANY($1::text[]) AND NOT EXISTS(SELECT 1 FROM agent.cognitive_experiences experience LEFT JOIN LATERAL(SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE experience.id=memory.source_experience_id AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived'))")
-            .bind(&processed_ids).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        pruned_memories=deleted.rows_affected() as i64;
+    let category_stats=sqlx::query("SELECT category.id,COUNT(memory.id)::bigint AS member_count,COALESCE(AVG(memory.confidence),0.5) AS mean_confidence,category.category,category.tier FROM agent.cognitive_memory_nodes category LEFT JOIN agent.cognitive_memory_nodes memory ON memory.parent_id=category.id AND memory.node_kind='experience' WHERE category.node_kind='tier_root' AND category.parent_id IS NOT NULL GROUP BY category.id,category.category,category.tier")
+        .fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+    for row in category_stats{
+        let category_id:String=row.get("id");let member_count:i64=row.get("member_count");let mean_confidence:f64=row.get("mean_confidence");
+        let category:String=row.get("category");let tier:String=row.get("tier");
+        let summary=json!({"kind":"category_cluster","category":category,"tier":tier,"member_count":member_count,"mean_confidence":mean_confidence,"consolidation":"deterministic_category_partition","semantic_embedding_merge":false});
+        sqlx::query("UPDATE agent.cognitive_memory_nodes SET confidence=$1,content_json=$2,updated_at_unix=$3 WHERE id=$4 AND node_kind='tier_root'")
+            .bind(mean_confidence.clamp(0.0,1.0)).bind(summary).bind(now).bind(category_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     }
+    let pruned_tiers=tiers_removed as i64;
     tx.commit().await.map_err(|e|e.to_string())?;
     Ok(json!({"consolidated":counts.values().sum::<usize>(),"similarity_pairs_created":0,
-        "pruned_projection":{"memories":pruned_memories,"categories":0,"tiers":tiers_removed},
+        "pruned_projection":{"memories":pruned_memories,"categories":pruned_categories,"tiers":pruned_tiers},
         "similarity_policy":"Similarity edge generation remains a separate PostgreSQL projection worker; no semantic embedding merge is performed.",
         "tiers":counts,"limit":limit,"has_more":has_more,"next_cursor":if has_more{next_cursor}else{None},
         "cursor_order":"created_at DESC,id DESC","storage":"postgresql",
