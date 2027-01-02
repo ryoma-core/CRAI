@@ -2270,14 +2270,23 @@ pub async fn search(
 
     let mut working_memory_stored = 0usize;
     if let Some(query_execution_id) = request.query_execution_id.as_deref() {
-        let active: i64 = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM working_memory_entries WHERE run_id=?)",
-        )
-        .bind(query_execution_id)
-        .fetch_one(&state.user_db)
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        if active != 0 {
+        let postgres_user_writes = std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        });
+        let active: bool = if postgres_user_writes {
+            let pool = &state.postgres.as_ref().ok_or_else(||error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Working Memory storage is enabled but unavailable",
+            ))?.user;
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_domain.working_memory_entries WHERE run_id=$1)")
+                .bind(query_execution_id).fetch_one(pool).await
+                .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        } else {
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM working_memory_entries WHERE run_id=?)")
+                .bind(query_execution_id).fetch_one(&state.user_db).await
+                .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        };
+        if active {
             let evidence = hits
                 .iter()
                 .map(|hit| {
