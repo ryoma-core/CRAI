@@ -1732,6 +1732,15 @@ impl WorkspaceManager {
 
     /// Resolve an existing execution's workspace identity for trusted backend
     /// child-execution binding. This never accepts a client-supplied workspace ID.
+    /// Resolve a workspace binding without converting an absent binding into an error.
+    /// Used by recovery to distinguish an already-deleted ES workspace from a deferred cleanup.
+    pub async fn workspace_id_for_execution(
+        &self,
+        execution_id: &str,
+    ) -> Result<Option<String>, String> {
+        self.find_workspace_id(execution_id).await
+    }
+
     pub async fn require_workspace_id_for_execution(
         &self,
         execution_id: &str,

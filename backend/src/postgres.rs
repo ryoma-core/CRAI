@@ -13531,3 +13531,24 @@ pub async fn pg_set_agent_workspace_lifecycle(
     Ok(result.rows_affected())
 }
 
+
+/// Return root workspace identities whose durable cleanup state needs retry.
+pub async fn pg_list_agent_workspace_cleanup_roots(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<Vec<String>, String> {
+    let limit = limit.clamp(1, 500);
+    sqlx::query_scalar(
+        r#"SELECT root_execution_id
+           FROM agent.execution_workspace_bindings
+           WHERE lifecycle_state IN ('closing','cleanup_pending')
+           GROUP BY root_execution_id
+           ORDER BY MIN(updated_at), root_execution_id
+           LIMIT $1"#,
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("List pending Agent workspace cleanup roots: {error}"))
+}
+

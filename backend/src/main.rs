@@ -2357,6 +2357,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     spawn_knowledge_outbox_consumer(state.clone());
     spawn_asset_outbox_consumer(state.clone());
     spawn_evidence_outbox_consumer(state.clone());
+    spawn_agent_workspace_recovery_worker(state.clone());
     let user_postgres_pool = state
         .postgres
         .as_ref()
@@ -9279,6 +9280,84 @@ mod parent_execution_id_input_tests {
         assert_eq!(payload["messages"][0]["content"], "hello");
         assert_eq!(payload["stream"], true);
     }
+}
+
+fn spawn_agent_workspace_recovery_worker(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        loop {
+            interval.tick().await;
+            let Some(pools) = state.postgres.as_ref() else {
+                continue;
+            };
+            let roots = match crate::postgres::pg_list_agent_workspace_cleanup_roots(
+                &pools.agent,
+                100,
+            )
+            .await
+            {
+                Ok(roots) => roots,
+                Err(error) => {
+                    eprintln!("Agent Workspace recovery scan failed: {error}");
+                    continue;
+                }
+            };
+            for root_execution_id in roots {
+                match state
+                    .workspace_manager
+                    .workspace_id_for_execution(&root_execution_id)
+                    .await
+                {
+                    Ok(None) => {
+                        if let Err(error) = crate::postgres::pg_set_agent_workspace_lifecycle(
+                            &pools.agent,
+                            &root_execution_id,
+                            "cleaned",
+                        )
+                        .await
+                        {
+                            eprintln!("Agent Workspace recovered-clean state update failed for {root_execution_id}: {error}");
+                        }
+                    }
+                    Ok(Some(_workspace_id)) => {
+                        match state
+                            .workspace_manager
+                            .cleanup_execution_after_delivery(&root_execution_id)
+                            .await
+                        {
+                            Ok(deleted) if deleted > 0 => {
+                                if let Err(error) = crate::postgres::pg_set_agent_workspace_lifecycle(
+                                    &pools.agent,
+                                    &root_execution_id,
+                                    "cleaned",
+                                )
+                                .await
+                                {
+                                    eprintln!("Agent Workspace cleanup completion update failed for {root_execution_id}: {error}");
+                                }
+                            }
+                            Ok(_) => {
+                                // Active admissions/tasks still own the workspace.
+                                // Leave cleanup_pending so a later sweep retries.
+                            }
+                            Err(error) => {
+                                let _ = crate::postgres::pg_set_agent_workspace_lifecycle(
+                                    &pools.agent,
+                                    &root_execution_id,
+                                    "cleanup_pending",
+                                )
+                                .await;
+                                eprintln!("Agent Workspace cleanup retry failed for {root_execution_id}: {error}");
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("Agent Workspace recovery lookup failed for {root_execution_id}: {error}");
+                    }
+                }
+            }
+        }
+    });
 }
 
 async fn acknowledge_cognitive_workspace_delivery(
