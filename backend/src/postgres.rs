@@ -5212,25 +5212,86 @@ pub async fn pg_approve_domain_cutover(
     reason: &str,
     rollback_seconds: i64,
 ) -> Result<bool, String> {
-    if actor.trim().is_empty()
-        || reason.trim().is_empty()
-        || rollback_seconds < 3600
-        || rollback_seconds > 2_592_000
-    {
-        return Err(
-            "Cutover approval requires actor, reason and a 1-hour to 30-day rollback window".into(),
-        );
+    if actor.trim().is_empty() || reason.trim().is_empty()
+        || rollback_seconds < 3600 || rollback_seconds > 2_592_000 {
+        return Err("Cutover approval requires actor, reason and a 1-hour to 30-day rollback window".into());
+    }
+    if !matches!(domain,"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry") {
+        return Err(format!("Unsupported cutover domain: {domain}"));
     }
     pg_assert_domain_outbox_quiescent(pool, domain).await?;
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let r=sqlx::query("UPDATE runtime.domain_migration_state SET status='cutover',cutover_approved_at=now(),rollback_window_until=now()+($2::bigint*interval '1 second'),updated_at=now() WHERE domain=$1 AND status='frozen' AND writes_frozen_at IS NOT NULL AND source_digest=target_digest")
-  .bind(domain).bind(rollback_seconds).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    if r.rows_affected() == 1 {
-        sqlx::query("INSERT INTO runtime.domain_cutover_audit(domain,action,actor,reason,source_digest,target_digest) SELECT domain,'cutover',$2,$3,source_digest,target_digest FROM runtime.domain_migration_state WHERE domain=$1")
-   .bind(domain).bind(actor).bind(reason).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let mut tx = pool.begin().await.map_err(|e|e.to_string())?;
+    use sqlx::Row;
+    let state = sqlx::query(
+        "SELECT status,source_revision,source_digest,target_digest
+         FROM runtime.domain_migration_state WHERE domain=$1 FOR UPDATE"
+    ).bind(domain).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let Some(state) = state else {
+        return Err(format!("CUTOVER_DOMAIN_STATE_MISSING: {domain}"));
+    };
+    let status: String = state.try_get("status").map_err(|e|e.to_string())?;
+    let source_revision: i64 = state.try_get("source_revision").map_err(|e|e.to_string())?;
+    let source_digest: Option<String> = state.try_get("source_digest").map_err(|e|e.to_string())?;
+    let target_digest: Option<String> = state.try_get("target_digest").map_err(|e|e.to_string())?;
+    if status != "frozen" || source_revision <= 0 || source_digest.is_none()
+        || source_digest != target_digest {
+        return Err(format!("CUTOVER_FROZEN_PARITY_STATE_INVALID: domain={domain} status={status} revision={source_revision}"));
     }
-    tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(r.rows_affected() == 1)
+    let requirements = sqlx::query(
+        "SELECT required_tables,minimum_rollback_seconds
+         FROM runtime.domain_cutover_requirements WHERE domain=$1"
+    ).bind(domain).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let Some(requirements) = requirements else {
+        return Err(format!("CUTOVER_REQUIREMENTS_MISSING: domain={domain}"));
+    };
+    let required: serde_json::Value = requirements.try_get("required_tables").map_err(|e|e.to_string())?;
+    let minimum_rollback_seconds: i64 = requirements.try_get("minimum_rollback_seconds").map_err(|e|e.to_string())?;
+    if rollback_seconds < minimum_rollback_seconds {
+        return Err(format!("CUTOVER_ROLLBACK_WINDOW_TOO_SHORT: domain={domain} requested={rollback_seconds} required={minimum_rollback_seconds}"));
+    }
+    let required_names: Vec<String> = required.as_array()
+        .ok_or_else(|| format!("CUTOVER_REQUIREMENTS_INVALID: domain={domain}"))?
+        .iter().map(|value| value.as_str().map(str::to_owned)
+            .ok_or_else(|| format!("CUTOVER_REQUIREMENTS_INVALID: domain={domain}")))
+        .collect::<Result<Vec<_>,_>>()?;
+    let required_set: std::collections::BTreeSet<String> = required_names.iter().cloned().collect();
+    if required_set.is_empty() || required_set.len()!=required_names.len()
+        || required_set.iter().any(|name|name.trim().is_empty()) {
+        return Err(format!("CUTOVER_REQUIREMENTS_EMPTY_DUPLICATE_OR_INVALID: domain={domain}"));
+    }
+    let required_json = serde_json::Value::Array(
+        required_set.iter().cloned().map(serde_json::Value::String).collect()
+    );
+    let counts = sqlx::query(
+        "SELECT COUNT(*)::BIGINT AS total,
+                COUNT(*) FILTER (WHERE source_revision=$2 AND imported_revision=$2
+                    AND source_row_count=target_row_count AND source_digest=target_digest
+                    AND table_name IN (SELECT jsonb_array_elements_text($3::jsonb)))::BIGINT AS matched
+         FROM runtime.domain_table_checksums WHERE domain=$1"
+    ).bind(domain).bind(source_revision).bind(&required_json)
+     .fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    let total: i64 = counts.try_get("total").map_err(|e|e.to_string())?;
+    let matched: i64 = counts.try_get("matched").map_err(|e|e.to_string())?;
+    if total != required_set.len() as i64 || matched != total {
+        return Err(format!("CUTOVER_APPROVAL_PARITY_FAILED: domain={domain} required={} checksum_rows={total} matching_rows={matched}",required_set.len()));
+    }
+    let r=sqlx::query(
+        "UPDATE runtime.domain_migration_state
+         SET status='cutover',cutover_approved_at=now(),
+             rollback_window_until=now()+($2::bigint*interval '1 second'),updated_at=now()
+         WHERE domain=$1 AND status='frozen' AND writes_frozen_at IS NOT NULL
+           AND source_revision=$3 AND source_digest=$4 AND target_digest=$5"
+    ).bind(domain).bind(rollback_seconds).bind(source_revision)
+     .bind(&source_digest).bind(&target_digest).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if r.rows_affected()==1 {
+        sqlx::query(
+            "INSERT INTO runtime.domain_cutover_audit(domain,action,actor,reason,source_digest,target_digest)
+             SELECT domain,'cutover',$2,$3,source_digest,target_digest
+             FROM runtime.domain_migration_state WHERE domain=$1"
+        ).bind(domain).bind(actor).bind(reason).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    }
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(r.rows_affected()==1)
 }
 
 /// Durable Agent execution identity and lifecycle state.
