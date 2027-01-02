@@ -119,8 +119,12 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 70 {
-        return Err(format!("PostgreSQL migration version {migration_version} is below required version 70 (PostgreSQL Working Memory repository)").into());
+    const REQUIRED_MIGRATION_VERSION: i64 = 71;
+    if migration_version < REQUIRED_MIGRATION_VERSION {
+        return Err(format!(
+            "PostgreSQL migration version {migration_version} is below required version {REQUIRED_MIGRATION_VERSION} (Navigation Knowledge Chunk index repository)"
+        )
+        .into());
     }
     for schema in REQUIRED_SCHEMAS {
         let exists: bool = sqlx::query_scalar(
@@ -232,6 +236,8 @@ async fn verify_postgres_foundation(
         ("agent", "independent_completion_judgements"),
         ("agent", "cognitive_profiles"),
         ("agent", "cognitive_experiences"),
+        ("agent", "navigation_knowledge_chunk_terms"),
+        ("agent", "navigation_generation_chunk_index_state"),
     ] {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
