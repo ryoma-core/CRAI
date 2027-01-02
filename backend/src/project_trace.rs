@@ -67,6 +67,9 @@ pub async fn project_trace(
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if let Some(pools) = state.postgres.as_ref() {
+        return project_trace_postgres(pools, &project_id).await;
+    }
     let limit = 100_i64;
     let audit_rows = sqlx::query(
         "SELECT id,event_type,resource_id,actor,details_json,event_hash,created_at_unix
@@ -613,6 +616,278 @@ pub async fn project_trace(
         "limitations": [
             "This timeline merges append-only external system events with audit, agent, asset, query, retrieval, workspace scan, snapshot, patch, repair, and cognitive-memory records.",
             "Blender, game, UI, and runtime producers must submit events through the authenticated cross-system event ingestion endpoint; producers are not implicitly trusted.",
+            "Replay is deliberately non-executing; deterministic replay requires captured inputs, model/runtime identity, tool outputs, and explicit authorization."
+        ]
+    })))
+}
+
+async fn project_trace_postgres(
+    pools: &crate::postgres::PostgresPools,
+    project_id: &str,
+) -> ApiResult {
+    let limit = 100_i64;
+    let mut events = Vec::<Value>::new();
+
+    let audit_rows = sqlx::query(
+        "SELECT id,event_type,resource_id,actor,details_json::text AS details_json,event_hash,created_at_unix
+         FROM runtime.project_execution_audit WHERE project_id=$1
+         ORDER BY ledger_sequence DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.runtime).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in audit_rows {
+        let details:String=row.get("details_json");
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
+            "kind":"audit","event_type":row.get::<String,_>("event_type"),
+            "resource_id":row.get::<Option<String>,_>("resource_id"),"actor":row.get::<String,_>("actor"),
+            "details":parse_bounded_json(&details,16*1024),"event_hash":row.get::<String,_>("event_hash"),
+            "replay":{"available":false,"reason":"Audit records are evidence, not executable commands"}
+        }));
+    }
+
+    let ledger_rows = sqlx::query(
+        "SELECT id,source,event_type,external_event_id,correlation_id,actor,occurred_at_unix,
+                payload_json::text AS payload_json,evidence_refs_json::text AS evidence_refs_json,
+                previous_hash,event_hash,received_at_unix
+         FROM runtime.cross_system_events WHERE project_id=$1
+         ORDER BY occurred_at_unix DESC,received_at_unix DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.runtime).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in ledger_rows {
+        let payload_raw:String=row.get("payload_json");
+        let evidence_raw:String=row.get("evidence_refs_json");
+        let payload=parse_bounded_json(&payload_raw,16*1024);
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("occurred_at_unix"),
+            "received_at_unix":row.get::<i64,_>("received_at_unix"),"kind":"cross_system_event",
+            "source":row.get::<String,_>("source"),"event_type":row.get::<String,_>("event_type"),
+            "external_event_id":row.get::<String,_>("external_event_id"),
+            "correlation_id":row.get::<Option<String>,_>("correlation_id"),
+            "causation_id":payload.get("causation_id").and_then(Value::as_str),
+            "actor":row.get::<String,_>("actor"),"payload":payload,
+            "evidence_refs":parse_bounded_json(&evidence_raw,8*1024),
+            "previous_hash":row.get::<Option<String>,_>("previous_hash"),
+            "event_hash":row.get::<String,_>("event_hash"),
+            "replay":{"available":false,"reason":"External events are immutable evidence and are never replayed as commands"}
+        }));
+    }
+
+    let query_rows=sqlx::query(
+        "SELECT id,schema_version,query_text,normalized_query,planned_queries_json::text AS planned_queries_json,
+                decomposed,planner_version,status,project_id,outcome_json::text AS outcome_json,
+                EXTRACT(EPOCH FROM created_at)::BIGINT AS created_at_unix,completed_at::text AS completed_at
+         FROM evidence.query_executions WHERE project_id=$1 ORDER BY created_at DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.evidence).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in query_rows {
+        let planned:String=row.get("planned_queries_json");
+        let outcome:Option<String>=row.get("outcome_json");
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
+            "completed_at":row.get::<Option<String>,_>("completed_at"),"kind":"query_execution",
+            "status":row.get::<String,_>("status"),"schema_version":row.get::<String,_>("schema_version"),
+            "query":bounded_preview(&row.get::<String,_>("query_text"),4000),
+            "normalized_query":bounded_preview(&row.get::<String,_>("normalized_query"),4000),
+            "planned_queries":parse_bounded_json(&planned,16*1024),
+            "decomposed":row.get::<bool,_>("decomposed"),
+            "planner_version":row.get::<String,_>("planner_version"),
+            "outcome":outcome.map(|v|parse_bounded_json(&v,16*1024)),
+            "replay":{"available":false,"reason":"Query replay requires an explicit user-initiated rerun against current data"}
+        }));
+    }
+
+    let retrieval_rows=sqlx::query(
+        "SELECT rr.id,rr.query_execution_id,rr.strategy,rr.top_k,rr.status,
+                rr.metadata_json::text AS metadata_json,
+                EXTRACT(EPOCH FROM rr.created_at)::BIGINT AS created_at_unix
+         FROM evidence.retrieval_runs rr
+         JOIN evidence.query_executions qe ON qe.id=rr.query_execution_id
+         WHERE qe.project_id=$1 ORDER BY rr.created_at DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.evidence).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in retrieval_rows {
+        let metadata:String=row.get("metadata_json");
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
+            "kind":"retrieval_run","query_execution_id":row.get::<String,_>("query_execution_id"),
+            "strategy":row.get::<String,_>("strategy"),"top_k":row.get::<i32,_>("top_k"),
+            "status":row.get::<String,_>("status"),"metadata":parse_bounded_json(&metadata,16*1024),
+            "replay":{"available":false,"reason":"Retrieval replay is not enabled by this read-only trace endpoint"}
+        }));
+    }
+
+    let agent_rows=sqlx::query(
+        "SELECT id,status,request_text,started_at_unix,updated_at_unix,finished_at_unix,error_text
+         FROM agent.agent_runs WHERE project_id=$1 ORDER BY started_at_unix DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in agent_rows {
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("started_at_unix"),
+            "updated_at_unix":row.get::<i64,_>("updated_at_unix"),
+            "finished_at_unix":row.get::<Option<i64>,_>("finished_at_unix"),"kind":"agent_run",
+            "status":row.get::<String,_>("status"),
+            "request":bounded_preview(&row.get::<String,_>("request_text"),4000),
+            "error":row.get::<Option<String>,_>("error_text"),
+            "replay":{"available":false,"reason":"Agent replay requires captured role outputs, tool responses, model fingerprints, and explicit authorization"}
+        }));
+    }
+
+    let role_rows=sqlx::query(
+        "SELECT run_id,role,stage,cycle,status,output_json::text AS output_json,updated_at_unix
+         FROM agent.agent_run_role_states WHERE project_id=$1
+         ORDER BY updated_at_unix DESC,run_id,role,stage,cycle LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in role_rows {
+        let output:String=row.get("output_json");
+        events.push(json!({
+            "id":format!("{}:{}:{}:{}",row.get::<String,_>("run_id"),row.get::<String,_>("role"),row.get::<String,_>("stage"),row.get::<i64,_>("cycle")),
+            "timestamp_unix":row.get::<i64,_>("updated_at_unix"),"kind":"agent_role",
+            "run_id":row.get::<String,_>("run_id"),"role":row.get::<String,_>("role"),
+            "stage":row.get::<String,_>("stage"),"cycle":row.get::<i64,_>("cycle"),
+            "status":row.get::<String,_>("status"),"output_preview":bounded_preview(&output,8000),
+            "output_bytes":output.len(),
+            "replay":{"available":false,"reason":"Role replay requires the exact model/runtime fingerprint and tool-response ledger"}
+        }));
+    }
+
+    let dispatch_rows=sqlx::query(
+        "SELECT id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,lease_expires_at_unix,
+                retry_after_unix,agent_run_id,created_at_unix,updated_at_unix
+         FROM agent.agent_task_dispatches WHERE project_id=$1 ORDER BY created_at_unix DESC,id LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in dispatch_rows {
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
+            "updated_at_unix":row.get::<i64,_>("updated_at_unix"),"kind":"agent_dispatch",
+            "task_id":row.get::<String,_>("task_id"),"agent_role":row.get::<String,_>("agent_role"),
+            "status":row.get::<String,_>("status"),"attempt":row.get::<i64,_>("attempt"),
+            "lease_epoch":row.get::<i64,_>("lease_epoch"),"lease_owner":row.get::<String,_>("lease_owner"),
+            "lease_expires_at_unix":row.get::<i64,_>("lease_expires_at_unix"),
+            "retry_after_unix":row.get::<i64,_>("retry_after_unix"),
+            "agent_run_id":row.get::<Option<String>,_>("agent_run_id"),
+            "replay":{"available":false,"reason":"Dispatch replay would re-execute work and requires explicit approval"}
+        }));
+    }
+
+    let asset_rows=sqlx::query(
+        "SELECT aj.id,aj.asset_project_id,aj.job_type,aj.title,aj.status,aj.result_json::text AS result_json,
+                aj.created_at_unix,aj.updated_at_unix
+         FROM agent.asset_jobs aj
+         WHERE EXISTS(SELECT 1 FROM agent.asset_projects ap WHERE ap.id=aj.asset_project_id AND ap.target_project_id=$1)
+            OR EXISTS(SELECT 1 FROM agent.asset_game_project_directories linked
+                      WHERE linked.asset_project_id=aj.asset_project_id AND linked.game_project_id=$1)
+         ORDER BY aj.created_at_unix DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in asset_rows {
+        let result:Option<String>=row.get("result_json");
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
+            "updated_at_unix":row.get::<i64,_>("updated_at_unix"),"kind":"asset_job",
+            "asset_project_id":row.get::<String,_>("asset_project_id"),
+            "job_type":row.get::<String,_>("job_type"),"title":row.get::<String,_>("title"),
+            "status":row.get::<String,_>("status"),
+            "result":result.map(|raw|parse_bounded_json(&raw,16*1024)),
+            "replay":{"available":false,"reason":"Asset jobs can mutate files and require a new approval-gated revision"}
+        }));
+    }
+
+    let promotion_rows=sqlx::query(
+        "SELECT id,job_id,game_project_id,status,sha256,destination_relative_path,error_text,created_at_unix,updated_at_unix
+         FROM agent.asset_promotions WHERE game_project_id=$1 ORDER BY created_at_unix DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in promotion_rows {
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
+            "updated_at_unix":row.get::<i64,_>("updated_at_unix"),"kind":"asset_promotion",
+            "job_id":row.get::<String,_>("job_id"),"game_project_id":row.get::<String,_>("game_project_id"),
+            "status":row.get::<String,_>("status"),"sha256":row.get::<String,_>("sha256"),
+            "destination":row.get::<String,_>("destination_relative_path"),
+            "error":row.get::<Option<String>,_>("error_text"),
+            "replay":{"available":false,"reason":"Promotion writes are not replayed automatically"}
+        }));
+    }
+
+    let repair_attempt_rows=sqlx::query(
+        "SELECT id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix
+         FROM agent.agent_run_repair_attempts WHERE project_id=$1
+         ORDER BY created_at_unix DESC,id DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in repair_attempt_rows {
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
+            "kind":"repair_attempt","run_id":row.get::<String,_>("run_id"),
+            "attempt_number":row.get::<i64,_>("attempt_number"),
+            "error_fingerprint":row.get::<String,_>("error_fingerprint"),
+            "error_summary":bounded_preview(&row.get::<String,_>("error_summary"),2000),
+            "replay":{"available":false,"reason":"Self-repair attempts are evidence; applying a repair requires a new policy decision"}
+        }));
+    }
+
+    let repair_run_rows=sqlx::query(
+        "SELECT id,run_id,status,current_attempt_id,started_at_unix,updated_at_unix,
+                interrupted_at_unix,recovery_count,last_error
+         FROM agent.agent_repair_runs WHERE project_id=$1
+         ORDER BY started_at_unix DESC,id DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in repair_run_rows {
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("started_at_unix"),
+            "updated_at_unix":row.get::<i64,_>("updated_at_unix"),"kind":"repair_run",
+            "run_id":row.get::<String,_>("run_id"),"status":row.get::<String,_>("status"),
+            "current_attempt_id":row.get::<Option<String>,_>("current_attempt_id"),
+            "interrupted_at_unix":row.get::<Option<i64>,_>("interrupted_at_unix"),
+            "recovery_count":row.get::<i64,_>("recovery_count"),
+            "last_error":bounded_preview(&row.get::<String,_>("last_error"),2000),
+            "replay":{"available":false,"reason":"Repair recovery must pass the current policy and approval gates"}
+        }));
+    }
+
+    let experience_rows=sqlx::query(
+        "SELECT id,action_type,outcome,summary,confidence,created_at_unix
+         FROM agent.agent_experiences WHERE project_id=$1 ORDER BY created_at_unix DESC LIMIT $2"
+    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
+        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+    for row in experience_rows {
+        events.push(json!({
+            "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
+            "kind":"agent_experience","action_type":row.get::<String,_>("action_type"),
+            "outcome":row.get::<String,_>("outcome"),
+            "summary":bounded_preview(&row.get::<String,_>("summary"),2000),
+            "confidence":row.get::<f64,_>("confidence"),
+            "replay":{"available":false,"reason":"Experience records are derived knowledge and are never replayed as actions"}
+        }));
+    }
+
+    events.sort_by(|left,right|
+        right["timestamp_unix"].as_i64().cmp(&left["timestamp_unix"].as_i64())
+            .then_with(||left["kind"].as_str().cmp(&right["kind"].as_str()))
+            .then_with(||left["id"].as_str().cmp(&right["id"].as_str()))
+    );
+    events.truncate(1500);
+    Ok(Json(json!({
+        "project_id":project_id,"generated_at_unix":now_unix(),"event_count":events.len(),
+        "storage":"postgresql",
+        "sources":["project_execution_audit","cross_system_events","query_executions","retrieval_runs",
+            "agent_runs","agent_run_role_states","agent_task_dispatches","asset_jobs","asset_promotions",
+            "agent_run_repair_attempts","agent_repair_runs","agent_experiences"],
+        "coverage":{
+            "postgresql_sources":12,
+            "sqlite_only_sources":["project_patch_batches","workspace_scan_runs","snapshots","cognitive_experiences"],
+            "complete":false
+        },
+        "events":events,
+        "replay_contract":{"mode":"evidence_only","automatic_execution":false,
+            "reason":"A trace can be inspected without granting permission to rerun commands, mutate projects, or call external providers"},
+        "limitations":[
+            "Only migrated PostgreSQL repositories are included in this trace. Legacy-only sources are explicitly listed in coverage.",
+            "Blender, game, UI, and runtime producers must submit events through the authenticated cross-system event ingestion endpoint.",
             "Replay is deliberately non-executing; deterministic replay requires captured inputs, model/runtime identity, tool outputs, and explicit authorization."
         ]
     })))
