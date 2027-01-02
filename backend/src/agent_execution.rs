@@ -22610,24 +22610,41 @@ pub async fn evaluate_arbitration_history(
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     const HISTORY_LIMIT: i64 = 2000;
-    let rows = sqlx::query(
-        "SELECT output_json FROM agent_run_role_states
-         WHERE role='Developer' AND status IN ('completed','warning','failed')
-         ORDER BY updated_at_unix DESC,run_id,stage,cycle LIMIT ?",
-    )
-    .bind(HISTORY_LIMIT + 1)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let outputs: Vec<Value> = if postgres_agent {
+        let pool = &state.postgres.as_ref().ok_or_else(|| api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Agent storage is enabled but unavailable",
+        ))?.agent;
+        sqlx::query_scalar(
+            "SELECT output_json FROM agent.agent_run_role_states
+             WHERE role='Developer' AND status IN ('completed','warning','failed')
+             ORDER BY updated_at_unix DESC,run_id,stage,cycle LIMIT $1",
+        )
+        .bind(HISTORY_LIMIT + 1)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    } else {
+        let rows = sqlx::query(
+            "SELECT output_json FROM agent_run_role_states
+             WHERE role='Developer' AND status IN ('completed','warning','failed')
+             ORDER BY updated_at_unix DESC,run_id,stage,cycle LIMIT ?",
+        )
+        .bind(HISTORY_LIMIT + 1)
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        rows.into_iter()
+            .filter_map(|row| serde_json::from_str::<Value>(&row.get::<String, _>("output_json")).ok())
+            .collect()
+    };
 
-    let history_truncated = rows.len() as i64 > HISTORY_LIMIT;
-    let rows_examined = rows.len().min(HISTORY_LIMIT as usize);
+    let history_truncated = outputs.len() as i64 > HISTORY_LIMIT;
+    let rows_examined = outputs.len().min(HISTORY_LIMIT as usize);
     let mut aggregate = ArbitrationHistoryAggregate::default();
-    for row in rows.into_iter().take(HISTORY_LIMIT as usize) {
-        let encoded: String = row.get("output_json");
-        let Ok(output) = serde_json::from_str::<Value>(&encoded) else {
-            continue;
-        };
+    for output in outputs.into_iter().take(HISTORY_LIMIT as usize) {
         if let Some(arbitration) = output.get("arbitration").filter(|value| !value.is_null()) {
             aggregate.add(arbitration);
         }
@@ -22871,17 +22888,46 @@ pub async fn get_arbitration_quality(
     agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
 
     const LABEL_LIMIT: i64 = 5000;
-    let rows = sqlx::query(
-        "SELECT run_id,finding_id,labeler_id,expected_decision,actual_decision,
-                rationale,evidence_refs_json,created_at_unix
-         FROM agent_arbitration_labels WHERE project_id=?
-         ORDER BY created_at_unix DESC,id DESC LIMIT ?",
-    )
-    .bind(project_id)
-    .bind(LABEL_LIMIT + 1)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let rows: Vec<(String, String, String, String, String, String, Value, i64)> = if postgres_agent {
+        let pool = &state.postgres.as_ref().ok_or_else(|| api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Agent storage is enabled but unavailable",
+        ))?.agent;
+        sqlx::query_as(
+            "SELECT run_id,finding_id,labeler_id,expected_decision,actual_decision,
+                    rationale,evidence_refs_json,created_at_unix
+             FROM agent.agent_arbitration_labels WHERE project_id=$1
+             ORDER BY created_at_unix DESC,id DESC LIMIT $2",
+        )
+        .bind(project_id)
+        .bind(LABEL_LIMIT + 1)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    } else {
+        let sqlite_rows = sqlx::query(
+            "SELECT run_id,finding_id,labeler_id,expected_decision,actual_decision,
+                    rationale,evidence_refs_json,created_at_unix
+             FROM agent_arbitration_labels WHERE project_id=?
+             ORDER BY created_at_unix DESC,id DESC LIMIT ?",
+        )
+        .bind(project_id)
+        .bind(LABEL_LIMIT + 1)
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        sqlite_rows.into_iter().map(|row| {
+            let refs = serde_json::from_str::<Value>(&row.get::<String, _>("evidence_refs_json"))
+                .unwrap_or_else(|_| json!([]));
+            (
+                row.get("run_id"), row.get("finding_id"), row.get("labeler_id"),
+                row.get("expected_decision"), row.get("actual_decision"),
+                row.get("rationale"), refs, row.get("created_at_unix"),
+            )
+        }).collect()
+    };
     let labels_truncated = rows.len() as i64 > LABEL_LIMIT;
 
     let mut latest = BTreeSet::new();
@@ -22890,33 +22936,26 @@ pub async fn get_arbitration_quality(
     let mut confusion = BTreeMap::<(String, String), u64>::new();
     let mut disagreements = Vec::<Value>::new();
     let mut disagreements_truncated = false;
-    for row in rows.into_iter().take(LABEL_LIMIT as usize) {
-        let key = (
-            row.get::<String, _>("run_id"),
-            row.get::<String, _>("finding_id"),
-            row.get::<String, _>("labeler_id"),
-        );
+    for (run_id, finding_id, labeler_id, expected, actual, rationale, evidence_refs, created_at_unix)
+        in rows.into_iter().take(LABEL_LIMIT as usize)
+    {
+        let key = (run_id, finding_id, labeler_id);
         if !latest.insert(key.clone()) {
             continue;
         }
-        let expected: String = row.get("expected_decision");
-        let actual: String = row.get("actual_decision");
         total = total.saturating_add(1);
         if expected == actual {
             agreement = agreement.saturating_add(1);
         } else if disagreements.len() < 100 {
-            let evidence_refs_json: String = row.get("evidence_refs_json");
-            let evidence_refs =
-                serde_json::from_str::<Value>(&evidence_refs_json).unwrap_or_else(|_| json!([]));
             disagreements.push(json!({
                 "run_id":key.0,
                 "finding_id":key.1,
                 "labeler_id":key.2,
                 "expected_decision":expected.clone(),
                 "actual_decision":actual.clone(),
-                "rationale":row.get::<String,_>("rationale"),
+                "rationale":rationale,
                 "evidence_refs":evidence_refs,
-                "created_at_unix":row.get::<i64,_>("created_at_unix")
+                "created_at_unix":created_at_unix
             }));
         } else {
             disagreements_truncated = true;
