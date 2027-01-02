@@ -248,3 +248,25 @@ The following additional PostgreSQL-only production slices have been committed:
 - The prior CI run exposed a Rust parse failure in `backend/src/asset.rs` at an extra closing brace (workflow run `53295967127`, head `4375d8edda18ff0942e8bca9dc2b3470834a0be5`). The current master source no longer contains that duplicate delimiter, but a later full CI run was cancelled. Build, tests, and formatting for the latest commits therefore remain unverified.
 
 No local PostgreSQL migration was applied and no SQLite database was deleted. Cutover remains incomplete until the acceptance gates above pass.
+
+## 2027-01-02 additional PostgreSQL cutover work
+
+The following production call paths were moved away from SQLite routing:
+
+- Knowledge acquisition routing no longer reads `CRAI_POSTGRES_KNOWLEDGE_WRITES`; the runtime helper now selects PostgreSQL unconditionally and fails closed when the Knowledge pool is absent. Artifact detail, claim review history, lexical acquired-Knowledge search, and chat-triggered research-request persistence use PostgreSQL. The old Knowledge SQLite branches remain source residue and must be removed after a complete call-site review.
+- Project semantic symbol search and project code-context retrieval now query `agent.workspace_scan_runs`, `agent.workspace_semantic_files`, and `agent.workspace_files` in PostgreSQL. JSONB analysis is decoded as `serde_json::Value`.
+- Workspace scan creation/publication, semantic-analysis reads, symbol-graph reads, and startup recovery use PostgreSQL. Incomplete staging generations are reclaimed through the scan-generation foreign keys.
+- Snapshot orphan-blob and unregistered-blob startup recovery now consult PostgreSQL metadata. File deletion is followed by a conditional metadata delete that rechecks references.
+- Production RuntimeManager construction now requires a PostgreSQL admission pool and does not receive a SQLite pool or SQLite Writer. SQLite constructors remain for tests/legacy adapters.
+- Chat QueryExecution and Retrieval completion cross-system ledger events now append through the PostgreSQL Runtime ledger transaction instead of submitting a SQLite Writer task.
+- Production startup skips the legacy SQLite schema initializers for Engineering Intelligence, Knowledge Graph, and Cognitive Memory and refuses to proceed without the PostgreSQL Agent repository.
+
+### Remaining source-level blockers (not cut over)
+
+- Startup still invokes `database::initialize_split` and starts User/Agent SQLite Writer queues. They must not be removed until every remaining caller and background worker has been converted.
+- `backend/src/workspace.rs` still contains many SQLite-backed project patch, project lifecycle, conversation and archive fallback branches. PostgreSQL branches exist for several operations, but the entire route surface is not yet PG-only.
+- `backend/src/agent_execution.rs` still contains SQLite-backed Agent Run state, specialist/task context, dispatch helpers and recovery adapters. Some functions choose PostgreSQL when pools are supplied; the remaining direct DB/Writer call sites require a complete call-graph migration.
+- `backend/src/engineering_intelligence.rs` retains SQLite transaction helpers and test/legacy paths. The PostgreSQL handlers/workers need a complete live-call-site audit before deleting SQLite infrastructure.
+- `backend/src/runtime_manager.rs` retains SQLite admission adapters for tests. Production now uses the required-PostgreSQL constructor, but SQLite adapter code is still compiled.
+- User/Evidence message and execution paths, Outbox consumer crash/replay semantics, Knowledge generation publication/recovery, and Asset cross-domain promotion still require end-to-end acceptance.
+- SQLite database files were not deleted. No local PostgreSQL migrations, data imports, parity jobs, build, tests, or CI were run in this implementation pass.
